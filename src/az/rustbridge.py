@@ -63,6 +63,11 @@ _LIB_PATH = _LIB_PATHS[0]
 _LIB = None
 _TRIED = False
 
+# Module-local indirection, same reason as cengine._cdll: a test that fakes
+# the C engine's loader must not be able to reach this module through the
+# shared `ctypes` module and hand it a stub library.
+_cdll = ctypes.CDLL
+
 # deferred handle frees: the AZ search tree churns thousands of
 # wrapper states per game; freeing each in __del__ costs one ctypes call
 # per object, which profiled slower than the Python game's refcount
@@ -127,7 +132,7 @@ def _load():
     else:
         return None
     try:
-        lib = ctypes.CDLL(_LIB_PATH)
+        lib = _cdll(_LIB_PATH)
         lib.sba_game_abi.argtypes = []
         lib.sba_game_abi.restype = ctypes.c_int32
         lib.sba_game_new.argtypes = []
@@ -174,12 +179,28 @@ def _load():
         _LIB = lib
     except OSError:
         _LIB = None
+    except AttributeError:
+        # a library that loads but does not export the ABI surface (a stub,
+        # an older build, or a test double) must land in the same "no engine"
+        # state as a missing file — otherwise the exception escapes while
+        # _TRIED is already True and the module is poisoned for the process.
+        _LIB = None
     return _LIB
 
 
 def available():
     """True when the Rust state layer is built and ABI-compatible."""
     return _load() is not None
+
+
+def reset_cache():
+    """Forget the load attempt. For tests that repoint the library paths —
+    the module keeps a one-shot `_TRIED` flag, so without this a test could
+    only ever see whatever the process loaded first."""
+    global _LIB, _TRIED, _LIB_PATH
+    _LIB = None
+    _TRIED = False
+    _LIB_PATH = _LIB_PATHS[0]
 
 
 class RustUltimateGame:
