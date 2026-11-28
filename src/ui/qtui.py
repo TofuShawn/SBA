@@ -64,6 +64,7 @@ try:
         QListWidget,
         QListWidgetItem,
         QMainWindow,
+        QMessageBox,
         QProgressBar,
         QPushButton,
         QScrollArea,
@@ -104,12 +105,32 @@ from session.SBA import (
     history_point,
     is_ai_turn,
     log,
+    native_report,
     new_session,
     replay_to,
     side_label,
     side_types,
     t,
 )
+
+
+def _show_native_failure(parent, detail):
+    """Report an unusable native layer with the full diagnosis.
+
+    Two audiences, one dialog: the detail line carries whatever the engine
+    raised, and native_report() adds the file list and the fix that applies to
+    THIS install (rebuild for a checkout, re-download for a release package).
+    """
+    report = native_report()
+    body = report["text"] if report is not None else detail
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Critical)
+    box.setWindowTitle(t("Cannot start the game", "無法開始遊戲"))
+    box.setText(t("The native engine did not load.", "原生引擎未載入。"))
+    box.setInformativeText(body)
+    box.setDetailedText(detail)
+    box.setStandardButtons(QMessageBox.Ok)
+    box.exec()
 
 
 # Font stack: HarmonyOS Sans / Noto Sans TC when installed; Segoe UI/雅黑 are
@@ -2852,7 +2873,16 @@ class MainWindow(QMainWindow):
         self.resize(1024, 740)
 
     def start_game(self, session):
-        self.game_page.start_session(session)
+        try:
+            self.game_page.start_session(session)
+        except RuntimeError as exc:
+            # A missing native library reaches here as a plain RuntimeError;
+            # letting it escape a Qt slot only prints to stderr, which a
+            # packaged user never sees — the menu just sits there looking
+            # broken. native_report() names the file and the way out.
+            log.error("cannot start the game: %s", exc)
+            _show_native_failure(self, str(exc))
+            return
         self._switch_page(self.game_page)
 
     def show_menu(self):
