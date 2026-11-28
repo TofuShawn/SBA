@@ -439,7 +439,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
         }
     }
 
-    /* --- best move (parity with _best_mcts_move) --- */
+    /* --- best move (parity with the Python selector in cbridge.py) --- */
     int32_t min_visits = iterations / 100 > 5 ? iterations / 100 : 5;
     double best_wr = -1.0;
     int32_t best_idx = -1;
