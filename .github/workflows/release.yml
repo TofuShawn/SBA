@@ -3,8 +3,8 @@ name: Release
 # Publish a release package: the tracked source tree (git archive; docs/ is
 # export-ignored via .gitattributes — the notes live on the release page,
 # the paper trail stays in the repo) plus the natively built sba_engine.dll
-# and a start.bat that bootstraps .venv on first launch — users only need
-# Python, not a compiler.
+# and sba_game.dll, and a start.bat that bootstraps .venv on first launch —
+# users only need Python, not a compiler or a Rust toolchain.
 #
 # Triggers: push a v* tag, or run manually from the Actions tab. The manual
 # run publishes only when the `tag` input is filled (e.g. v0.1.0 — the tag
@@ -53,13 +53,26 @@ jobs:
             echo "mingw gcc not installed"; exit 1; }
           echo "C:\ProgramData\mingw64\mingw64\bin" >> "$GITHUB_PATH"
 
+      # Required, not optional: since D65 the Ultimate game has no Python
+      # implementation left, so a package without sba_game.dll can only run
+      # Normal mode and raises on the first Ultimate board.
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Build native engines (sba_engine.dll + sba_game.dll)
         run: python src/tools/build.py
 
       - name: Smoke-load the engines
+        shell: bash
         run: |
+          # Both libraries are hard requirements of this package. build.py
+          # treats a missing cargo as "skip with a note", so assert the
+          # artifacts here rather than let a silently degraded zip ship.
+          test -f src/engines/sba_engine.dll || {
+            echo "sba_engine.dll missing — no search backend"; exit 1; }
+          test -f src/az/sba_game.dll || {
+            echo "sba_game.dll missing — Ultimate cannot run"; exit 1; }
           python -c "import ctypes; ctypes.CDLL('src/engines/sba_engine.dll'); print('engine ok')"
-          python -c "import ctypes, os; p='src/az/sba_game.dll'; os.path.isfile(p) and ctypes.CDLL(p); print('game layer ok (built)' if os.path.isfile(p) else 'game layer absent (no cargo)')"
+          python -c "import ctypes; ctypes.CDLL('src/az/sba_game.dll'); print('game layer ok')"
 
       - name: Resolve release tag
         id: tag
@@ -83,17 +96,16 @@ jobs:
           # the venv-bootstrap start.bat (mirrors the SBA.py entry point)
           if git cat-file -e HEAD:start.bat 2>/dev/null; then
             python - "$ZIP" <<'PY'
-          import os, sys, zipfile
+          import sys, zipfile
           with zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED) as z:
               z.write('start.bat', 'start.bat')
               z.write('src/engines/sba_engine.dll', 'src/engines/sba_engine.dll')
-              if os.path.isfile('src/az/sba_game.dll'):
-                  z.write('src/az/sba_game.dll', 'src/az/sba_game.dll')
+              z.write('src/az/sba_game.dll', 'src/az/sba_game.dll')
           print('packed: tracked start.bat + engines')
           PY
           else
             python - "$ZIP" <<'PY'
-          import os, sys, zipfile
+          import sys, zipfile
           lines = [
               '@echo off',
               'setlocal',
@@ -113,8 +125,7 @@ jobs:
           with zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED) as z:
               z.writestr('start.bat', '\r\n'.join(lines) + '\r\n')
               z.write('src/engines/sba_engine.dll', 'src/engines/sba_engine.dll')
-              if os.path.isfile('src/az/sba_game.dll'):
-                  z.write('src/az/sba_game.dll', 'src/az/sba_game.dll')
+              z.write('src/az/sba_game.dll', 'src/az/sba_game.dll')
           print('packed: generated start.bat + engines')
           PY
           fi
