@@ -48,6 +48,7 @@ from session.SBA import (
     current_side_type,
     is_ai_turn,
     log,
+    native_report,
     new_session,
     side_label,
     side_types,
@@ -773,6 +774,21 @@ class MenuScreen(Screen):
     def _start_game(self):
         s = new_session()
         s["game_type"] = self._radio_value("#rs-type", self.TYPE_VALUES)
+        # Ultimate has no pure-Python implementation since D65, so a missing
+        # sba_game would raise inside GameScreen.on_mount — after the screen is
+        # pushed, where the traceback scrolls the terminal and leaves a dead
+        # board. Refuse here instead, while the menu can still explain itself.
+        if s["game_type"] != "normal":
+            report = native_report()
+            if report is not None:
+                self.notify(
+                    report["text"],
+                    title=t("Cannot start the game", "無法開始遊戲"),
+                    severity="error",
+                    timeout=30,
+                )
+                log.error("cannot start ultimate: %s", " ".join(report["missing"]))
+                return
         s["mode"] = self._radio_value("#rs-mode", self.MODE_VALUES)
         s["first_player"] = self._radio_value("#rs-first", self.FIRST_VALUES)
         s["ai_x"] = self.query_one("#sel-ai-x", Select).value or "Minimax"
