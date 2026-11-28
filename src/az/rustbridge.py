@@ -216,8 +216,14 @@ class RustUltimateGame:
     def __init__(self):
         lib = _load()
         if lib is None:
+            # Both audiences read this string: a release-package user cannot run
+            # dev.py at all, so name the file and both ways out rather than only
+            # the developer one.
             raise RuntimeError(
-                "sba_game native library not available (build it with `python dev.py build`)"
+                "sba_game native library not available — Ultimate mode needs it. "
+                "Looked for: " + ", ".join(_LIB_PATHS) + ". "
+                "From a source checkout: `python dev.py build`. "
+                "From a release package: re-download the zip and unpack it whole."
             )
         self._h = lib.sba_game_new()
         self.current = X
