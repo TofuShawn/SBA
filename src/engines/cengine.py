@@ -30,6 +30,12 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 _ENGINE_DLL = os.path.join(_ROOT, "src", "engines", "sba_engine.dll")
 _LEGACY_DLL = os.path.join(_ROOT, "src", "engines", "sba_rollout.dll")
 
+# build.py names the artifact after the BUILD host, and dlopen does not care
+# about the suffix: a Linux host gets an ELF shared object. The full-engine
+# test below therefore keys off the stem, not the extension — a ".so" must not
+# be mistaken for the legacy rollout-only library.
+_ENGINE_STEM = "sba_engine"
+
 _lib = None
 _has_engine = False
 log = logging.getLogger("sba.cengine")
@@ -149,7 +155,7 @@ def _load():
             rollout_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64]
             state_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32]
             _bind(lib, "sba_rollout", ctypes.c_int32, rollout_args)
-            if os.path.basename(path) == "sba_engine.dll":
+            if os.path.splitext(os.path.basename(path))[0] == _ENGINE_STEM:
                 # the pattern / random / trace kernels only exist in the full
                 # engine. Binding them unconditionally made the documented
                 # legacy-DLL fallback die on the very first _bind with an
