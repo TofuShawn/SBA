@@ -36,6 +36,13 @@ _LEGACY_DLL = os.path.join(_ROOT, "src", "engines", "sba_rollout.dll")
 # be mistaken for the legacy rollout-only library.
 _ENGINE_STEM = "sba_engine"
 
+# Module-local indirection: a test that swaps the loader must not reach
+# through the shared `ctypes` module, or every other ctypes user in the
+# process (rustbridge loads the Rust state layer the same way) inherits the
+# fake library. Patching `ctypes.CDLL` globally is what made test_c_legacy
+# pass only when a later test had already cached the real library.
+_cdll = ctypes.CDLL
+
 _lib = None
 _has_engine = False
 log = logging.getLogger("sba.cengine")
@@ -147,7 +154,7 @@ def _load():
         if path is None:
             return None
         try:
-            lib = ctypes.CDLL(path)
+            lib = _cdll(path)
             ptr = ctypes.POINTER(ctypes.c_int32)
             dbl = ctypes.POINTER(ctypes.c_double)
             void = ctypes.c_void_p
