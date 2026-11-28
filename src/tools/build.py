@@ -18,9 +18,11 @@ Compiler search order:
 Rust (sba-game crate, a workspace member): cargo on PATH builds the host
 target; otherwise WSL's cargo builds the x86_64-pc-windows-gnu target when
 its std is installed (`rustup target add x86_64-pc-windows-gnu`). No cargo
--> skipped with a note; the Python game stays the fallback. Both routes
-land the cdylib in the workspace-shared target/ at the repo root;
-this script copies it into src/az/, next to the az modules it serves.
+-> skipped with a note. Since D65 there is no pure-Python Ultimate game
+left to fall back to, so a build without this library can only run the
+Normal mode. Both routes land the cdylib in the workspace-shared target/
+at the repo root; this script copies it into src/az/, next to the az
+modules it serves.
 
 Usage:  python src/tools/build.py
 """
@@ -48,8 +50,9 @@ RUST_LIB = "sba_game.dll" if os.name == "nt" else "sba_game.so"
 
 
 def build_rust():
-    """cargo build the sba_game cdylib. Best-effort: without cargo
-    the step is skipped and the Python game remains the fallback."""
+    """cargo build the sba_game cdylib. Best-effort in the sense that it
+    reports 0 when cargo is absent, but the result is not optional any more:
+    without this library there is no Ultimate game (D65)."""
     if not os.path.isfile(RUST_MANIFEST):
         return 0
     cargo = shutil.which("cargo")
@@ -71,7 +74,7 @@ def build_rust():
         if not (have and have.returncode == 0 and have.stdout.strip()):
             print(
                 "cargo not found — sba_game (Rust state layer) skipped; "
-                "the Python game stays the fallback"
+                "Ultimate mode will not run without it"
             )
             return 0
         check = subprocess.run(
@@ -89,7 +92,7 @@ def build_rust():
             print(
                 "WSL cargo lacks the x86_64-pc-windows-gnu std — sba_game "
                 "skipped (`rustup target add x86_64-pc-windows-gnu` in WSL "
-                "enables it)"
+                "enables it); Ultimate mode will not run without it"
             )
             return 0
         # wsl.exe JOINS its arguments before exec, which destroys `bash -lc

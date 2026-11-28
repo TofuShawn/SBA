@@ -301,8 +301,9 @@ Reading-route highlights:
 All engine hot paths run in C since D25–D51 (`python src/tools/build.py`
 builds `src/engines/sba_engine.dll`; WSL mingw cross-compile or any local
 gcc; CI builds it automatically) and the game state runs in Rust since
-D48/D50 (`src/az/sba_game.dll`, cargo; the Python game stays the reference
-and the fallback). Measured on this machine:
+D48/D50 (`src/az/sba_game.dll`, cargo; since D65 this is the only Ultimate
+implementation — build it or Ultimate mode will not run). Measured on this
+machine:
 
 | Metric | Python | C (1 thread) | C (threads, D30) |
 |---|---|---|---|
