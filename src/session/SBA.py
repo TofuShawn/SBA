@@ -31,13 +31,19 @@ _SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
+# repo root, three levels above src/session/SBA.py — used by native_report to
+# tell a source checkout (rebuildable) from an unpacked release package
+ROOT = os.path.dirname(_SRC)
+
 from core.game import (  # noqa: E402
     X,
     O,
     NormalGame,
     apply_move,
 )
+from az import rustbridge  # noqa: E402
 from az.rustbridge import RustUltimateGame  # noqa: E402
+from engines import cengine  # noqa: E402
 from engines.ai import (  # noqa: E402
     get_ai_move,
     cfg_session,
@@ -157,6 +163,84 @@ def ai_options_for(game_type):
 
 def t(en: str, zh: str) -> str:
     return f"{en} — {zh}"
+
+
+# ---------------------------------------------------------------- native layer
+# Both native libraries are load-bearing since D65: the C engine IS the search
+# backend and sba_game IS the only Ultimate implementation, so a package that
+# ships without them can start the menu and then fail on the first move. The
+# failure used to surface as a bare RuntimeError whose advice ("build it with
+# python dev.py build") only applies to a source checkout — a user of the
+# release zip has no compiler, no cargo, and no way to follow it. Everything
+# that can hit this now goes through native_report() so the message names the
+# file, why it is missing, and what THIS user can actually do.
+
+
+def _is_checkout():
+    """True when this tree can be rebuilt locally (.git present + dev.py)."""
+    return os.path.isdir(os.path.join(ROOT, ".git")) and os.path.isfile(
+        os.path.join(ROOT, "dev.py")
+    )
+
+
+def native_report():
+    """Diagnose the native layer. None when both libraries load.
+
+    Returns {'missing': [...], 'text': str} where text is a complete, ready to
+    show message: what is missing, why it matters, and the two ways out —
+    rebuilt locally for a source checkout, re-download for a release package.
+    """
+    have_game = rustbridge.available()
+    have_engine = cengine.available(engine=True)
+    if have_game and have_engine:
+        return None
+
+    missing, reasons = [], []
+    if not have_game:
+        missing.append("sba_game")
+        reasons.append(
+            "  sba_game%s — Ultimate needs it; without it the board cannot be created"
+            % (".dll" if os.name == "nt" else ".so")
+        )
+    if not have_engine:
+        missing.append("sba_engine")
+        reasons.append(
+            "  sba_engine%s — every engine beyond Random/Basic needs it"
+            % (".dll" if os.name == "nt" else ".so")
+        )
+
+    # Distinguish "not built" from "built but unusable": the second one is the
+    # confusing case, and it is invisible if the message only says "missing".
+    probed = []
+    if not have_game:
+        probed += list(rustbridge._LIB_PATHS)
+    if not have_engine:
+        probed += [cengine._ENGINE_DLL, cengine._LEGACY_DLL]
+    hints = []
+    if any(os.path.isfile(p) for p in probed):
+        hints.append("The file exists but did not load — it is probably built for another")
+        hints.append("architecture, or by an older toolchain that predates the current ABI.")
+
+    if _is_checkout():
+        fix = [
+            "From this source tree:   python dev.py build",
+            "  (needs cargo for sba_game; the C engine needs gcc — see docs/development.md)",
+        ]
+    else:
+        fix = [
+            "This install is missing a binary that should have shipped with it.",
+            "Re-download the release package from the releases page and unpack it whole —",
+            "do not copy the .py files out of the zip on their own.",
+        ]
+
+    lines = ["The native layer is incomplete."]
+    lines += reasons
+    if hints:
+        lines += [""] + hints
+    if probed:
+        lines += ["", "Looked for:"] + ["  " + p for p in probed]
+    lines += [""] + fix
+    return {"missing": missing, "text": "\n".join(lines)}
 
 
 def side_label(kind):
@@ -437,11 +521,18 @@ def main(argv=None):
 
         sys.exit(tui_tools.run_train(args))
     if "--bench" in args:
+        game_type = "normal" if "--normal" in args else "ultimate"
+        # Ultimate needs both libraries before the first position exists; Normal
+        # only needs the C engine for the Minimax/MCTS families, so Basic vs
+        # Random must still run in a bare checkout.
+        if game_type == "ultimate" and (not rustbridge.available() or not cengine.available()):
+            print(native_report()["text"], file=sys.stderr)
+            return 2
         sys.exit(
             bench(
                 games=_flag_value("--games", 20, args),
                 iterations=_flag_value("--iters", 1600, args),
-                game_type="normal" if "--normal" in args else "ultimate",
+                game_type=game_type,
                 ai_a=_flag_arg("--ai-a", args),
                 ai_b=_flag_arg("--ai-b", args),
                 depth=_flag_value("--depth", 4, args),
