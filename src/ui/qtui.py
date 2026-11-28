@@ -114,21 +114,23 @@ from session.SBA import (
 )
 
 
-def _show_native_failure(parent, detail):
+def _show_native_failure(parent, detail=None):
     """Report an unusable native layer with the full diagnosis.
 
-    Two audiences, one dialog: the detail line carries whatever the engine
-    raised, and native_report() adds the file list and the fix that applies to
-    THIS install (rebuild for a checkout, re-download for a release package).
+    native_report() carries the file list and the fix that applies to THIS
+    install (rebuild for a checkout, re-download for a release package); detail
+    is whatever the engine raised, shown only when the pre-flight check did not
+    already explain the failure.
     """
     report = native_report()
-    body = report["text"] if report is not None else detail
+    body = report["text"] if report is not None else (detail or "")
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Critical)
     box.setWindowTitle(t("Cannot start the game", "無法開始遊戲"))
     box.setText(t("The native engine did not load.", "原生引擎未載入。"))
     box.setInformativeText(body)
-    box.setDetailedText(detail)
+    if detail:
+        box.setDetailedText(detail)
     box.setStandardButtons(QMessageBox.Ok)
     box.exec()
 
@@ -2873,6 +2875,16 @@ class MainWindow(QMainWindow):
         self.resize(1024, 740)
 
     def start_game(self, session):
+        # Ask before building, like the Textual menu does: an Ultimate board
+        # needs sba_game, and finding that out up-front means the dialog needs
+        # no exception in it — just the diagnosis. Anything else the session
+        # setup can raise is still caught below.
+        if session.get("game_type") != "normal":
+            report = native_report()
+            if report is not None:
+                log.error("cannot start the game: %s", " ".join(report["missing"]))
+                _show_native_failure(self)
+                return
         try:
             self.game_page.start_session(session)
         except RuntimeError as exc:
