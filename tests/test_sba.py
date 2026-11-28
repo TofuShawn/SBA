@@ -362,3 +362,56 @@ def test_bench_progress_fires_every_game():
         == 2
     )
     assert calls == []
+
+
+def test_native_report_names_the_missing_library_and_the_way_out(monkeypatch):
+    """A release-package user has no gcc and no cargo, so the diagnosis must
+    name the file, list where it was looked for, and offer an exit that does
+    not require a compiler. Before this, a missing sba_game surfaced as a
+    RuntimeError inside a Qt slot: stderr only, menu left looking frozen."""
+    from az import rustbridge
+    from session import SBA
+
+    monkeypatch.setattr(rustbridge, "_LIB_PATHS", ("Z:/nope/sba_game.dll",))
+    monkeypatch.setattr(rustbridge, "_TRIED", False)
+    monkeypatch.setattr(rustbridge, "_LIB", None)
+
+    # source checkout: point at dev.py
+    monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
+    report = SBA.native_report()
+    assert report is not None
+    assert report["missing"] == ["sba_game"]
+    text = report["text"]
+    assert "sba_game" in text
+    assert "Z:/nope/sba_game.dll" in text  # where it looked
+    assert "dev.py build" in text
+
+    # release package: no compiler exists there, so the only honest exit is a
+    # re-download. Both branches are asserted because _is_checkout() is True in
+    # this repo and the packaged path would otherwise never be exercised.
+    monkeypatch.setattr(SBA, "_is_checkout", lambda: False)
+    packaged = SBA.native_report()["text"]
+    assert "Re-download" in packaged
+    assert "dev.py build" not in packaged
+
+
+def test_native_report_is_none_when_both_libraries_load(monkeypatch):
+    from az import rustbridge
+    from engines import cengine
+    from session import SBA
+
+    monkeypatch.setattr(rustbridge, "available", lambda: True)
+    monkeypatch.setattr(cengine, "available", lambda engine=False: True)
+    assert SBA.native_report() is None
+
+
+def test_bench_refuses_ultimate_without_the_native_layer(monkeypatch, capsys):
+    """--bench defaults to Ultimate. Refuse with rc=2 and the diagnosis on
+    stderr instead of dying on the first RustUltimateGame()."""
+    from az import rustbridge
+    from session import SBA
+
+    monkeypatch.setattr(rustbridge, "available", lambda: False)
+    rc = SBA.main(["--bench", "--games", "1", "--iters", "8"])
+    assert rc == 2
+    assert "sba_game" in capsys.readouterr().err
