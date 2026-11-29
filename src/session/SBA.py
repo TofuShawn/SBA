@@ -51,9 +51,23 @@ from engines.ai import (  # noqa: E402
 )
 
 log = logging.getLogger("SBA")
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"
-)
+
+
+def _configure_logging(debug=False):
+    """Set up the console handler for a real CLI run.
+
+    Deliberately NOT done at import time: qtui.py, tui.py and every test
+    import this module, and `logging.basicConfig` on import would take over
+    the root logger for the whole process — the desktop app would get
+    timestamped INFO lines on stderr it never asked for, and a test that
+    installs caplog would find the root handler already occupied.
+    """
+    logging.basicConfig(
+        level=logging.DEBUG if debug else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
 
 # Session state helpers (shared with the UI front ends and self-tests)
 
@@ -344,21 +358,25 @@ def bench(
     """
     random.seed(seed)
     if (ai_a is None) != (ai_b is None):
-        print("--ai-a and --ai-b must be given together")
+        print("--ai-a and --ai-b must be given together", file=sys.stderr)
         return 2
     if games < 1:
-        print("--games must be at least 1")
+        print("--games must be at least 1", file=sys.stderr)
         return 2
     if ai_a is not None:
         for name in (ai_a, ai_b):
             if name not in BENCH_AI_NAMES:
-                print(f"Unknown AI: {name!r}. Choose from: {', '.join(BENCH_AI_NAMES)}")
+                print(
+                    f"Unknown AI: {name!r}. Choose from: {', '.join(BENCH_AI_NAMES)}",
+                    file=sys.stderr,
+                )
                 return 2
             if game_type == "normal" and name in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE", "Flat MCTS"):
                 print(
                     f"{name!r} has no Normal backend (the C kernels serialize"
                     " Ultimate layouts only) — pick Minimax/Minimax Pro/Solver/"
-                    "Basic/Random, or --game-type ultimate"
+                    "Basic/Random, or --game-type ultimate",
+                    file=sys.stderr,
                 )
                 return 2
         matchups = [(ai_a, ai_b)]
@@ -485,13 +503,17 @@ def main(argv=None):
     PySide6 desktop app.
     """
     args = list(sys.argv[1:] if argv is None else argv)
+    _configure_logging("--debug" in args)
     if "--build-tables" in args:
         return _build_tables()
     if "--self-test" in args:
         try:
             import pytest
         except ImportError:
-            print("pytest is required for --self-test:  python -m pip install pytest")
+            print(
+                "pytest is required for --self-test:  python -m pip install pytest",
+                file=sys.stderr,
+            )
             return 1
         # this file lives in src/session/: three dirnames up to the
         # repo root, where tests/ lives

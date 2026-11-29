@@ -157,7 +157,10 @@ def _freeze_rows(rows):
     histories, metas, plane_rows = [], [], []
     rust_ok = rustbridge.available()
     if not rust_ok:
-        print("WARNING: sba_game cdylib not found — freeze-time rust cross-check SKIPPED")
+        print(
+            "WARNING: sba_game cdylib not found — freeze-time rust cross-check SKIPPED",
+            file=sys.stderr,
+        )
     for k, (history, kind) in enumerate(rows):
         g = _rebuild(history, _python_reference())  # pure-Python: encode takes the numpy path
         planes = encode(g).numpy().astype(np.float32)

@@ -1833,7 +1833,7 @@ def main(argv=None):
     else:
         model = load_model("ultimate")
         if model is None:
-            print("no trained model; run: python alphazero.py train")
+            print("no trained model; run: python alphazero.py train", file=sys.stderr)
             return 1
         wins = draws = losses = 0
         for _ in range(args.games):

@@ -166,10 +166,13 @@ def probe_batch_stats(exe, weights, games, sims, threads):
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=games * 120 + 600)
     except subprocess.TimeoutExpired:
-        print("WARNING: batch_stats probe timed out — fill not recorded")
+        print("WARNING: batch_stats probe timed out — fill not recorded", file=sys.stderr)
         return []
     if proc.returncode != 0:
-        print(f"WARNING: batch_stats probe rc={proc.returncode}: {proc.stderr[-300:]!r}")
+        print(
+            f"WARNING: batch_stats probe rc={proc.returncode}: {proc.stderr[-300:]!r}",
+            file=sys.stderr,
+        )
         return []
     events = []
     for line in proc.stdout.splitlines():
