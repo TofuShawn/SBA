@@ -24,12 +24,15 @@ LICENSE.models (Apache License 2.0).
   docs/releases/*.md and docs/rocm-wsl2.md are technical records of a GPL
   project and are distributed under GPL-3.0-or-later with the code.
 
-  Trained model weights — the models/*.pt checkpoints written by the
-  AlphaZero trainer (src/az/alphazero.py), if published as a release
-  asset. Apache License 2.0, full text in LICENSE.models. GPLv3 section 2
-  covers a program's output only when that output itself constitutes a
-  covered work, and a state_dict of numbers is not a copy of the trainer,
-  so the weights are licensed separately from the code that produced them.
+  Trained model weights — every checkpoint written by the AlphaZero
+  trainer (src/az/alphazero.py), in whatever file format carries the
+  parameters: models/*.pt is the canonical save today and the trainer
+  already exports .safetensors for the Rust exe, so moving to
+  .safetensors changes the container, not the license. Apache License
+  2.0, full text in LICENSE.models. GPLv3 section 2 covers a program's
+  output only when that output itself constitutes a covered work, and a
+  state_dict of numbers is not a copy of the trainer, so the weights are
+  licensed separately from the code that produced them.
   No checkpoint is shipped today; models/ is gitignored.
 
 Third-party components keep their own licenses; the bundled fonts are

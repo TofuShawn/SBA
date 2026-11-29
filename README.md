@@ -413,7 +413,7 @@ All three share one playout policy: the plain win/block heuristic kernel
 - [Rich](https://github.com/Textualize/rich) — CLI tables, progress bars and gauges
 - [PyTorch](https://github.com/pytorch/pytorch) — neural networks for the AlphaZero trainer
 - [NumPy](https://github.com/numpy/numpy) — tensor utilities in the AlphaZero trainer
-- [safetensors](https://github.com/huggingface/safetensors) — the weights and self-play record format
+- [safetensors](https://github.com/huggingface/safetensors) — the self-play record format, and the weight handoff to the Rust exe
 - [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind the self-play exe (wgpu/Vulkan backends)
 - and the Rust crates that keep the exe small: [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
 
@@ -457,15 +457,19 @@ licenses: Noto Sans TC (SIL OFL 1.1), the highlight.js theme
 technical records of a GPL project and stay under **GPL-3.0-or-later**
 with the code.
 
-**Trained model weights** — the `models/*.pt` checkpoints the AlphaZero
-trainer writes (`python sba.py --train-az`, i.e. `src/az/alphazero.py`) are
-released under the **Apache License 2.0** if and when they are published;
-the full text ships in [LICENSE.models](LICENSE.models). This is separate
-from the code on purpose, and it is not a relicense of it: the trainer that
-produces a checkpoint is GPL-3.0-or-later, but its *output* is not, because
-GPLv3 §2 covers a program's output only when that output itself constitutes
-a covered work. A checkpoint is a `state_dict` of numbers, not a copy of the
-trainer, so it can carry a license compatible with the wider ML ecosystem —
+**Trained model weights** — every checkpoint the AlphaZero trainer writes
+(`python sba.py --train-az`, i.e. `src/az/alphazero.py`) is released under
+the **Apache License 2.0** if and when it is published; the full text ships
+in [LICENSE.models](LICENSE.models). "Weights" here means the parameter
+data, whatever file format carries it: the canonical save is
+`models/*.pt` today and the trainer already emits `.safetensors` for the
+Rust exe, so a move to `.safetensors` changes the container, not the
+license. This is separate from the code on purpose, and it is not a
+relicense of it: the trainer that produces a checkpoint is
+GPL-3.0-or-later, but its *output* is not, because GPLv3 §2 covers a
+program's output only when that output itself constitutes a covered work.
+A checkpoint is a `state_dict` of numbers, not a copy of the trainer, so
+it can carry a license compatible with the wider ML ecosystem —
 Apache-2.0 rather than MIT because it grants patent rights explicitly and
 reserves the project name. If you modify the architecture or the training
 code and redistribute the result, the GPL still governs your modified code;
