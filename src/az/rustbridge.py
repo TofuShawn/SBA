@@ -47,17 +47,21 @@ _RES_CODES = {0: None, 1: X, 2: O, 3: "D"}
 
 # this file lives in src/az/, so three dirnames up to the repo root
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Probe order: build.py's copy in src/az/ first, then the root target/ tree.
+# Probe order: build.py's copy in bin/ first, then the root target/ tree.
 # Per-OS candidates have different lengths, so annotate the union shape for mypy.
 _LIB_PATHS: tuple[str, ...]
 if os.name == "nt":
     _LIB_PATHS = (
-        os.path.join(_ROOT, "src", "az", "sba_game.dll"),
+        os.path.join(_ROOT, "bin", "sba_game.dll"),
         os.path.join(_ROOT, "target", "x86_64-pc-windows-gnu", "release", "sba_game.dll"),
         os.path.join(_ROOT, "target", "release", "sba_game.dll"),
     )
-else:  # Linux CI: the cdylib lives in target/release, no build.py copy
-    _LIB_PATHS = (os.path.join(_ROOT, "src", "az", "sba_game.so"),)
+else:  # Linux CI: build.py copies it into bin/, cargo leaves it in target/release
+    _LIB_PATHS = (
+        os.path.join(_ROOT, "bin", "sba_game.so"),
+        os.path.join(_ROOT, "target", "release", "libsba_game.so"),
+        os.path.join(_ROOT, "target", "release", "sba_game.so"),
+    )
 _LIB_PATH = _LIB_PATHS[0]
 
 _LIB = None

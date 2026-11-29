@@ -1,7 +1,7 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""ctypes interop with the native engine (built to src/engines/ by
+"""ctypes interop with the native engine (built to bin/ by
 src/tools/build.py) — the single boundary between the Python AI layer and the
 C backends.
 
@@ -30,12 +30,13 @@ import weakref
 
 # this file lives in src/engines/, so three dirnames up to the repo root
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Build artifacts live in bin/ at the repo root, never beside the sources.
 # The artifact is named after the BUILD host, so the suffix has to match it:
 # dlopen does not care about extensions, but a ".dll" that is really an ELF
 # object makes `file` and every packaging script lie about what they hold.
 _LIB_SUFFIX = ".dll" if os.name == "nt" else ".so"
-_ENGINE_LIB = os.path.join(_ROOT, "src", "engines", "sba_engine" + _LIB_SUFFIX)
-_LEGACY_LIB = os.path.join(_ROOT, "src", "engines", "sba_rollout" + _LIB_SUFFIX)
+_ENGINE_LIB = os.path.join(_ROOT, "bin", "sba_engine" + _LIB_SUFFIX)
+_LEGACY_LIB = os.path.join(_ROOT, "bin", "sba_rollout" + _LIB_SUFFIX)
 
 # The full-engine test keys off the stem: a legacy rollout-only library must
 # not be mistaken for the full engine whatever suffix it carries.

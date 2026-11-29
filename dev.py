@@ -16,6 +16,7 @@ interpolated into a shell string.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 
@@ -23,6 +24,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 VENV_PY = os.path.join(ROOT, ".venv", "Scripts", "python.exe")
 WSL_ROOT = "/mnt/e/Project/SBA"  # repo root inside WSL
 TARGET = "x86_64-pc-windows-gnu"
+BIN_DIR = os.path.join(ROOT, "bin")  # every compiled native lands here
 
 
 def wsl_cargo(args):
@@ -92,8 +94,8 @@ def venv(args):
 
 
 def task_build(_args):
-    """All natives: sba_engine.dll (C) + sba_game.dll (Rust state layer),
-    plus the sba-core bench binary (Phase A has no DLL yet)."""
+    """All natives into bin/: sba_engine.dll (C) + sba_game.dll (Rust state
+    layer), plus the sba-core bench binary (Phase A has no DLL yet)."""
     rc = venv(["src/tools/build.py"])
     if rc:
         return rc
@@ -111,8 +113,18 @@ def task_complexity(_args):
     return 0
 
 
+def task_clean(_args):
+    """Delete bin/ — every native artifact this repo builds lands there and
+    nowhere else, so one directory is the whole cleanup. The next build
+    recreates it."""
+    shutil.rmtree(BIN_DIR, ignore_errors=True)
+    print(f"cleaned {os.path.relpath(BIN_DIR, ROOT)}/")
+    return 0
+
+
 TASKS = {
     "build": ("compile every native (C DLL + Rust cdylib + sba-core bench)", task_build),
+    "clean": ("delete bin/ (every compiled artifact lives there)", task_clean),
     "test": (
         "pytest suite (args forwarded: dev.py test tests/test_ai.py -q)",
         lambda a: venv(["-m", "pytest", "tests", "-q", *a]),

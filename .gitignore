@@ -35,13 +35,11 @@ logs/
 # Node（靜態文件建置，見 docs/static-build/）
 docs/static-build/node_modules/
 
-# Built engines (src/tools/build.py lands them next to the C sources in
-# src/engines/ and beside the az modules in src/az/; D61)
-src/engines/*.dll
-src/engines/*.so
-src/engines/*.o
-src/az/*.dll
-src/az/*.so
+# Built engines (src/tools/build.py, D61/D67). Everything it produces lands in
+# bin/ at the repo root, so one directory rule covers every artifact kind —
+# the old per-directory x per-extension enumeration lost src/engines/*.so once
+# already, and a whole directory cannot spring a new leak.
+/bin/
 
 # Private local notes
 .priv/

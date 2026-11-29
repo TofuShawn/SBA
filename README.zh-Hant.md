@@ -49,9 +49,10 @@ pip install -r requirements.txt
 ```
 
 原生 C 引擎核心以 `python src/tools/build.py` 編譯至
-`src/engines/sba_engine.dll`（Windows）或 `src/engines/sba_engine.so`（其他平台）
-——本機 gcc，或 WSL mingw 交叉編譯出 Windows 產物；CI 自動構建。檔名跟著編譯
-主機走，`dlopen`／`LoadLibrary` 只認它是共享庫，不看副檔名。缺失時只剩 Random
+`bin/sba_engine.dll`（Windows）或 `bin/sba_engine.so`（其他平台）
+——本機 gcc，或 WSL mingw 交叉編譯出 Windows 產物；CI 自動構建。`bin/` 只放
+編譯產物並整目錄忽略，所以產物不會落回原始碼旁邊。檔名跟著編譯主機走，
+`dlopen`／`LoadLibrary` 只認它是共享庫，不看副檔名。缺失時只剩 Random
 與 Basic 可用：其餘引擎都需要原生後端（D65 起）。
 
 **選用 — AlphaZero**：神經網路引擎需要 `torch`（CPU 版即可，模型很小；
@@ -225,7 +226,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
     config.toml -------------- > src/config.py  全部引擎開關 + session 預設（D11）
     src/engines/cengine.py + dll > src/engines/cbridge.py  C 後端（D25-D30, D37）：
                                               完整 MCTS 樹、rollout、minimax 家族
-                                              都在 sba_engine 原生庫（約 37 倍；由
+                                              都在 bin/sba_engine 原生庫（約 37 倍；由
                                               src/tools/build.py 構建；缺失則只剩
                                               Random/Basic 可用）
     src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：
@@ -233,7 +234,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
                                               safetensors 記錄、K 進程分攤
     src/sba-game (Rust) --- > src/az/rustbridge.py  狀態層（D48）：
                                               clone/apply/legal/result 打包位元板，
-                                              產物 az/sba_game.dll|so
+                                              產物 bin/sba_game.dll|so
     static/ (qss·字體·背景) --- > src/ui/qtui.py  樣式表、內嵌 OFL 字體、背景
     tests/ -------------------                無頭 pytest：規則、AI 正確性、
                                               C 引擎、AZ 配方、Rust parity、golden 向量
@@ -270,9 +271,9 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 ## 原生 C 引擎
 
 全部引擎熱路徑自 D25–D51 下沉 C（`python src/tools/build.py` 編譯
-`src/engines/sba_engine.dll`（Windows）或 `.so`（其他平台）；WSL mingw 交叉編譯
+`bin/sba_engine.dll`（Windows）或 `.so`（其他平台）；WSL mingw 交叉編譯
 或任意本機 gcc；CI 自動構建），遊戲狀態層自 D48/D50 下沉 Rust
-（`src/az/sba_game.dll`，cargo；D65 起這是唯一的 Ultimate 實作，沒有它
+（`bin/sba_game.dll`，cargo；D65 起這是唯一的 Ultimate 實作，沒有它
 Ultimate 模式跑不起來）。本機實測：
 
 | 指標 | Python | C（單線程） | C（多線程，D30） |

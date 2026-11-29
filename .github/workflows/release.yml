@@ -67,12 +67,12 @@ jobs:
           # Both libraries are hard requirements of this package. build.py
           # treats a missing cargo as "skip with a note", so assert the
           # artifacts here rather than let a silently degraded zip ship.
-          test -f src/engines/sba_engine.dll || {
+          test -f bin/sba_engine.dll || {
             echo "sba_engine.dll missing — no search backend"; exit 1; }
-          test -f src/az/sba_game.dll || {
+          test -f bin/sba_game.dll || {
             echo "sba_game.dll missing — Ultimate cannot run"; exit 1; }
-          python -c "import ctypes; ctypes.CDLL('src/engines/sba_engine.dll'); print('engine ok')"
-          python -c "import ctypes; ctypes.CDLL('src/az/sba_game.dll'); print('game layer ok')"
+          python -c "import ctypes; ctypes.CDLL('bin/sba_engine.dll'); print('engine ok')"
+          python -c "import ctypes; ctypes.CDLL('bin/sba_game.dll'); print('game layer ok')"
 
       - name: Resolve release tag
         id: tag
@@ -99,8 +99,8 @@ jobs:
           import sys, zipfile
           with zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED) as z:
               z.write('start.bat', 'start.bat')
-              z.write('src/engines/sba_engine.dll', 'src/engines/sba_engine.dll')
-              z.write('src/az/sba_game.dll', 'src/az/sba_game.dll')
+              z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
+              z.write('bin/sba_game.dll', 'bin/sba_game.dll')
           print('packed: tracked start.bat + engines')
           PY
           else
@@ -124,8 +124,8 @@ jobs:
           ]
           with zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED) as z:
               z.writestr('start.bat', '\r\n'.join(lines) + '\r\n')
-              z.write('src/engines/sba_engine.dll', 'src/engines/sba_engine.dll')
-              z.write('src/az/sba_game.dll', 'src/az/sba_game.dll')
+              z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
+              z.write('bin/sba_game.dll', 'bin/sba_game.dll')
           print('packed: generated start.bat + engines')
           PY
           fi
