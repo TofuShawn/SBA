@@ -34,8 +34,8 @@ class _EmptyLib:
 
 
 def _point_at_legacy(monkeypatch, factory):
-    monkeypatch.setattr(ce, "_ENGINE_DLL", os.path.join(ce._ROOT, "src", "no_such.dll"))
-    monkeypatch.setattr(ce, "_LEGACY_DLL", os.path.abspath(__file__))
+    monkeypatch.setattr(ce, "_ENGINE_LIB", os.path.join(ce._ROOT, "src", "no_such.dll"))
+    monkeypatch.setattr(ce, "_LEGACY_LIB", os.path.abspath(__file__))
     # patch cengine's own loader reference, not `ctypes.CDLL` — that is the
     # shared module object, so a global patch also feeds the fake library to
     # az.rustbridge and poisons it for the rest of the session
@@ -76,8 +76,8 @@ def test_unusable_dll_leaves_no_half_bound_library(monkeypatch, caplog):
 
 @pytest.mark.parametrize("engine", [False, True])
 def test_available_is_false_when_nothing_is_loadable(monkeypatch, engine):
-    monkeypatch.setattr(ce, "_ENGINE_DLL", os.path.join(ce._ROOT, "src", "no_such.dll"))
-    monkeypatch.setattr(ce, "_LEGACY_DLL", os.path.join(ce._ROOT, "src", "no_such2.dll"))
+    monkeypatch.setattr(ce, "_ENGINE_LIB", os.path.join(ce._ROOT, "src", "no_such.dll"))
+    monkeypatch.setattr(ce, "_LEGACY_LIB", os.path.join(ce._ROOT, "src", "no_such2.dll"))
     monkeypatch.setattr(ce, "_lib", None)
     monkeypatch.setattr(ce, "_has_engine", False)
     assert ce.available(engine=engine) is False

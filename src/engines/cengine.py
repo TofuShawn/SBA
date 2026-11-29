@@ -1,12 +1,15 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""ctypes interop with sba_engine.dll (built to src/engines/ by
-src/tools/build.py)
-— the single boundary between the Python AI layer and the C backends
-.
+"""ctypes interop with the native engine (built to src/engines/ by
+src/tools/build.py) — the single boundary between the Python AI layer and the
+C backends.
 
-Owns: DLL discovery/loading, the ABI signatures, state serialization
+The artifact is `sba_engine.dll` on Windows and `sba_engine.so` elsewhere; both
+are dlopen-able, so the extension only has to be honest about where it was
+built — see _ENGINE_LIB.
+
+Owns: library discovery/loading, the ABI signatures, state serialization
 (the Rust state layer -> the flat C encoding, via sba_ffi) and thin
 wrappers: rollout, full MCTS (with root stats), minimax (normal/ultimate),
 flat MCTS. The C engine IS the search backend (the pure-Python engines
@@ -27,13 +30,15 @@ import weakref
 
 # this file lives in src/engines/, so three dirnames up to the repo root
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_ENGINE_DLL = os.path.join(_ROOT, "src", "engines", "sba_engine.dll")
-_LEGACY_DLL = os.path.join(_ROOT, "src", "engines", "sba_rollout.dll")
+# The artifact is named after the BUILD host, so the suffix has to match it:
+# dlopen does not care about extensions, but a ".dll" that is really an ELF
+# object makes `file` and every packaging script lie about what they hold.
+_LIB_SUFFIX = ".dll" if os.name == "nt" else ".so"
+_ENGINE_LIB = os.path.join(_ROOT, "src", "engines", "sba_engine" + _LIB_SUFFIX)
+_LEGACY_LIB = os.path.join(_ROOT, "src", "engines", "sba_rollout" + _LIB_SUFFIX)
 
-# build.py names the artifact after the BUILD host, and dlopen does not care
-# about the suffix: a Linux host gets an ELF shared object. The full-engine
-# test below therefore keys off the stem, not the extension — a ".so" must not
-# be mistaken for the legacy rollout-only library.
+# The full-engine test keys off the stem: a legacy rollout-only library must
+# not be mistaken for the full engine whatever suffix it carries.
 _ENGINE_STEM = "sba_engine"
 
 # Module-local indirection: a test that swaps the loader must not reach
@@ -135,7 +140,7 @@ def _bind(lib, name, restype, argtypes):
 
 
 def _load():
-    """Load sba_engine.dll (or the legacy rollout-only DLL); idempotent and
+    """Load the engine library (or the legacy rollout-only DLL); idempotent and
     thread-safe (the UI runs the assistant and the AI move search in two
     threads that can reach here simultaneously)."""
     global _lib, _has_engine
@@ -147,9 +152,9 @@ def _load():
         # load AND bind under the lock: a second thread entering mid-bind
         # would otherwise call symbols whose argtypes are not declared yet
         path = (
-            _ENGINE_DLL
-            if os.path.isfile(_ENGINE_DLL)
-            else (_LEGACY_DLL if os.path.isfile(_LEGACY_DLL) else None)
+            _ENGINE_LIB
+            if os.path.isfile(_ENGINE_LIB)
+            else (_LEGACY_LIB if os.path.isfile(_LEGACY_LIB) else None)
         )
         if path is None:
             return None
@@ -285,7 +290,7 @@ def _load():
 
 def available(engine=False):
     """True when a DLL is loaded; engine=True additionally requires the full
-    sba_engine.dll (not just the legacy rollout DLL)."""
+    sba_engine library (not just the legacy rollout DLL)."""
     _load()
     return _lib is not None and (_has_engine or not engine)
 
