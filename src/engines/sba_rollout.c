@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 TofuShawn
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 #include "sba_ultt.h"
 
 /* The Python rules reject moves on a decided board; the C kernels must

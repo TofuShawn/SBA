@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Batched inference worker: game threads send leaf requests over mpsc; one thread
 //! owns the model, packs requests into buckets {16, 64, 256} (or a multiple of 256)
 //! and flushes when a bucket fills or the 2 ms deadline expires. Padded rows are

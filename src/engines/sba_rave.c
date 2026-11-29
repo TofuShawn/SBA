@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 TofuShawn
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /*
  * sba_rave.c — MCTS+RAVE and MCTS+GRAVE in C.
  *

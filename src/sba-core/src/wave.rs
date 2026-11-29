@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Search engine: the two modes behind `SearchLimits::batch_size`, dispatched by
 //! [`search_position`]. `batch_size` 0/1 runs the serial loop (`tree::search_once`);
 //! any value above 1 runs the leaf-parallel WAVE loop (`search_wave`) that python's default

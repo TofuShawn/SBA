@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! sba_debug — the parity-harness debug bin. Two side-effect-free clap subcommands:
 //! `planes --games N --seed S --moves K --out DIR` dumps `planes_g%05d.bin` (324 f32
 //! LE from SbaGame::planes()) plus a meta JSON whose moves tests/test_encode_parity.py

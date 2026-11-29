@@ -1,3 +1,6 @@
+/* Copyright (c) 2026 TofuShawn
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
 /*
  * sba_minimax.c — Minimax family backends in C:
  *   - sba_minimax_normal : full alpha-beta solve of 3x3 (negamax form)

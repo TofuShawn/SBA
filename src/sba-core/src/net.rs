@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! sba-core — the AZNet policy/value network hand-written in burn. Weights load from
 //! the PyTorch safetensors file 1:1 (names mirror `src/alphazero.py`'s state_dict),
 //! with one delta: burn's Linear weight is [in, out] vs torch's [out, in], so the
