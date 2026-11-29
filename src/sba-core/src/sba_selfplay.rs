@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! sba_selfplay — root-parallel self-play orchestration: clap args -> AzNet load ->
 //! batched inference worker -> N game threads -> one JSONL event per stdout line and
 //! one record per game (g%05d.safetensors); diagnostics go to stderr only.

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Phase-A spike: burn/wgpu inference parity + timing vs the torch baselines
 //! (DML 1.92 ms, HIP 2.84 ms, CPU 27 ms per batch-256 forward).
 //! Usage: bench_burn <aznet.safetensors> <spike_input.bin> [<spike_policy.bin>

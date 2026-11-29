@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! CLI contract tests for the sba_selfplay exe: JSONL events on stdout, exit codes,
 //! record naming and same-seed bitwise determinism. Weights are synthesized in-test
 //! (seeded LCG over the tensor names `net.rs::load_safetensors` reads), so the suite

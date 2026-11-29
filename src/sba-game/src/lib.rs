@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! sba_game — the Ultimate Tic-Tac-Toe state layer in Rust (Phase 1). Owns the
 //! game LOGISTICS only (apply / legal / result / clone / state dump); search stays in
 //! Python and sba_engine.dll. Packed bitboards port BitUltimateGame, with per-macro

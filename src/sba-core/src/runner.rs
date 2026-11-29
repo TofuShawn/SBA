@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The one-game self-play runner: `play_game`, the `self_play_game` mirror. Until the
 //! game ends it runs [`crate::wave::search_position`] for `limits.sims` simulations,
 //! records (planes, target, z = _root_value), samples the move from the target

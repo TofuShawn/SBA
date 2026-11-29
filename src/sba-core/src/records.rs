@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Training-record IO: one safetensors file per game (spec §5.3).
 //! Tensor names are part of the Python contract: states/policy/z, plus a
 //! __metadata__ map the Python loader and the resume logic read.

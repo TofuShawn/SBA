@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The PUCT tree and the leaf-evaluation contract. Mirrors `src/alphazero.py`:
 //! the same PUCT formula (Q stored from the node's side to move, parent takes the
 //! negation), full expansion on first visit, per-ply backprop sign flips, root-only
