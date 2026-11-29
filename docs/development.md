@@ -9,7 +9,10 @@ command-line quoting from scratch.
 ## Prerequisites / 環境需求
 
 - **Python 3.12** with a `.venv` at the repo root (`pip install -r
-  requirements.txt -r requirements-dev.txt`; torch optional, see README)
+  requirements.txt -r requirements-dev.txt`; torch optional, see README).
+  This is the version CI and the release build use, and the floor
+  `numpy>=2.5.5` imposes — keep the venv to it; a newer interpreter is
+  untested.
 - **WSL** with `mingw-w64-gcc` (the C cross-compiler → `bin/sba_engine.dll` on
   Windows, plain `gcc` → `bin/sba_engine.so` elsewhere — the artifact is named
   after the build host)

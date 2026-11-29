@@ -53,9 +53,10 @@ Native C engine), an AI analysis panel, and three play modes.
 
 ## Requirements
 
-- Python **3.12+** (developed on 3.13)
-- Core deps: `pyside6>=6.12,<7` (desktop), `textual>=8.2,<9` (terminal),
-  `rich>=15,<16`, `numpy>=2.0,<3`, `safetensors>=0.4,<2` (AlphaZero weights /
+- Python **3.12** — the version CI builds and tests with, and the floor the
+  dependencies impose (`numpy>=2.5.5` declares `requires-python >=3.12`).
+- Core deps: `pyside6>=6.12,<7` (desktop), `textual>=8.2.8,<9` (terminal),
+  `rich>=15,<16`, `numpy>=2.5.5,<3`, `safetensors>=0.8.0,<2` (AlphaZero weights /
   self-play record format)
 
 ```bash

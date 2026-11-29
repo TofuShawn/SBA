@@ -41,8 +41,9 @@
 
 ## 環境需求
 
-- Python **3.12+**（於 3.13 開發）
-- 核心依賴：`pyside6>=6.12,<7`（桌面版）、`textual>=8.2,<9`（終端機版）、`rich>=15,<16`、`numpy>=2.0,<3`、`safetensors>=0.4,<2`（AlphaZero 權重／自對弈記錄格式）
+- Python **3.12** —— CI 建置與測試使用的版本，也是依賴本身的下限
+  （`numpy>=2.5.5` 宣告 `requires-python >=3.12`）。
+- 核心依賴：`pyside6>=6.12,<7`（桌面版）、`textual>=8.2.8,<9`（終端機版）、`rich>=15,<16`、`numpy>=2.5.5,<3`、`safetensors>=0.8.0,<2`（AlphaZero 權重／自對弈記錄格式）
 
 ```bash
 pip install -r requirements.txt
