@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """把 CJK variable font 實例化、子集化，並以 base64 內嵌進（自足版）HTML。
 
 為什麼需要：本專案的靜態版 HTML 必須「零外部依賴」，但 Windows 上可用的

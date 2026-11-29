@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Session helpers, CLI plumbing and config persistence."""
 
 import logging

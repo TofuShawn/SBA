@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Game rules, geometry tests.
 
 NormalGame keeps its pure-Python rules here; the Ultimate rules live in

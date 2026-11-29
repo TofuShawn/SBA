@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Burn-vs-torch inference parity (Task 12), pinned at 1e-5.
 
 A seeded AZNet(9, 8, 1) is exported to safetensors (Task 7 contract), a

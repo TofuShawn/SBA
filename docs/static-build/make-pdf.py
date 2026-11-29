@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """把 docs/static 的 HTML 報告印成正式 A4 PDF，並蓋上頁腳「文件名稱 · 第 X / Y 頁」。
 
 原理（不需 JavaScript、不需 reportlab）：

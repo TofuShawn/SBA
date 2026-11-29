@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Task 9: train() --selfplay-engine wiring (rust rounds, retry-once, auto).
 
 The fakes never spawn the real exe: run_round / find_exe / resolve_engine are

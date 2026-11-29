@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """The theme layer: token parity across palettes, live rebind, and
 persistence. No QApplication needed — set_theme repaints only when an
 app instance exists, and every paint site reads PAL at paint time."""
