@@ -393,7 +393,9 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 ## 授權
 
 著作權所有 © 2026 TofuShawn。以下分工同時記錄於 [NOTICE](NOTICE)；
-授權條文本身皆為出版方的未修改原文。
+授權條文本身皆為出版方的未修改原文：[LICENSE](LICENSE)（GPL-3.0）、
+[LICENSE.docs](LICENSE.docs)（CC BY-NC 4.0）與
+[LICENSE.models](LICENSE.models)（Apache-2.0）。
 
 **程式碼**（`src/`、`tests/`、C 引擎與兩個 Rust crate）以 **GNU GPL
 第 3 版或任何更後版本（GPL-3.0-or-later）**
@@ -410,6 +412,20 @@ Noto Sans TC（SIL OFL 1.1）、highlight.js 主題（BSD-3-Clause）、MathJax 
 **工程記錄**——`docs/decisions.md`（決策記錄）、`docs/development.md`、
 `docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是 GPL 專案的技術記錄，
 隨程式碼以 **GPL-3.0-or-later** 授權。
+
+**訓練出的模型權重**——AlphaZero 訓練器（`python sba.py --train-az`，
+即 `src/az/alphazero.py`）寫出的 `models/*.pt` 檢查點，若日後發佈，
+以 **Apache License 2.0** 授權，全文見 [LICENSE.models](LICENSE.models)。
+這與程式碼的授權刻意分開，且**不是**對程式碼的重新授權：產生檢查點的
+訓練器是 GPL-3.0-or-later，但它的*產出*不是——因為 GPLv3 §2 只在這份產出
+本身構成 covered work 時才涵蓋程式的輸出。檢查點是一份純數字的
+`state_dict`，不是訓練器的副本，因此可以採用與 ML 生態相容的授權——
+選 Apache-2.0 而非 MIT，是因為它明確授予專利權並保留專案名稱。
+若你修改架構或訓練程式碼再散布，GPL 仍規範你修改後的程式碼，
+但不會延伸到你自己訓練出的權重。
+
+目前並未隨附任何檢查點：`models/` 在 `.gitignore` 內，發佈封裝只含
+`start.bat` 與兩個原生函式庫。此處先寫明授權，日後真要發佈時無需再議。
 
 ### 第三方授權
 
