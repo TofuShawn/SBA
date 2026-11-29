@@ -1,7 +1,7 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""cbridge — the ctypes boundary to sba_engine.dll.
+"""cbridge — the ctypes boundary to the native C engine (bin/sba_engine.dll|so).
 Owns the DLL handles, state serialization, the search-switch
 snapshot and the C tree reuse cache. Engines call into this; the
 deny-stub tests patch here."""

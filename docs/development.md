@@ -10,12 +10,13 @@ command-line quoting from scratch.
 
 - **Python 3.12** with a `.venv` at the repo root (`pip install -r
   requirements.txt -r requirements-dev.txt`; torch optional, see README)
-- **WSL** with `mingw-w64-gcc` (the C cross-compiler → `sba_engine.dll` on
-  Windows, plain `gcc` → `sba_engine.so` elsewhere — the artifact is named
+- **WSL** with `mingw-w64-gcc` (the C cross-compiler → `bin/sba_engine.dll` on
+  Windows, plain `gcc` → `bin/sba_engine.so` elsewhere — the artifact is named
   after the build host)
-  and **rustup** with the `x86_64-pc-windows-gnu` target (→ `sba_game.dll`
+  and **rustup** with the `x86_64-pc-windows-gnu` target (→ `bin/sba_game.dll`
   + the sba-core exes) — or any local gcc/cargo; `src/tools/build.py` probes
-  PATH first and falls back to WSL
+  PATH first and falls back to WSL. Every compiled artifact lands in `bin/`,
+  which is gitignored as a whole.
 - ruff lives **only in `.venv`** — always via `python -m ruff` or dev.py
 
 ## Branch model / 分支模型
@@ -37,7 +38,7 @@ command-line quoting from scratch.
 
 | Task | What it does |
 |---|---|
-| `python dev.py build` | compile all natives: sba_engine.dll/.so (C), sba_game.dll/.so (Rust state layer), the sba-core bench binary |
+| `python dev.py build` | compile all natives into `bin/`: sba_engine.dll/.so (C), sba_game.dll/.so (Rust state layer), the sba-core bench binary |
 | `python dev.py test` | the pytest suite (args forwarded; count via `pytest tests --collect-only -q`) |
 | `python dev.py lint` | ruff check (F+E9+E7+B+SIM+PERF, see pyproject.toml) |
 | `python dev.py mypy` | mypy on the two ctypes FFI boundary modules (`engines/cengine.py` + `az/rustbridge.py`, `--check-untyped-defs`; scope config in pyproject `[tool.mypy]`) |
@@ -84,13 +85,13 @@ the root leaf anchor.
 - `src/core/` — the game state layer: `game.py` (rules + bitboards)
 - `src/engines/` — the AI search stack: `ai.py` (the facade),
   `cbridge.py`, `cengine.py` (the ctypes boundary), plus
-  the five C engines (`sba_*.c` + `sba_ultt.h`) and the `sba_engine.dll`
-  (or `.so` on a POSIX host) build.py compiles from them — the native engine
+  the five C engines (`sba_*.c` + `sba_ultt.h`) that build.py compiles into
+  `bin/sba_engine.dll` (or `.so` on a POSIX host) — the native engine
   IS the search backend (the pure-Python mcts/minimax stack retired with the
   removal project)
 - `src/az/` — the AlphaZero stack: `alphazero.py` (training +
-  self-play), `rustselfplay.py`, `rustbridge.py`, plus the `sba_game.dll`
-  state-layer cdylib build.py copies there
+  self-play), `rustselfplay.py`, `rustbridge.py`; the `sba_game.dll`
+  state-layer cdylib it loads is copied into `bin/` by build.py
 - `src/analysis/` — read-only inspection: `analysis.py`, `tablebase.py`,
   `books.py`
 - `src/ui/` — the front ends: `qtui.py` (PySide6), `tui.py` (Textual),

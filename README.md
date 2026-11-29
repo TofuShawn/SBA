@@ -63,12 +63,13 @@ pip install -r requirements.txt
 ```
 
 The native C engine core builds via `python src/tools/build.py` into
-`src/engines/sba_engine.dll` (Windows) or `src/engines/sba_engine.so`
-(anywhere else) — local gcc, or a WSL mingw cross-compile for a Windows
-artifact; CI builds it automatically. The artifact is named after the build
-host, and `dlopen`/`LoadLibrary` only care that it is a shared object. Without
-it only Random and Basic work: every other engine needs the native backend
-(since D65).
+`bin/sba_engine.dll` (Windows) or `bin/sba_engine.so` (anywhere else) — local
+gcc, or a WSL mingw cross-compile for a Windows artifact; CI builds it
+automatically. `bin/` holds nothing but build outputs and is gitignored
+wholesale, so the artifact never lands beside the sources. The artifact is
+named after the build host, and `dlopen`/`LoadLibrary` only care that it is a
+shared object. Without it only Random and Basic work: every other engine needs
+the native backend (since D65).
 
 **Optional — AlphaZero**: the neural engine needs `torch` (CPU wheel is
 fine; the model is small; `numpy` is already in `requirements.txt`). Install
@@ -251,14 +252,14 @@ temp directory** (the same path guard covers config saves).
     config.toml -------------- > src/config.py  every engine switch + session defaults (D11)
     src/engines/cengine.py + dll > src/engines/cbridge.py  C backends (D25-D30, D37):
                                               full MCTS tree, rollouts and the minimax
-                                              family live in sba_engine.dll (~37x; built via
-                                              src/tools/build.py, auto-fallback to Python)
+                                              family live in bin/sba_engine.dll (~37x; built via
+                                              src/tools/build.py)
     src/sba-core (Rust) --- > src/az/rustselfplay.py  the self-play exe (D55-D59):
                                               wave search + batched burn inference,
                                               safetensors records, K-process rounds
     src/sba-game (Rust) --- > src/az/rustbridge.py  state layer (D48):
                                               clone/apply/legal/result on packed
-                                              bitboards in az/sba_game.dll|so
+                                              bitboards in bin/sba_game.dll|so
     static/ (qss·fonts·bg) --- > src/ui/qtui.py  stylesheets, bundled OFL fonts, backdrops
     tests/ -------------------                headless pytest: rules, AI sanity,
                                               C engine, AZ recipe, Rust parity,
@@ -302,9 +303,9 @@ Reading-route highlights:
 ## Native C engine
 
 All engine hot paths run in C since D25–D51 (`python src/tools/build.py`
-builds `src/engines/sba_engine.dll` on Windows, `sba_engine.so` elsewhere;
+builds `bin/sba_engine.dll` on Windows, `bin/sba_engine.so` elsewhere;
 WSL mingw cross-compile or any local gcc; CI builds it automatically) and the
-game state runs in Rust since D48/D50 (`src/az/sba_game.dll`, cargo; since
+game state runs in Rust since D48/D50 (`bin/sba_game.dll`, cargo; since
 D65 this is the only Ultimate implementation — build it or Ultimate mode will
 not run). Measured on this machine:
 
