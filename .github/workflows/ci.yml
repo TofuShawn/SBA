@@ -222,11 +222,11 @@ jobs:
             echo "mingw gcc not installed"; exit 1; }
           echo "C:\ProgramData\mingw64\mingw64\bin" >> "$GITHUB_PATH"
 
-      - name: Build native engine (sba_engine.dll)
+      - name: Build native engine (sba_engine)
         run: python src/tools/build.py
 
       # coverage floor lives in pyproject [tool.coverage.report] — measured
-      # 68% on 2026-11-26, the gate sits at 65 so it only catches regressions.
+      # 69% on 2026-11-29, the gate sits at 65 so it only catches regressions.
       # Linux only: the windows leg runs the same suite without coverage so a
       # cov-plugin hiccup on one runner cannot mask a real test failure.
       - name: Run tests
