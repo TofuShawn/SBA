@@ -17,6 +17,7 @@ from engines.cbridge import (
 )
 from engines.ai import get_ai_move, set_engine_config
 from engines import cengine as _ce
+from engines.cengine import _ENGINE_LIB, _LEGACY_LIB
 from az.rustbridge import RustUltimateGame
 from core.game import (
     O,
@@ -25,15 +26,11 @@ from core.game import (
     apply_clone_result,
 )
 
-DLL = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "engines", "sba_engine.dll"
-)
-LEGACY_DLL = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "engines", "sba_rollout.dll"
-)
+DLL = _ENGINE_LIB
+LEGACY_DLL = _LEGACY_LIB
 
 pytestmark = pytest.mark.skipif(
-    not (os.path.isfile(DLL) or os.path.isfile(LEGACY_DLL)), reason="native engine DLL not built"
+    not (os.path.isfile(DLL) or os.path.isfile(LEGACY_DLL)), reason="native engine not built"
 )
 
 

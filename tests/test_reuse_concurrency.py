@@ -26,15 +26,13 @@ import pytest
 
 from engines import cbridge
 from engines.ai import get_ai_move, set_engine_config
-from engines.cengine import _CTree
+from engines.cengine import _CTree, _ENGINE_LIB
 from az.rustbridge import RustUltimateGame
 from core.game import apply_move
 from analysis import analysis as analysis_mod
 from analysis.analysis import analyze_position
 
-DLL = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "engines", "sba_engine.dll"
-)
+DLL = _ENGINE_LIB
 
 
 def _midgame():

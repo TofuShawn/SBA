@@ -215,7 +215,7 @@ def native_report():
     if not have_game:
         probed += list(rustbridge._LIB_PATHS)
     if not have_engine:
-        probed += [cengine._ENGINE_DLL, cengine._LEGACY_DLL]
+        probed += [cengine._ENGINE_LIB, cengine._LEGACY_LIB]
     hints = []
     if any(os.path.isfile(p) for p in probed):
         hints.append("The file exists but did not load — it is probably built for another")

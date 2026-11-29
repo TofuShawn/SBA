@@ -1,14 +1,14 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Build the SBA native engines: src/engines/sba_engine.dll and —
-when a Rust toolchain exists — src/az/sba_game.dll, the state-layer
-cdylib.
+"""Build the SBA native engines: src/engines/sba_engine.dll (or .so, after the
+build host) and — when a Rust toolchain exists — src/az/sba_game.dll, the
+state-layer cdylib.
 
 C modules: sba_ultt.c (shared rules) + sba_rollout.c (plain/pattern) +
 sba_mcts.c (full tree search) + sba_minimax.c (normal solve / ultimate
-alpha-beta / flat MCTS). One DLL exports everything. All five live in
-src/engines/ beside the engine modules they serve.
+alpha-beta / flat MCTS). One shared object exports everything. All five live
+in src/engines/ beside the engine modules they serve.
 
 Compiler search order:
 1. a Windows gcc/clang on PATH (native build)
@@ -37,7 +37,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))  # the repo root (workspace)
 SRC = os.path.join(ROOT, "src")
 ENGINES = os.path.join(SRC, "engines")  # C sources + the engine DLL
 AZ = os.path.join(SRC, "az")  # the Rust state-layer cdylib lands here
-OUT = os.path.join(ENGINES, "sba_engine.dll")
+OUT = os.path.join(ENGINES, "sba_engine" + (".dll" if os.name == "nt" else ".so"))
 SOURCES = ["sba_ultt.c", "sba_rollout.c", "sba_mcts.c", "sba_rave.c", "sba_minimax.c"]
 
 RUST_DIR = os.path.join(SRC, "sba-game")
@@ -74,7 +74,8 @@ def build_rust():
         if not (have and have.returncode == 0 and have.stdout.strip()):
             print(
                 "cargo not found — sba_game (Rust state layer) skipped; "
-                "Ultimate mode will not run without it"
+                "Ultimate mode will not run without it",
+                file=sys.stderr,
             )
             return 0
         check = subprocess.run(
@@ -92,7 +93,8 @@ def build_rust():
             print(
                 "WSL cargo lacks the x86_64-pc-windows-gnu std — sba_game "
                 "skipped (`rustup target add x86_64-pc-windows-gnu` in WSL "
-                "enables it); Ultimate mode will not run without it"
+                "enables it); Ultimate mode will not run without it",
+                file=sys.stderr,
             )
             return 0
         # wsl.exe JOINS its arguments before exec, which destroys `bash -lc
@@ -114,7 +116,7 @@ def build_rust():
     print("building rust:", " ".join(cmd) if cmd[0] != "wsl" else cmd[1])
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        print(r.stderr[-2000:])
+        print(r.stderr[-2000:], file=sys.stderr)
         return 1
     out = os.path.join(AZ, RUST_LIB)
     shutil.copyfile(produced, out)
@@ -153,7 +155,7 @@ def wsl_path(win_path):
 def main():
     for src in SOURCES:
         if not os.path.isfile(os.path.join(ENGINES, src)):
-            print(f"missing source: {src}")
+            print(f"missing source: {src}", file=sys.stderr)
             return 1
     rc = build_rust()
     if rc:
@@ -162,7 +164,8 @@ def main():
     if cc is None:
         print(
             "no C compiler found — install gcc on Windows, or run "
-            "`pacman -S mingw-w64-gcc` inside WSL (Arch)"
+            "`pacman -S mingw-w64-gcc` inside WSL (Arch)",
+            file=sys.stderr,
         )
         return 1
     objs = []
@@ -186,7 +189,7 @@ def main():
         # (capture_output + only printing stderr on failure). Surface them;
         # the CI lint job additionally enforces -Werror via -fsyntax-only.
         if r.stderr.strip():
-            print(r.stderr.rstrip())
+            print(r.stderr.rstrip(), file=sys.stderr)
         if r.returncode != 0:
             return 1
         objs.append(obj)
@@ -201,7 +204,7 @@ def main():
     print("linking:", " ".join(cmd))
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        print(r.stderr[-2000:])
+        print(r.stderr[-2000:], file=sys.stderr)
         return 1
     print(f"built: {OUT} ({os.path.getsize(OUT)} bytes)")
     return 0
