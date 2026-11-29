@@ -473,6 +473,15 @@ Static#panel-title {
     color: #E8DEF8;
 }
 
+Static#native-banner {
+    background: #4A2B20;
+    color: #FFD9C2;
+    border: round #B3552E;
+    padding: 0 1;
+    margin: 0 2 1 2;
+    width: 1fr;
+}
+
 Static#muted, Static#help {
     color: #8A8A96;
 }
@@ -630,11 +639,17 @@ class MenuScreen(Screen):
     MODE_VALUES = ("pvp", "pvc", "cvc")
     FIRST_VALUES = ("human", "computer")
 
+    BINDINGS = [Binding("n", "native_detail", t("Native layer", "原生層"))]
+
     def compose(self) -> ComposeResult:
         yield Static("Ultimate Tic Tac Toe — Basically Awful (SBA)", id="app-title")
         yield Static(
             t("終極井字棋 — Basically Awful", "Basically Awful — 終極井字棋"), id="app-subtitle"
         )
+        # Persistent, not a one-shot toast: a package missing a native binary
+        # is broken for the whole session, and a user who dismissed the toast
+        # (or never pressed Start) would otherwise see a normal-looking menu.
+        yield Static("", id="native-banner")
         with VerticalScroll(id="menu-form"):
             yield Static(t("Game Setup", "遊戲設定"), id="panel-title")
             with Vertical(classes="field"):
@@ -707,6 +722,39 @@ class MenuScreen(Screen):
     def on_mount(self):
         self._update_visibility()
         self.query_one("#btn-start", Button).label = t("Start Game", "開始遊戲")
+        self._refresh_native_banner()
+
+    def _refresh_native_banner(self):
+        """Show the one-line native diagnosis in the menu, or hide the strip."""
+        banner = self.query_one("#native-banner", Static)
+        report = native_report()
+        if report is None:
+            banner.display = False
+            banner.update("")
+            return
+        banner.display = True
+        # Textual's Static parses Rich markup, so a literal "[n]" would be
+        # swallowed as an (unknown) style tag — name the key in words instead.
+        banner.update(
+            t("native layer incomplete", "原生層不完整")
+            + ": "
+            + report["summary"]
+            + "\n"
+            + t("press n for the full diagnosis", "按 n 查看完整診斷")
+        )
+
+    def action_native_detail(self):
+        """Open the full multi-line diagnosis — the banner is only a summary."""
+        report = native_report()
+        text = (
+            report["text"] if report is not None else t("Native layer is complete.", "原生層完整。")
+        )
+        self.notify(
+            text,
+            title=t("Native layer", "原生層"),
+            severity="error" if report is not None else "information",
+            timeout=30,
+        )
 
     # -- helpers ----------------------------------------------------------
 

@@ -30,6 +30,27 @@ QFrame#card {
     border-radius: 0;
 }
 
+/* Persistent native-layer strip: warning, not an error page — it must be
+ * readable next to the yellow accent without competing with it. */
+QFrame#nativeBanner {
+    background: #2A1E14;
+    border: 1px solid #B3552E;
+    border-radius: 0;
+}
+QLabel#nativeBannerText {
+    background: transparent;
+    color: #FFD9C2;
+    font-size: 13px;
+}
+QPushButton#nativeBannerBtn {
+    background: transparent;
+    color: #FFB98A;
+    border: 1px solid #B3552E;
+    padding: 2px 12px;
+    font-size: 13px;
+}
+QPushButton#nativeBannerBtn:hover { background: #3A2A1E; color: #FFD9C2; }
+
 QWidget#sidePanel {
     background: #1d1d1d;
     border-left: 1px solid #353535;

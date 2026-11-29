@@ -200,9 +200,11 @@ def _is_checkout():
 def native_report():
     """Diagnose the native layer. None when both libraries load.
 
-    Returns {'missing': [...], 'text': str} where text is a complete, ready to
-    show message: what is missing, why it matters, and the two ways out —
-    rebuilt locally for a source checkout, re-download for a release package.
+    Returns {'missing': [...], 'text': str, 'summary': str} where text is a
+    complete, ready to show message: what is missing, why it matters, and the
+    two ways out — rebuilt locally for a source checkout, re-download for a
+    release package. summary is the same diagnosis squeezed to one line, for
+    a persistent banner where the paragraphs would crowd the menu.
     """
     have_game = rustbridge.available()
     have_engine = cengine.available(engine=True)
@@ -254,7 +256,19 @@ def native_report():
     if probed:
         lines += ["", "Looked for:"] + ["  " + p for p in probed]
     lines += [""] + fix
-    return {"missing": missing, "text": "\n".join(lines)}
+
+    # A one-line form for a persistent banner: the full text is several
+    # paragraphs, which is right for a dialog and wrong for a strip that must
+    # not push the menu down. Both UIs show this and offer the full text
+    # behind the same button/binding, so the two never drift apart. It carries
+    # no headline of its own — each UI supplies its own bilingual one.
+    lost = []
+    if not have_game:
+        lost.append("Ultimate mode")
+    if not have_engine:
+        lost.append("every engine beyond Random/Basic")
+    summary = "%s unavailable — %s." % (" and ".join(lost), " / ".join(missing))
+    return {"missing": missing, "text": "\n".join(lines), "summary": summary}
 
 
 def side_label(kind):

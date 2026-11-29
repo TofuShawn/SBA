@@ -388,6 +388,12 @@ def test_native_report_names_the_missing_library_and_the_way_out(monkeypatch):
     assert "sba_game" in text
     assert "Z:/nope/sba_game.dll" in text  # where it looked
     assert "dev.py build" in text
+    # the one-line form drives the persistent banner in both UIs; it must name
+    # the consequence, not just the filename, or the strip reads like a file
+    # listing and users assume the app still works
+    assert report["summary"].startswith("Ultimate mode unavailable")
+    assert "sba_game" in report["summary"]
+    assert "\n" not in report["summary"]
 
     # release package: no compiler exists there, so the only honest exit is a
     # re-download. Both branches are asserted because _is_checkout() is True in
