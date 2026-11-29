@@ -135,6 +135,41 @@ def _show_native_failure(parent, detail=None):
     box.exec()
 
 
+class NativeBanner(QFrame):
+    """A persistent strip naming a missing native binary.
+
+    The dialog above only fires when someone presses Start. A packaged user who
+    never presses it — or who is running Normal mode and will hit the engine
+    wall on the first move — gets no signal at all from a menu that otherwise
+    looks healthy, so the diagnosis also sits on the menu permanently. The
+    strip carries the one-line summary; the button opens the full text.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("nativeBanner")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 6, 12, 6)
+        self.label = QLabel("")
+        self.label.setObjectName("nativeBannerText")
+        self.label.setWordWrap(True)
+        self.button = QPushButton(t("Details", "詳情"))
+        self.button.setObjectName("nativeBannerBtn")
+        self.button.clicked.connect(lambda: _show_native_failure(self))
+        row.addWidget(self.label, 1)
+        row.addWidget(self.button, 0)
+        self.refresh()
+
+    def refresh(self):
+        """Re-read the native layer; hide the strip when everything loads."""
+        report = native_report()
+        if report is None:
+            self.setVisible(False)
+            return
+        self.setVisible(True)
+        self.label.setText(t("Native layer incomplete", "原生層不完整") + "：" + report["summary"])
+
+
 # Font stack: HarmonyOS Sans / Noto Sans TC when installed; Segoe UI/雅黑 are
 # fallbacks so CJK and Latin both render cleanly.
 FONT_FAMILIES = [
@@ -1350,6 +1385,11 @@ class MenuPage(EndfieldPage):
         # real numbers only (endfield-ui rule): engines from AI_OPTIONS
         root.addWidget(deck_label(f"{len(AI_OPTIONS)} ENGINES │ NATIVE C ENGINE", size=12))
         root.addSpacing(2)
+        # Persistent diagnosis (not only the Start-time dialog): a package
+        # missing a native binary looks perfectly healthy until the moment it
+        # is used, and Normal mode only fails on the first move.
+        self.native_banner = NativeBanner()
+        root.addWidget(self.native_banner)
         root.addWidget(deck_label("// GAME SETUP — 遊戲設定", size=11, accent=True))
         root.addWidget(self._build_setup_card())
         root.addStretch(1)
@@ -2898,6 +2938,10 @@ class MainWindow(QMainWindow):
         self._switch_page(self.game_page)
 
     def show_menu(self):
+        # Re-read the native layer on every return to the menu: running
+        # `dev.py build` in another window and coming back should clear the
+        # strip without restarting the app.
+        self.menu_page.native_banner.refresh()
         self._switch_page(self.menu_page)
 
     def show_settings(self):
