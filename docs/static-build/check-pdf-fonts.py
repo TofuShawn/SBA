@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """檢查 PDF 的字型嵌入品質（列印／分享前用）。
 
 為什麼需要：Chromium 的 PDF 後端對「variable font」（例如 Windows 上的

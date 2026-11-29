@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Shared pytest fixtures: engine/config reset, a deterministic RNG, and
 bit-level seeding for the Rust state layer.
 

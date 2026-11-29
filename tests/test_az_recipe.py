@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Recipe unit tests: D4 flip augmentation and root-mean value target."""
 
 import pytest
