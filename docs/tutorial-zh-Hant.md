@@ -6,6 +6,14 @@
 >
 > 文中「對照項目源碼」提到的**行號僅供參考**，代碼演進後可能漂移；找不到就按函數名搜索（VS Code 按 `Ctrl+F`）。
 
+**版權與授權 / Copyright and license**：本文檔 © 2026 TofuShawn，
+以 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)（姓名標示—非商業性 4.0 國際）
+授權發布。轉載、翻譯或節選時請保留本文檔名稱、作者署名與授權聲明。
+This tutorial is © 2026 TofuShawn and licensed under CC BY-NC 4.0; keep the
+title, the attribution and this notice when you share or adapt it.
+本倉庫的**代碼**是另一回事，以 GPL-3.0-or-later 授權（見 `LICENSE`）；
+文中引用的代碼片段屬於該代碼，轉載時同樣受 GPL 約束。
+
 ---
 
 ## 目錄

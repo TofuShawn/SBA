@@ -6,6 +6,14 @@
 >
 > 文中「对照项目源码」提到的**行号仅供参考**，代码演进后可能漂移；找不到就按函数名搜索（VS Code 按 `Ctrl+F`）。
 
+**版权与授权 / Copyright and license**：本文档 © 2026 TofuShawn，
+以 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)（署名—非商业性 4.0 国际）
+授权发布。转载、翻译或节选时请保留本文档名称、作者署名与授权声明。
+This tutorial is © 2026 TofuShawn and licensed under CC BY-NC 4.0; keep the
+title, the attribution and this notice when you share or adapt it.
+本仓库的**代码**是另一回事，以 GPL-3.0-or-later 授权（见 `LICENSE`）；
+文中引用的代码片段属于该代码，转载时同样受 GPL 约束。
+
 ---
 
 ## 目录

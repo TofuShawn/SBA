@@ -1,0 +1,32 @@
+SBA — Basically Awful
+Copyright (C) 2026 TofuShawn
+
+This file records the copyright holder and the license split for this
+repository. The license TEXTS are the unmodified ones from their
+publishers: LICENSE (GNU GPL v3) and LICENSE.docs (CC BY-NC 4.0).
+
+  Code — src/, tests/, the C engines and both Rust crates (src/sba-core,
+  src/sba-game), plus the build and release scripts at the repository root.
+      GNU General Public License, version 3 or later
+      (GPL-3.0-or-later). Full text: LICENSE.
+
+  Authored works — the technical report
+  (docs/AlphaZero_UTTT_Technical_Report.html and its released HTML/PDF
+  renditions, stylesheets included) and the tutorials
+  (docs/tutorial-zh.md, docs/tutorial-zh-Hant.md).
+      Creative Commons Attribution-NonCommercial 4.0 International
+      (CC BY-NC 4.0). Full text: LICENSE.docs.
+      Attribution: TofuShawn, "SBA — Basically Awful",
+      https://github.com/TofuShawn/SBA
+
+  Engineering records — docs/decisions.md, docs/development.md,
+  docs/releases/*.md and docs/rocm-wsl2.md are technical records of a GPL
+  project and are distributed under GPL-3.0-or-later with the code.
+
+Third-party components keep their own licenses; the bundled fonts are
+under the SIL Open Font License 1.1 (texts in static/fonts/), and the
+report embeds Noto Sans TC (SIL OFL 1.1), a highlight.js theme
+(BSD-3-Clause) and MathJax 3 output (Apache-2.0). See README.md,
+"Third-party licenses".
+
+SPDX-License-Identifier: GPL-3.0-or-later AND CC-BY-NC-4.0
