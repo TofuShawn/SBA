@@ -63,9 +63,12 @@ pip install -r requirements.txt
 ```
 
 The native C engine core builds via `python src/tools/build.py` into
-`src/engines/sba_engine.dll` (local gcc on Windows, or WSL mingw
-cross-compile; CI builds it automatically). Without the DLL the engines fall
-back to pure Python — same features, slower.
+`src/engines/sba_engine.dll` (Windows) or `src/engines/sba_engine.so`
+(anywhere else) — local gcc, or a WSL mingw cross-compile for a Windows
+artifact; CI builds it automatically. The artifact is named after the build
+host, and `dlopen`/`LoadLibrary` only care that it is a shared object. Without
+it only Random and Basic work: every other engine needs the native backend
+(since D65).
 
 **Optional — AlphaZero**: the neural engine needs `torch` (CPU wheel is
 fine; the model is small; `numpy` is already in `requirements.txt`). Install
@@ -299,11 +302,11 @@ Reading-route highlights:
 ## Native C engine
 
 All engine hot paths run in C since D25–D51 (`python src/tools/build.py`
-builds `src/engines/sba_engine.dll`; WSL mingw cross-compile or any local
-gcc; CI builds it automatically) and the game state runs in Rust since
-D48/D50 (`src/az/sba_game.dll`, cargo; since D65 this is the only Ultimate
-implementation — build it or Ultimate mode will not run). Measured on this
-machine:
+builds `src/engines/sba_engine.dll` on Windows, `sba_engine.so` elsewhere;
+WSL mingw cross-compile or any local gcc; CI builds it automatically) and the
+game state runs in Rust since D48/D50 (`src/az/sba_game.dll`, cargo; since
+D65 this is the only Ultimate implementation — build it or Ultimate mode will
+not run). Measured on this machine:
 
 | Metric | Python | C (1 thread) | C (threads, D30) |
 |---|---|---|---|
