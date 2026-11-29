@@ -434,7 +434,9 @@ The engines reimplement these published methods:
 
 Copyright (C) 2026 TofuShawn. The split below is also recorded in
 [NOTICE](NOTICE); the legal texts themselves are the unmodified
-publishers' versions.
+publishers' versions: [LICENSE](LICENSE) (GPL-3.0),
+[LICENSE.docs](LICENSE.docs) (CC BY-NC 4.0) and
+[LICENSE.models](LICENSE.models) (Apache-2.0).
 
 **Code** (everything under `src/`, `tests/`, the C engines and both Rust
 crates) is released under the **GNU General Public License, version 3 or
@@ -454,6 +456,24 @@ licenses: Noto Sans TC (SIL OFL 1.1), the highlight.js theme
 `docs/development.md`, `docs/releases/*.md` and `docs/rocm-wsl2.md` — are
 technical records of a GPL project and stay under **GPL-3.0-or-later**
 with the code.
+
+**Trained model weights** — the `models/*.pt` checkpoints the AlphaZero
+trainer writes (`python sba.py --train-az`, i.e. `src/az/alphazero.py`) are
+released under the **Apache License 2.0** if and when they are published;
+the full text ships in [LICENSE.models](LICENSE.models). This is separate
+from the code on purpose, and it is not a relicense of it: the trainer that
+produces a checkpoint is GPL-3.0-or-later, but its *output* is not, because
+GPLv3 §2 covers a program's output only when that output itself constitutes
+a covered work. A checkpoint is a `state_dict` of numbers, not a copy of the
+trainer, so it can carry a license compatible with the wider ML ecosystem —
+Apache-2.0 rather than MIT because it grants patent rights explicitly and
+reserves the project name. If you modify the architecture or the training
+code and redistribute the result, the GPL still governs your modified code;
+it does not reach through your own trained weights.
+
+The checkpoints are not shipped today: `models/` is gitignored and the
+release archive carries only `start.bat` plus the two native libraries.
+The license is stated here so that publishing them later needs no decision.
 
 ### Third-party licenses
 
