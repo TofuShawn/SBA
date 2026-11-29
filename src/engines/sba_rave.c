@@ -37,6 +37,7 @@
  */
 
 #include "sba_ultt.h"
+#include "sba_tree_common.h"
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -65,58 +66,21 @@ typedef struct {
     int32_t n;
 } RaveTree;
 
-static const int32_t RAVE_D4[8][9] = {
-    {0, 1, 2, 3, 4, 5, 6, 7, 8},
-    {2, 5, 8, 1, 4, 7, 0, 3, 6},
-    {8, 7, 6, 5, 4, 3, 2, 1, 0},
-    {6, 3, 0, 7, 4, 1, 8, 5, 2},
-    {6, 7, 8, 3, 4, 5, 0, 1, 2},
-    {8, 5, 2, 7, 4, 1, 6, 3, 0},
-    {2, 1, 0, 5, 4, 3, 8, 7, 6},
-    {0, 3, 6, 1, 4, 7, 2, 5, 8},
-};
-
-static const SbaSearchOpts RAVE_DEFAULT_OPTS = {
-    1.4, 1, 1, 1, 1, 0,
-};
-
-static double rave_scale(double c, int32_t dynamic, double root_visits,
-                         int32_t iterations) {
-    if (!dynamic) return c;
-    double limit = iterations > 0 ? (double)iterations : 1.0;
-    return c * (0.6 + 0.4 * (1.0 - root_visits / limit));
-}
-
-/* Two canonical resulting positions are equivalent under some D4 transform
- * (positions carried by the nodes, so no type coupling with sba_mcts.c). */
+/* The D4 table and the equivalence test live in sba_tree_common.h now —
+ * sba_mcts.c had a byte-identical copy of both. */
 static int32_t rave_pos_equivalent(const RaveNode *a, const RaveNode *b) {
-    for (int32_t t = 0; t < 8; t++) {
-        const int32_t *p = RAVE_D4[t];
-        int32_t ok = 1;
-        for (int32_t m = 0; m < SBA_N_MACROS && ok; m++) {
-            for (int32_t i = 0; i < 9 && ok; i++) {
-                if (a->cells[m * 9 + i] != b->cells[p[m] * 9 + p[i]]) ok = 0;
-            }
-        }
-        for (int32_t m = 0; m < SBA_N_MACROS && ok; m++) {
-            if (a->macro[m] != b->macro[p[m]]) ok = 0;
-        }
-        if (ok) {
-            int32_t active_b = (b->active >= 0) ? p[b->active] : -1;
-            if (a->active != active_b || a->player != b->player) ok = 0;
-        }
-        if (ok) return 1;
-    }
-    return 0;
+    return sba_pos_equivalent(a->cells, a->macro, a->player, a->active,
+                              b->cells, b->macro, b->player, b->active);
 }
 
 static RaveTree *rave_tree_alloc(int32_t cap) {
     RaveTree *t = (RaveTree *)calloc(1, sizeof(RaveTree));
     if (!t) return NULL;
-    t->arena = (RaveNode *)calloc((size_t)cap, sizeof(RaveNode));
-    if (!t->arena) { free(t); return NULL; }
-    t->cap = cap;
-    t->n = 0;
+    if (sba_arena_init((void **)&t->arena, &t->cap, &t->n, cap,
+                       sizeof(RaveNode)) != 0) {
+        free(t);
+        return NULL;
+    }
     return t;
 }
 
@@ -148,31 +112,15 @@ static int32_t rave_copy_subtree(RaveTree *dst, const RaveTree *src,
 }
 
 static void rave_legal_mask(uint64_t out[2], const RaveNode *n) {
-    out[0] = out[1] = 0;
-    SbaState st;
-    for (int32_t i = 0; i < 81; i++) st.cells[i] = n->cells[i];
-    for (int32_t m = 0; m < SBA_N_MACROS; m++) st.macro[m] = n->macro[m];
-    st.player = n->player;
-    st.active = n->active;
-    if (sba_result(&st) != 0) return;
-    for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-        if (st.active >= 0 && m != st.active) continue;
-        if (st.macro[m] != 0) continue;
-        for (int32_t i = 0; i < 9; i++) {
-            if (st.cells[m * 9 + i] == 0) {
-                int32_t b = m * 9 + i;
-                if (b < 64) out[0] |= (uint64_t)1 << b;
-                else out[1] |= (uint64_t)1 << (b - 64);
-            }
-        }
-    }
+    sba_legal_mask(out, n->cells, n->macro, n->player, n->active);
 }
 
 static void rave_node_from_state(RaveNode *n, const SbaState *st) {
-    for (int32_t i = 0; i < 81; i++) n->cells[i] = st->cells[i];
-    for (int32_t m = 0; m < SBA_N_MACROS; m++) n->macro[m] = st->macro[m];
-    n->player = st->player;
-    n->active = st->active;
+    sba_node_from_state(n->cells, n->macro, &n->player, &n->active, st);
+}
+
+static void rave_state_from_node(SbaState *st, const RaveNode *n) {
+    sba_state_from_node(st, n->cells, n->macro, n->player, n->active);
 }
 
 /* One search for both variants: grave = 0 -> RAVE, 1 -> GRAVE. */
@@ -185,7 +133,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                              double *out_wins, int32_t *out_mover,
                              int32_t *out_draws, SbaTreeHandle *out_tree,
                              const SbaTreeHandle prev_tree) {
-    const SbaSearchOpts *opts = opts_in ? opts_in : &RAVE_DEFAULT_OPTS;
+    const SbaSearchOpts *opts = opts_in ? opts_in : sba_default_opts();
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     if (out_tree) *out_tree = NULL;
     if (iterations <= 0) return NULL;
@@ -263,8 +211,8 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
             if ((node->untried[0] | node->untried[1]) != 0) break;
             if (node->child == -1) break;
             double log_n = log((double)(node->visits > 0 ? node->visits : 1));
-            double scale = rave_scale(opts->uct_c, opts->dynamic_uct,
-                                      (double)root->visits, iterations);
+            double scale = sba_uct_scale(opts->uct_c, opts->dynamic_uct,
+                                         (double)root->visits, iterations);
             int32_t best = -1;
             double best_val = -1e300;
             for (int32_t ch = node->child; ch != -1; ch = arena[ch].next) {
@@ -348,11 +296,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 child->player = node->player;
                 child->active = node->active;
                 SbaState st;
-                for (int32_t i = 0; i < 81; i++) st.cells[i] = child->cells[i];
-                for (int32_t m = 0; m < SBA_N_MACROS; m++)
-                    st.macro[m] = child->macro[m];
-                st.player = child->player;
-                st.active = child->active;
+                rave_state_from_node(&st, child);
                 sba_apply(&st, idx / 9, idx % 9);
                 rave_node_from_state(child, &st);
                 uint64_t cmask[2];
@@ -388,10 +332,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
         int32_t seq_len = 0;
         {
             SbaState st;
-            for (int32_t i = 0; i < 81; i++) st.cells[i] = node->cells[i];
-            for (int32_t m = 0; m < SBA_N_MACROS; m++) st.macro[m] = node->macro[m];
-            st.player = node->player;
-            st.active = node->active;
+            rave_state_from_node(&st, node);
             result = sba_result(&st);
             if (result == 0) {
                 uint64_t rseed = sba_rng_next(&rng);
