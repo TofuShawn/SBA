@@ -99,7 +99,9 @@ from engines.ai import (
 )
 from session.SBA import (
     AI_OPTIONS,
+    ai_options_annotated,
     ai_options_for,
+    alphazero_report,
     REASON_TEXT,
     current_side_type,
     history_point,
@@ -131,6 +133,29 @@ def _show_native_failure(parent, detail=None):
     box.setInformativeText(body)
     if detail:
         box.setDetailedText(detail)
+    box.setStandardButtons(QMessageBox.Ok)
+    box.exec()
+
+
+def _show_engine_unavailable(parent, report):
+    """Report one engine being unusable while the rest of the install is fine.
+
+    A separate dialog from _show_native_failure because the consequence is
+    different: the native layer breaks whole modes, this breaks one engine
+    choice and leaves every other engine working. Saying "the native engine
+    did not load" here would be false and would send the user after the wrong
+    problem.
+    """
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle(t("Engine unavailable", "引擎不可用"))
+    box.setText(
+        t(
+            "This install cannot run the engine you picked.",
+            "此安裝無法執行你選擇的引擎。",
+        )
+    )
+    box.setInformativeText(report["text"])
     box.setStandardButtons(QMessageBox.Ok)
     box.exec()
 
@@ -1439,13 +1464,13 @@ class MenuPage(EndfieldPage):
         card_lay.addWidget(self.first_row)
 
         self.ai_x = _deck_combo()
-        for key, label in AI_OPTIONS.items():
+        for key, label in ai_options_annotated("ultimate").items():
             self.ai_x.addItem(label, key)
         self.ai_x_row, _ = self._field_row(t("Player X — AI Level", "玩家 X — AI 等級"), self.ai_x)
         card_lay.addWidget(self.ai_x_row)
 
         self.ai_o = _deck_combo()
-        for key, label in AI_OPTIONS.items():
+        for key, label in ai_options_annotated("ultimate").items():
             self.ai_o.addItem(label, key)
         self.ai_o_row, self.ai_o_label = self._field_row(
             t("Player O — AI Level", "玩家 O — AI 等級"), self.ai_o
@@ -1535,6 +1560,10 @@ class MenuPage(EndfieldPage):
         # capability matrix (D65): the engine menus follow the board size —
         # the MCTS family has no Normal backend
         opts = ai_options_for(self.game_type.currentData())
+        # The labels, not just the keys: an engine this install cannot run is
+        # marked in the dropdown so the choice is visibly unavailable before
+        # Start, rather than failing in a worker after the board exists.
+        labelled = ai_options_annotated(self.game_type.currentData())
         fallbacks = {"ultimate": ("Minimax", "MCTS"), "normal": ("Minimax", "Minimax")}[
             self.game_type.currentData()
         ]
@@ -1542,7 +1571,7 @@ class MenuPage(EndfieldPage):
             cur = combo.currentData()
             combo.blockSignals(True)
             combo.clear()
-            for key, label in opts.items():
+            for key, label in labelled.items():
                 combo.addItem(label, key)
             combo.setCurrentIndex(
                 max(0, list(opts).index(cur)) if cur in opts else list(opts).index(fallback)
@@ -2924,6 +2953,17 @@ class MainWindow(QMainWindow):
             if report is not None:
                 log.error("cannot start the game: %s", " ".join(report["missing"]))
                 _show_native_failure(self)
+                return
+        # AlphaZero needs a fourth thing the native report knows nothing about:
+        # torch and a trained checkpoint. Checked before the board exists so
+        # the refusal lands in the menu, not in AIWorker where it would only
+        # reach on_ai_failed and print a log line.
+        az_engine = session.get("ai_x") if session.get("mode") == "cvc" else session.get("ai_o")
+        if az_engine == "AlphaZero":
+            report = alphazero_report(session.get("game_type"))
+            if report is not None:
+                log.error("cannot start the game: %s", " ".join(report["missing"]))
+                _show_engine_unavailable(self, report)
                 return
         try:
             self.game_page.start_session(session)

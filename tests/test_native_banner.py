@@ -116,3 +116,178 @@ def test_qt_banner_names_the_consequence_and_can_be_rechecked(broken_native, mon
     monkeypatch.setattr(cengine, "available", lambda engine=False: True)
     banner.refresh()
     assert banner.isHidden()
+
+
+# ---------------------------------------------------------------------------
+# AlphaZero: the engine that needs more than the two native libraries
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def az_missing(monkeypatch):
+    """AlphaZero unusable, everything else healthy: no torch, no checkpoint.
+
+    Patching the consumer modules' binding, not session.SBA's, because tui.py
+    and qtui.py imported the function by name — patching the definition after
+    import leaves the already-bound reference pointing at the real one.
+    """
+    from session import SBA
+    from ui import qtui, tui, tui_tools
+
+    report = {
+        "missing": ["torch", "az_ultimate.pt"],
+        "text": "AlphaZero is not available on this install.\n  torch — absent",
+        "summary": "AlphaZero unavailable — torch / az_ultimate.pt.",
+    }
+    monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: report)
+    for mod in (qtui, tui, tui_tools):
+        monkeypatch.setattr(mod, "alphazero_report", lambda game_type: report, raising=False)
+    return report
+
+
+@pytest.fixture
+def az_ok(monkeypatch):
+    from session import SBA
+    from ui import qtui, tui, tui_tools
+
+    monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: None)
+    for mod in (qtui, tui, tui_tools):
+        monkeypatch.setattr(mod, "alphazero_report", lambda game_type: None, raising=False)
+
+
+def test_qt_menu_marks_alphazero_when_the_install_cannot_run_it(az_missing):
+    """The label, not just the refusal: a user reading the dropdown must see
+    the engine is unavailable before they pick it."""
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui.qtui import MenuPage
+
+    page = MenuPage()
+    page.game_type.setCurrentIndex(1)  # ultimate, the only board that offers it
+    labels = [page.ai_o.itemText(i) for i in range(page.ai_o.count())]
+    az = [x for x in labels if "AlphaZero" in x]
+    assert len(az) == 1, labels
+    assert "unavailable" in az[0]
+    # the key the session stores is untouched
+    keys = [page.ai_o.itemData(i) for i in range(page.ai_o.count())]
+    assert "AlphaZero" in keys
+
+
+def test_qt_menu_leaves_the_label_alone_when_alphazero_can_run(az_ok):
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui.qtui import MenuPage
+
+    page = MenuPage()
+    page.game_type.setCurrentIndex(1)
+    labels = [page.ai_o.itemText(i) for i in range(page.ai_o.count())]
+    az = [x for x in labels if "AlphaZero" in x][0]
+    assert "unavailable" not in az
+
+
+def test_qt_start_refuses_alphazero_with_its_own_dialog(az_missing, monkeypatch):
+    """The refusal must be the ENGINE dialog, not the native one: the two
+    libraries load fine here, so telling the user the native layer is broken
+    would send them after the wrong problem."""
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui import qtui
+
+    calls = []
+    monkeypatch.setattr(qtui, "_show_engine_unavailable", lambda p, r: calls.append(("engine", r)))
+    monkeypatch.setattr(qtui, "_show_native_failure", lambda p, d=None: calls.append(("native", d)))
+    monkeypatch.setattr(qtui, "native_report", lambda: None)  # libraries are fine
+
+    win = qtui.MainWindow()
+    started = []
+    win.game_page.start_session = lambda s: started.append(s)
+
+    session = {
+        "game_type": "ultimate",
+        "mode": "pvc",
+        "ai_x": "Minimax",
+        "ai_o": "AlphaZero",
+    }
+    win.start_game(session)
+    assert [c[0] for c in calls] == ["engine"], calls
+    assert started == []  # the board was never built
+
+
+def test_qt_start_lets_a_working_engine_through(az_ok, monkeypatch):
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from ui import qtui
+
+    calls = []
+    monkeypatch.setattr(qtui, "_show_engine_unavailable", lambda p, r: calls.append("engine"))
+    monkeypatch.setattr(qtui, "_show_native_failure", lambda p, d=None: calls.append("native"))
+    monkeypatch.setattr(qtui, "native_report", lambda: None)
+
+    win = qtui.MainWindow()
+    started = []
+    win.game_page.start_session = lambda s: started.append(s)
+    win._switch_page = lambda p: None
+
+    session = {"game_type": "ultimate", "mode": "pvc", "ai_x": "Minimax", "ai_o": "AlphaZero"}
+    win.start_game(session)
+    assert calls == []
+    assert len(started) == 1
+
+
+def test_tui_menu_marks_alphazero_when_the_install_cannot_run_it(az_missing):
+    pytest.importorskip("textual")
+    from textual.widgets import RadioButton, RadioSet
+
+    from ui.tui import SBATUI
+
+    async def _run():
+        app = SBATUI()
+        async with app.run_test(size=(110, 44)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            type_set = screen.query_one("#rs-type", RadioSet)
+            list(type_set.query(RadioButton))[1].value = True
+            await pilot.pause()
+            sel = screen.query_one("#sel-ai-o")
+            labels = [lbl for lbl, val in sel._options if val == "AlphaZero"]
+            assert len(labels) == 1
+            assert "unavailable" in labels[0]
+
+    asyncio.run(_run())
+
+
+def test_tui_start_refuses_alphazero_and_stays_on_the_menu(az_missing):
+    """The pre-flight has to land before GameScreen is pushed: otherwise the
+    raise happens in the AI worker after the board exists, and the user is
+    left on a dead board with a log line."""
+    pytest.importorskip("textual")
+    from textual.widgets import RadioButton, RadioSet, Select
+
+    from ui.tui import SBATUI
+
+    async def _run():
+        app = SBATUI()
+        async with app.run_test(size=(110, 44)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            list(screen.query_one("#rs-type", RadioSet).query(RadioButton))[1].value = True
+            await pilot.pause()
+            list(screen.query_one("#rs-mode", RadioSet).query(RadioButton))[1].value = True
+            await pilot.pause()
+            screen.query_one("#sel-ai-o", Select).value = "AlphaZero"
+            await pilot.pause()
+            screen._start_game()
+            await pilot.pause()
+            assert app.screen.__class__.__name__ == "MenuScreen"
+            notes = [str(n.message) for n in app._notifications]
+            assert any("AlphaZero" in n for n in notes), notes
+
+    asyncio.run(_run())
