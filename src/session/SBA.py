@@ -20,6 +20,7 @@ Maintenance notes:
   ui/qtui.py and ui/tui.py reuse it instead of importing a second copy.
 """
 
+import importlib.util
 import logging
 import os
 import random
@@ -175,6 +176,29 @@ def ai_options_for(game_type):
     return {k: v for k, v in AI_OPTIONS.items() if k not in _NORMAL_EXCLUDED}
 
 
+def ai_options_annotated(game_type):
+    """ai_options_for() with a suffix on engines this install cannot run.
+
+    Kept separate from the capability matrix because the two are different
+    questions: ai_options_for() says what the ENGINE supports on this board
+    size, this says what THIS INSTALL can actually execute. AlphaZero is the
+    only engine in the second category today — it is offered by the matrix on
+    Ultimate but needs torch and a trained checkpoint, neither of which ships.
+    Marking the label is the difference between a choice and a trap: without
+    it the menu looks like it will work until the first AI move raises.
+    """
+    opts = ai_options_for(game_type)
+    if alphazero_report(game_type) is None:
+        return opts
+    key = "AlphaZero"
+    if key in opts:
+        # Append a parenthesised tag rather than another t() pair: the label
+        # is already "EN — ZH", so t()'s em-dash join would read as a third
+        # language slot.
+        opts[key] = opts[key] + " (unavailable / 不可用)"
+    return opts
+
+
 def t(en: str, zh: str) -> str:
     return f"{en} — {zh}"
 
@@ -268,6 +292,65 @@ def native_report():
     if not have_engine:
         lost.append("every engine beyond Random/Basic")
     summary = "%s unavailable — %s." % (" and ".join(lost), " / ".join(missing))
+    return {"missing": missing, "text": "\n".join(lines), "summary": summary}
+
+
+# --------------------------------------------------------------- AlphaZero
+# The native report above covers the two libraries every game needs. AlphaZero
+# needs a third and fourth thing on top — the optional torch stack and a
+# trained checkpoint for THIS board size — and neither ships with the default
+# install: requirements.txt leaves torch out on purpose, and models/ is
+# gitignored, so a fresh clone has no az_ultimate.pt. The menu used to offer
+# AlphaZero anyway and say nothing, which meant the choice looked free until
+# the first AI move raised inside a worker thread.
+
+_AZ_MODEL_NAME = {"normal": "az_normal.pt", "ultimate": "az_ultimate.pt"}
+
+
+def alphazero_report(game_type):
+    """Diagnose the AlphaZero engine for one board size. None when it can run.
+
+    Returns {'missing': [...], 'text': str, 'summary': str} like
+    native_report(). The torch probe is find_spec, not an import: torch takes
+    seconds to load, and this runs while the menu is being built.
+    """
+    key = "normal" if game_type == "normal" else "ultimate"
+    model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    has_torch = importlib.util.find_spec("torch") is not None
+    has_model = os.path.isfile(model)
+    if has_torch and has_model:
+        return None
+
+    missing, reasons = [], []
+    if not has_torch:
+        missing.append("torch")
+        reasons.append(
+            "  torch — AlphaZero's network needs it, and requirements.txt leaves it out"
+        )
+    if not has_model:
+        missing.append(_AZ_MODEL_NAME[key])
+        reasons.append(
+            "  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key)
+        )
+
+    if _is_checkout():
+        fix = ["From this source tree:"]
+        if not has_torch:
+            fix.append(
+                "  pip install torch --index-url https://download.pytorch.org/whl/cpu"
+            )
+        if not has_model:
+            fix.append("  python sba.py --train-az      (writes models/%s)" % _AZ_MODEL_NAME[key])
+    else:
+        fix = [
+            "This install cannot run AlphaZero as shipped.",
+            "The other engines are unaffected — pick one of those.",
+        ]
+
+    lines = ["AlphaZero is not available on this install."]
+    lines += reasons
+    lines += ["", "Looked for:"] + ["  " + model] + [""] + fix
+    summary = "AlphaZero unavailable — %s." % " / ".join(missing)
     return {"missing": missing, "text": "\n".join(lines), "summary": summary}
 
 

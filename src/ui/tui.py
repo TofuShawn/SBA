@@ -42,7 +42,9 @@ from engines.ai import (
     cfg_session,
 )
 from session.SBA import (
+    ai_options_annotated,
     ai_options_for,
+    alphazero_report,
     history_point,
     REASON_TEXT,
     current_side_type,
@@ -767,6 +769,16 @@ class MenuScreen(Screen):
         game_type = self._radio_value("#rs-type", self.TYPE_VALUES)
         return ai_options_for(game_type)
 
+    def _ai_options_labelled(self):
+        """The same options with the labels an install cannot run marked.
+
+        Keys stay untouched — the session stores the key — so only the text
+        the user reads changes. AlphaZero is the one engine whose availability
+        depends on this install rather than on the board size.
+        """
+        game_type = self._radio_value("#rs-type", self.TYPE_VALUES)
+        return ai_options_annotated(game_type)
+
     def _update_visibility(self):
         mode = self._radio_value("#rs-mode", self.MODE_VALUES)
         self.query_one("#rs-first").display = mode == "pvc"
@@ -786,6 +798,7 @@ class MenuScreen(Screen):
 
     def _update_ai_options(self):
         opts = self._ai_options()
+        labelled = self._ai_options_labelled()
         game_type = self._radio_value("#rs-type", self.TYPE_VALUES)
         # capability-aware fallbacks: MCTS is Ultimate-only, so the Normal
         # menu falls back to the C perfect solver instead
@@ -796,7 +809,7 @@ class MenuScreen(Screen):
         for sel_id, fallback in zip(("#sel-ai-x", "#sel-ai-o"), fallbacks, strict=True):
             sel = self.query_one(sel_id, Select)
             cur = sel.value if sel.value in opts else fallback
-            sel.set_options([(label, key) for key, label in opts.items()])
+            sel.set_options([(label, key) for key, label in labelled.items()])
             sel.value = cur
 
     # -- messages ---------------------------------------------------------
@@ -841,6 +854,22 @@ class MenuScreen(Screen):
         s["first_player"] = self._radio_value("#rs-first", self.FIRST_VALUES)
         s["ai_x"] = self.query_one("#sel-ai-x", Select).value or "Minimax"
         s["ai_o"] = self.query_one("#sel-ai-o", Select).value or "MCTS"
+        # Same pre-flight as the native layer above, for the engine that needs
+        # more than the two libraries: AlphaZero wants torch and a trained
+        # checkpoint, and the worker thread would otherwise raise on the first
+        # AI move with only a log line to show for it.
+        az_engine = s["ai_x"] if s["mode"] == "cvc" else s["ai_o"]
+        if az_engine == "AlphaZero":
+            report = alphazero_report(s["game_type"])
+            if report is not None:
+                self.notify(
+                    report["text"],
+                    title=t("Engine unavailable", "引擎不可用"),
+                    severity="error",
+                    timeout=30,
+                )
+                log.error("cannot start alphazero: %s", " ".join(report["missing"]))
+                return
         s["mcts"] = self.query_one("#sl-mcts", Slider).value
         s["minimax_depth"] = self.query_one("#sl-mm", Slider).value
         s["cvc_speed"] = self.query_one("#sl-speed", Slider).value / 10.0
