@@ -5,7 +5,7 @@
 
 [English](README.md) | 繁體中文
 
-**SBA**（即 *"SBA, Basically Awful"* 的簡稱）是一個**井字棋**與**終極井字棋**應用，提供 PySide6 **Qt 桌面版**（預設）與 Textual **終端機版**兩種介面，Arknights: Endfield 風格的工業 console 主題。內建 **8 種 AI 對手**（引擎熱路徑全部下沉 C，見下方「原生 C 引擎」），AI 分析面板，三種對戰模式。
+**SBA**（即 *"SBA, Basically Awful"* 的簡稱）是一個**井字棋**與**終極井字棋**應用，提供 PySide6 **Qt 桌面版**（預設）與 Textual **終端機版**兩種介面。內建 **8 種 AI 對手**（使用 C 引擎加速），AI 分析面板，三種對戰模式。
 
 > The name is a joke. The game is actually (mostly) fine.
 > 名字是開玩笑的，遊戲其實（大致上）還不錯。
@@ -68,11 +68,11 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 [`docs/rocm-wsl2.md`](docs/rocm-wsl2.md)。訓練方法與效能分析見
 [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html)。
 
-新手依下方「架構地圖」的閱讀順序（1 → 5）；從零教學見
+可以依下方「架構地圖」作爲參考（1 → 5）；從零教學見
 [`docs/tutorial-zh.md`](docs/tutorial-zh.md)（簡體）／
 [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md)（繁體）。
 
-要動這個 repo？`python dev.py` 是任務入口（build / test / test-rust /
+python dev.py` 是任務入口（build / test / test-rust /
 lint / format / clippy / clippy-core / cgate / bench-selfplay / self-test）；
 分支模型與環境需求見 [`docs/development.md`](docs/development.md)。
 
@@ -181,7 +181,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 ```
       UI 層（二選一——兩個前端、同一後端）
   +----------------------+  +----------------------+
-  | src/ui/qtui.py  [5a] |  | src/ui/tui.py  [5b] |
+  | src/ui/qtui.py  [5a] |  | src/ui/tui.py  [5b]  |
   | PySide6 桌面版        |  | rich 終端機版        |
   +----------+-----------+  +----------+-----------+
              |                         |
@@ -190,18 +190,18 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
       黏合層               v
   +------------------------------------------------------+
   | src/session/SBA.py  [4]                              |
-  | CLI 入口 · 會話狀態 · 雙語字串                        |
-  | --tui / --bench-tui / --train-tui / --train-az        |
+  | CLI 入口 · 會話狀態 · 雙語字串                         |
+  | --tui / --bench-tui / --train-tui / --train-az       |
   +---------------------------+--------------------------+
                               |
       引擎層                   v
   +------------------------------------------------------+
-  | src/engines/ai.py  [2]  門面（D47）：get_ai_move      |
-  |   派發、AlphaZero 橋、快取重置                        |
-  |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）： |
-  |   src/config.py            ROOT、config.toml、路徑防護|
-  |   src/engines/cbridge.py   ctypes 邊界（即 DLL）      |
-  |   src/analysis/books.py    Basic 啟發式 + 開局書      |
+  | src/engines/ai.py  [2]  門面（D47）：get_ai_move       |
+  |   派發、AlphaZero 橋、快取重置                         |
+  |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）：     |
+  |   src/config.py            ROOT、config.toml、路徑防護 |
+  |   src/engines/cbridge.py   ctypes 邊界（即 DLL）       |
+  |   src/analysis/books.py    Basic 啟發式 + 開局書       |
   |   src/analysis/tablebase.py  Normal 求解 + Solver     |
   |   src/analysis/analysis.py  助手 + 勝率               |
   +---------+--------------------------------------------+
@@ -211,7 +211,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
   | 神經引導 MCTS：AZNet policy+value 頭、                |
-  | 自對弈 worker、replay buffer、LR/temp 退火           |
+  | 自對弈 worker、replay buffer、LR/temp 退火            |
   | 僅終極模式（D4）                                      |
   +---------------------------+--------------------------+
                               |
@@ -219,7 +219,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
   | NormalGame / UltimateGame / BitUltimateGame          |
-  | 唯一的事實來源：legal_moves() make_move()            |
+  | 唯一的事實來源：legal_moves() make_move()             |
   | result() clone()                                     |
   +------------------------------------------------------+
 
@@ -393,42 +393,31 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 ## 授權
 
 著作權所有 © 2026 TofuShawn。以下分工同時記錄於 [NOTICE](NOTICE)；
-授權條文本身皆為出版方的未修改原文：[LICENSE](LICENSE)（GPL-3.0）、
+授權條文本身皆為出版方的未修改原文：
+[LICENSE](LICENSE)（GPL-3.0）、
 [LICENSE.docs](LICENSE.docs)（CC BY-NC 4.0）與
 [LICENSE.models](LICENSE.models)（Apache-2.0）。
 
-**程式碼**（`src/`、`tests/`、C 引擎與兩個 Rust crate）以 **GNU GPL
-第 3 版或任何更後版本（GPL-3.0-or-later）**
-授權釋出，詳細條款請見 [LICENSE](LICENSE)。
+**程式碼**——`src/`、`tests/`、C 引擎與兩個 Rust crate，加上倉庫根目錄的
+建置與發佈腳本（`dev.py`、`sba.py`、`Cargo.toml`、`pyproject.toml`、
+`config.toml`、`.github/workflows/`）——皆以 **GNU GPL 第 3 版或任何更後版本
+（GPL-3.0-or-later）** 授權釋出，詳細條款請見 [LICENSE](LICENSE)。
 
-**文件——作者創作**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
-及其發佈的 HTML/PDF 版本）與教程（`docs/tutorial-zh*.md`）以
-**創作共用姓名標示－非商業性 4.0**（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
-授權；法律全文見 [LICENSE.docs](LICENSE.docs)。署名：TofuShawn，《SBA — Basically Awful》。
-內嵌元件各自保有授權：
-Noto Sans TC（SIL OFL 1.1）、highlight.js 主題（BSD-3-Clause）、MathJax 3
-（Apache-2.0，建置期 SVG）。
+**文件**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
+及其發佈的 HTML/PDF 版本）與教程（`docs/tutorial-zh*.md`）以（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
+授權。
+內嵌元件授權：
+Noto Sans TC（SIL OFL 1.1）
+highlight.js 主題（BSD-3-Clause）
+MathJax 3（Apache-2.0，建置期 SVG）
 
 **工程記錄**——`docs/decisions.md`（決策記錄）、`docs/development.md`、
-`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是 GPL 專案的技術記錄，
+`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是專案的技術記錄，
 隨程式碼以 **GPL-3.0-or-later** 授權。
 
-**訓練出的模型權重**——AlphaZero 訓練器（`python sba.py --train-az`，
-即 `src/az/alphazero.py`）寫出的每一份檢查點，若日後發佈，以
-**Apache License 2.0** 授權，全文見 [LICENSE.models](LICENSE.models)。
-此處的「權重」指參數資料本身，與承載它的檔案格式無關：目前 canonical
-存檔是 `models/*.pt`，而訓練器早已另外輸出 `.safetensors` 給 Rust exe
-使用，因此改用 `.safetensors` 只換容器、不換授權。這與程式碼的授權
-刻意分開，且**不是**對程式碼的重新授權：產生檢查點的訓練器是
-GPL-3.0-or-later，但它的*產出*不是——因為 GPLv3 §2 只在這份產出本身
-構成 covered work 時才涵蓋程式的輸出。檢查點是一份純數字的
-`state_dict`，不是訓練器的副本，因此可以採用與 ML 生態相容的授權——
-選 Apache-2.0 而非 MIT，是因為它明確授予專利權並保留專案名稱。
-若你修改架構或訓練程式碼再散布，GPL 仍規範你修改後的程式碼，
-但不會延伸到你自己訓練出的權重。
+**訓練出的模型權重**——`.pt` 與 `.safetensors` 格式的權重檔，發佈
+以 **Apache License 2.0** 授權。
 
-目前並未隨附任何檢查點：`models/` 在 `.gitignore` 內，發佈封裝只含
-`start.bat` 與兩個原生函式庫。此處先寫明授權，日後真要發佈時無需再議。
 
 ### 第三方授權
 
