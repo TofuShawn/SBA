@@ -88,6 +88,7 @@ from core.game import (
     micro_win_line,
 )
 from az.rustbridge import RustUltimateGame
+from engines import cengine
 from engines.ai import (
     get_ai_move,
     analyze_position,
@@ -101,7 +102,9 @@ from session.SBA import (
     AI_OPTIONS,
     ai_options_annotated,
     ai_options_for,
-    alphazero_report,
+    _az_engine_unavailable,
+    board_report,
+    engine_dependency_report,
     REASON_TEXT,
     current_side_type,
     history_point,
@@ -2944,27 +2947,37 @@ class MainWindow(QMainWindow):
         self.resize(1024, 740)
 
     def start_game(self, session):
-        # Ask before building, like the Textual menu does: an Ultimate board
-        # needs sba_game, and finding that out up-front means the dialog needs
-        # no exception in it — just the diagnosis. Anything else the session
-        # setup can raise is still caught below.
-        if session.get("game_type") != "normal":
-            report = native_report()
-            if report is not None:
-                log.error("cannot start the game: %s", " ".join(report["missing"]))
-                _show_native_failure(self)
-                return
-        # AlphaZero needs a fourth thing the native report knows nothing about:
-        # torch and a trained checkpoint. Checked before the board exists so
-        # the refusal lands in the menu, not in AIWorker where it would only
-        # reach on_ai_failed and print a log line.
-        az_engine = session.get("ai_x") if session.get("mode") == "cvc" else session.get("ai_o")
-        if az_engine == "AlphaZero":
-            report = alphazero_report(session.get("game_type"))
+        # Three pre-flights, narrowest last, so each refusal names the real
+        # problem instead of the most general one.
+        #
+        # 1. The board itself. Only Ultimate needs a native library to exist at
+        #    all, and only sba_game — a game of Random vs Basic on Ultimate
+        #    plays fine without the search core, so this must not consult
+        #    native_report() (which asks for both).
+        report = board_report(session.get("game_type"))
+        if report is not None:
+            log.error("cannot start the game: %s", " ".join(report["missing"]))
+            _show_native_failure(self, report["text"])
+            return
+        # 2. The engines that cannot run without the C search core. This is
+        #    the case the whole-mode check missed: on Normal the board builds
+        #    fine, so the old pre-flight let Minimax through and the raise
+        #    landed in AIWorker on the first move. Normal's Solver is exempt
+        #    (tablebase only), and Random/Basic need nothing.
+        if not cengine.available(engine=True):
+            report = engine_dependency_report(session)
             if report is not None:
                 log.error("cannot start the game: %s", " ".join(report["missing"]))
                 _show_engine_unavailable(self, report)
                 return
+        # 3. AlphaZero, which needs torch and a checkpoint rather than a
+        #    library. Checked per seat: CvC has two computers and either one
+        #    failing is enough.
+        report = _az_engine_unavailable(session)
+        if report is not None:
+            log.error("cannot start the game: %s", " ".join(report["missing"]))
+            _show_engine_unavailable(self, report)
+            return
         try:
             self.game_page.start_session(session)
         except RuntimeError as exc:

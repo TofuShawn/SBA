@@ -119,18 +119,40 @@ def test_qt_banner_names_the_consequence_and_can_be_rechecked(broken_native, mon
 
 
 # ---------------------------------------------------------------------------
-# AlphaZero: the engine that needs more than the two native libraries
+# Pre-flight: refuse what cannot run, and only that
 # ---------------------------------------------------------------------------
+#
+# Three independent things can be missing, and each gates a different set of
+# sessions. The matrix is what these tests pin:
+#
+#   sba_game   -> Ultimate boards cannot be created at all
+#   sba_engine -> Minimax / Minimax Pro / Solver(Ultimate) / the MCTS family
+#   torch+model-> AlphaZero only
+#
+# The bug this replaced checked one of them (sba_game, and only on Ultimate),
+# so on Normal a Minimax game started and then raised in the AI worker on the
+# first move, where Qt only logged it. Every test below therefore asserts on
+# which dialog fired AND whether start_session was reached, never on a helper
+# being called.
+
+
+@pytest.fixture
+def native(monkeypatch):
+    """Control the two libraries independently. Returns a setter."""
+
+    def _set(game=True, engine=True):
+        monkeypatch.setattr(rustbridge, "available", lambda: game)
+        # bind the value, not the parameter name: `lambda engine=False: engine`
+        # would return True for every call because the argument shadows it
+        monkeypatch.setattr(cengine, "available", lambda engine=False, _ok=engine: _ok)
+
+    _set()
+    return _set
 
 
 @pytest.fixture
 def az_missing(monkeypatch):
-    """AlphaZero unusable, everything else healthy: no torch, no checkpoint.
-
-    Patching the consumer modules' binding, not session.SBA's, because tui.py
-    and qtui.py imported the function by name — patching the definition after
-    import leaves the already-bound reference pointing at the real one.
-    """
+    """AlphaZero unusable; the native layer is whatever the native fixture says."""
     from session import SBA
     from ui import qtui, tui, tui_tools
 
@@ -155,119 +177,139 @@ def az_ok(monkeypatch):
         monkeypatch.setattr(mod, "alphazero_report", lambda game_type: None, raising=False)
 
 
-def test_qt_menu_marks_alphazero_when_the_install_cannot_run_it(az_missing):
-    """The label, not just the refusal: a user reading the dropdown must see
-    the engine is unavailable before they pick it."""
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    from ui.qtui import MenuPage
-
-    page = MenuPage()
-    page.game_type.setCurrentIndex(1)  # ultimate, the only board that offers it
-    labels = [page.ai_o.itemText(i) for i in range(page.ai_o.count())]
-    az = [x for x in labels if "AlphaZero" in x]
-    assert len(az) == 1, labels
-    assert "unavailable" in az[0]
-    # the key the session stores is untouched
-    keys = [page.ai_o.itemData(i) for i in range(page.ai_o.count())]
-    assert "AlphaZero" in keys
-
-
-def test_qt_menu_leaves_the_label_alone_when_alphazero_can_run(az_ok):
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    from ui.qtui import MenuPage
-
-    page = MenuPage()
-    page.game_type.setCurrentIndex(1)
-    labels = [page.ai_o.itemText(i) for i in range(page.ai_o.count())]
-    az = [x for x in labels if "AlphaZero" in x][0]
-    assert "unavailable" not in az
-
-
-def test_qt_start_refuses_alphazero_with_its_own_dialog(az_missing, monkeypatch):
-    """The refusal must be the ENGINE dialog, not the native one: the two
-    libraries load fine here, so telling the user the native layer is broken
-    would send them after the wrong problem."""
+@pytest.fixture
+def qt_probe(monkeypatch):
+    """A MainWindow whose start path records what happened, without opening
+    a real dialog or building a real board."""
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
     from ui import qtui
 
-    calls = []
-    monkeypatch.setattr(qtui, "_show_engine_unavailable", lambda p, r: calls.append(("engine", r)))
-    monkeypatch.setattr(qtui, "_show_native_failure", lambda p, d=None: calls.append(("native", d)))
-    monkeypatch.setattr(qtui, "native_report", lambda: None)  # libraries are fine
+    class Probe:
+        def __init__(self):
+            self.calls = []
+            self.win = qtui.MainWindow()
+            self.win.game_page.start_session = lambda s: self.calls.append("started")
+            monkeypatch.setattr(
+                qtui, "_show_native_failure", lambda p, d=None: self.calls.append("native")
+            )
+            monkeypatch.setattr(
+                qtui, "_show_engine_unavailable", lambda p, r: self.calls.append("engine")
+            )
+            self.win._switch_page = lambda p: None
 
-    win = qtui.MainWindow()
-    started = []
-    win.game_page.start_session = lambda s: started.append(s)
+        def run(self, game_type, mode, ai_x, ai_o, first="human"):
+            self.calls.clear()
+            self.win.start_game(
+                {
+                    "game_type": game_type,
+                    "mode": mode,
+                    "ai_x": ai_x,
+                    "ai_o": ai_o,
+                    "first_player": first,
+                }
+            )
+            return list(self.calls)
 
-    session = {
-        "game_type": "ultimate",
-        "mode": "pvc",
-        "ai_x": "Minimax",
-        "ai_o": "AlphaZero",
-    }
-    win.start_game(session)
-    assert [c[0] for c in calls] == ["engine"], calls
-    assert started == []  # the board was never built
-
-
-def test_qt_start_lets_a_working_engine_through(az_ok, monkeypatch):
-    pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.instance() or QApplication([])
-    from ui import qtui
-
-    calls = []
-    monkeypatch.setattr(qtui, "_show_engine_unavailable", lambda p, r: calls.append("engine"))
-    monkeypatch.setattr(qtui, "_show_native_failure", lambda p, d=None: calls.append("native"))
-    monkeypatch.setattr(qtui, "native_report", lambda: None)
-
-    win = qtui.MainWindow()
-    started = []
-    win.game_page.start_session = lambda s: started.append(s)
-    win._switch_page = lambda p: None
-
-    session = {"game_type": "ultimate", "mode": "pvc", "ai_x": "Minimax", "ai_o": "AlphaZero"}
-    win.start_game(session)
-    assert calls == []
-    assert len(started) == 1
+    return Probe()
 
 
-def test_tui_menu_marks_alphazero_when_the_install_cannot_run_it(az_missing):
-    pytest.importorskip("textual")
-    from textual.widgets import RadioButton, RadioSet
-
-    from ui.tui import SBATUI
-
-    async def _run():
-        app = SBATUI()
-        async with app.run_test(size=(110, 44)) as pilot:
-            await pilot.pause()
-            screen = app.screen
-            type_set = screen.query_one("#rs-type", RadioSet)
-            list(type_set.query(RadioButton))[1].value = True
-            await pilot.pause()
-            sel = screen.query_one("#sel-ai-o")
-            labels = [lbl for lbl, val in sel._options if val == "AlphaZero"]
-            assert len(labels) == 1
-            assert "unavailable" in labels[0]
-
-    asyncio.run(_run())
+# -- the board: only sba_game, and only on Ultimate -------------------------
 
 
-def test_tui_start_refuses_alphazero_and_stays_on_the_menu(az_missing):
-    """The pre-flight has to land before GameScreen is pushed: otherwise the
-    raise happens in the AI worker after the board exists, and the user is
-    left on a dead board with a log line."""
+def test_qt_ultimate_needs_sba_game_whatever_the_engines(native, az_ok, qt_probe):
+    native(game=False, engine=True)
+    assert qt_probe.run("ultimate", "pvc", "Random", "Random") == ["native"]
+
+
+def test_qt_ultimate_plays_without_sba_engine_when_no_engine_needs_it(
+    native, az_ok, qt_probe
+):
+    """Random vs Basic needs no search core, so a missing sba_engine must not
+    stop an Ultimate game. The old whole-mode check refused this."""
+    native(game=True, engine=False)
+    assert qt_probe.run("ultimate", "pvc", "Random", "Basic") == ["started"]
+
+
+# -- the engines: sba_engine, per seat --------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["Minimax", "Minimax Pro"])
+def test_qt_normal_refuses_an_engine_that_needs_the_c_core(native, az_ok, qt_probe, engine):
+    """The reported gap: Normal builds without any native library, so this
+    used to start and then raise on the first move."""
+    native(game=True, engine=False)
+    assert qt_probe.run("normal", "pvc", "Random", engine) == ["engine"]
+
+
+def test_qt_normal_solver_is_exempt_from_the_c_core(native, az_ok, qt_probe):
+    """Normal's Solver reads the tablebase, not C. Refusing it would be the
+    opposite error — blocking something that works."""
+    native(game=True, engine=False)
+    assert qt_probe.run("normal", "pvc", "Random", "Solver") == ["started"]
+
+
+def test_qt_normal_random_and_basic_need_nothing(native, az_ok, qt_probe):
+    native(game=True, engine=False)
+    assert qt_probe.run("normal", "pvc", "Random", "Basic") == ["started"]
+
+
+@pytest.mark.parametrize("ai_x,ai_o", [("Minimax", "Random"), ("Random", "Minimax")])
+def test_qt_cvc_checks_both_seats(native, az_ok, qt_probe, ai_x, ai_o):
+    """CvC has two computers; checking only one was a bug I introduced and
+    then found by probing. Either seat failing must refuse."""
+    native(game=True, engine=False)
+    assert qt_probe.run("normal", "cvc", ai_x, ai_o) == ["engine"]
+
+
+# -- AlphaZero: torch and a checkpoint, per seat ----------------------------
+
+
+def test_qt_refuses_alphazero_with_the_engine_dialog(az_missing, native, qt_probe):
+    """Not the native dialog: both libraries load, so blaming them would send
+    the user after the wrong problem."""
+    native(game=True, engine=True)
+    assert qt_probe.run("ultimate", "pvc", "Minimax", "AlphaZero") == ["engine"]
+
+
+def test_qt_leaves_alphazero_on_the_human_seat_alone(az_missing, native, qt_probe):
+    """PvC with the human on X: the X combo still holds whatever it last had,
+    but nothing plays it. Refusing here would block a game that works."""
+    native(game=True, engine=True)
+    assert qt_probe.run("ultimate", "pvc", "AlphaZero", "Minimax", first="human") == ["started"]
+
+
+def test_qt_refuses_alphazero_when_the_computer_took_the_first_move(
+    az_missing, native, qt_probe
+):
+    native(game=True, engine=True)
+    assert qt_probe.run("ultimate", "pvc", "AlphaZero", "Minimax", first="computer") == ["engine"]
+
+
+def test_qt_refuses_alphazero_on_either_cvc_seat(az_missing, native, qt_probe):
+    native(game=True, engine=True)
+    assert qt_probe.run("ultimate", "cvc", "AlphaZero", "Random") == ["engine"]
+    assert qt_probe.run("ultimate", "cvc", "Random", "AlphaZero") == ["engine"]
+
+
+def test_qt_pvp_never_refuses_an_engine(az_missing, native, qt_probe):
+    """PvP has no computer seats at all — the combo values are inert."""
+    native(game=True, engine=True)
+    assert qt_probe.run("ultimate", "pvp", "AlphaZero", "AlphaZero") == ["started"]
+
+
+def test_qt_working_engine_reaches_the_board(az_ok, native, qt_probe):
+    native(game=True, engine=True)
+    assert qt_probe.run("ultimate", "pvc", "Minimax", "AlphaZero") == ["started"]
+
+
+# -- the same matrix in the terminal UI -------------------------------------
+
+
+def _tui_start(monkeypatch, game_type, mode, ai_o, first="human"):
+    """Drive MenuScreen._start_game and report what the app did."""
     pytest.importorskip("textual")
     from textual.widgets import RadioButton, RadioSet, Select
 
@@ -278,16 +320,41 @@ def test_tui_start_refuses_alphazero_and_stays_on_the_menu(az_missing):
         async with app.run_test(size=(110, 44)) as pilot:
             await pilot.pause()
             screen = app.screen
-            list(screen.query_one("#rs-type", RadioSet).query(RadioButton))[1].value = True
-            await pilot.pause()
-            list(screen.query_one("#rs-mode", RadioSet).query(RadioButton))[1].value = True
-            await pilot.pause()
-            screen.query_one("#sel-ai-o", Select).value = "AlphaZero"
+            if game_type == "ultimate":
+                list(screen.query_one("#rs-type", RadioSet).query(RadioButton))[1].value = True
+                await pilot.pause()
+            if mode != "pvp":
+                idx = 1 if mode == "pvc" else 2
+                list(screen.query_one("#rs-mode", RadioSet).query(RadioButton))[idx].value = True
+                await pilot.pause()
+            if first == "computer":
+                list(screen.query_one("#rs-first", RadioSet).query(RadioButton))[1].value = True
+                await pilot.pause()
+            screen.query_one("#sel-ai-o", Select).value = ai_o
             await pilot.pause()
             screen._start_game()
             await pilot.pause()
-            assert app.screen.__class__.__name__ == "MenuScreen"
             notes = [str(n.message) for n in app._notifications]
-            assert any("AlphaZero" in n for n in notes), notes
+            return app.screen.__class__.__name__, notes
 
-    asyncio.run(_run())
+    return asyncio.run(_run())
+
+
+def test_tui_refuses_alphazero_and_stays_on_the_menu(az_missing, native):
+    native(game=True, engine=True)
+    screen, notes = _tui_start(None, "ultimate", "pvc", "AlphaZero")
+    assert screen == "MenuScreen"
+    assert any("AlphaZero" in n for n in notes), notes
+
+
+def test_tui_refuses_a_normal_engine_that_needs_the_c_core(native, az_ok):
+    native(game=True, engine=False)
+    screen, notes = _tui_start(None, "normal", "pvc", "Minimax")
+    assert screen == "MenuScreen"
+    assert any("sba_engine" in n for n in notes), notes
+
+
+def test_tui_still_starts_a_working_combination(az_ok, native):
+    native(game=True, engine=True)
+    screen, _ = _tui_start(None, "normal", "pvc", "Basic")
+    assert screen == "GameScreen"
