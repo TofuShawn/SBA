@@ -35,6 +35,7 @@ from core.game import (
     micro_win_line,
 )
 from az.rustbridge import RustUltimateGame
+from engines import cengine
 from engines.ai import (
     get_ai_move,
     analyze_position,
@@ -42,9 +43,11 @@ from engines.ai import (
     cfg_session,
 )
 from session.SBA import (
+    _az_engine_unavailable,
     ai_options_annotated,
     ai_options_for,
-    alphazero_report,
+    board_report,
+    engine_dependency_report,
     history_point,
     REASON_TEXT,
     current_side_type,
@@ -835,32 +838,31 @@ class MenuScreen(Screen):
     def _start_game(self):
         s = new_session()
         s["game_type"] = self._radio_value("#rs-type", self.TYPE_VALUES)
-        # Ultimate has no pure-Python implementation since D65, so a missing
-        # sba_game would raise inside GameScreen.on_mount — after the screen is
-        # pushed, where the traceback scrolls the terminal and leaves a dead
-        # board. Refuse here instead, while the menu can still explain itself.
-        if s["game_type"] != "normal":
-            report = native_report()
-            if report is not None:
-                self.notify(
-                    report["text"],
-                    title=t("Cannot start the game", "無法開始遊戲"),
-                    severity="error",
-                    timeout=30,
-                )
-                log.error("cannot start ultimate: %s", " ".join(report["missing"]))
-                return
         s["mode"] = self._radio_value("#rs-mode", self.MODE_VALUES)
         s["first_player"] = self._radio_value("#rs-first", self.FIRST_VALUES)
         s["ai_x"] = self.query_one("#sel-ai-x", Select).value or "Minimax"
         s["ai_o"] = self.query_one("#sel-ai-o", Select).value or "MCTS"
-        # Same pre-flight as the native layer above, for the engine that needs
-        # more than the two libraries: AlphaZero wants torch and a trained
-        # checkpoint, and the worker thread would otherwise raise on the first
-        # AI move with only a log line to show for it.
-        az_engine = s["ai_x"] if s["mode"] == "cvc" else s["ai_o"]
-        if az_engine == "AlphaZero":
-            report = alphazero_report(s["game_type"])
+        # Three pre-flights, narrowest last, mirroring qtui.start_game. The
+        # session is filled in first so each check sees the seats that will
+        # actually play — CvC has two, and either one can be the broken one.
+        #
+        # 1. The board itself: only Ultimate needs sba_game, and only
+        #    sba_game — Random vs Basic plays fine without the search core.
+        report = board_report(s["game_type"])
+        if report is not None:
+            self.notify(
+                report["text"],
+                title=t("Cannot start the game", "無法開始遊戲"),
+                severity="error",
+                timeout=30,
+            )
+            log.error("cannot start ultimate: %s", " ".join(report["missing"]))
+            return
+        # 2. Engines that cannot run without the C core. On Normal the board
+        #    builds fine, which is why this used to slip through and raise on
+        #    the first move in the AI worker.
+        if not cengine.available(engine=True):
+            report = engine_dependency_report(s)
             if report is not None:
                 self.notify(
                     report["text"],
@@ -868,8 +870,19 @@ class MenuScreen(Screen):
                     severity="error",
                     timeout=30,
                 )
-                log.error("cannot start alphazero: %s", " ".join(report["missing"]))
+                log.error("cannot start: %s", " ".join(report["missing"]))
                 return
+        # 3. AlphaZero, per seat.
+        report = _az_engine_unavailable(s)
+        if report is not None:
+            self.notify(
+                report["text"],
+                title=t("Engine unavailable", "引擎不可用"),
+                severity="error",
+                timeout=30,
+            )
+            log.error("cannot start alphazero: %s", " ".join(report["missing"]))
+            return
         s["mcts"] = self.query_one("#sl-mcts", Slider).value
         s["minimax_depth"] = self.query_one("#sl-mm", Slider).value
         s["cvc_speed"] = self.query_one("#sl-speed", Slider).value / 10.0

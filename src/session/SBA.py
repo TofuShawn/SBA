@@ -176,6 +176,34 @@ def ai_options_for(game_type):
     return {k: v for k, v in AI_OPTIONS.items() if k not in _NORMAL_EXCLUDED}
 
 
+def az_engines_in(session):
+    """Every engine seat a session would actually use.
+
+    CvC has two computers, so both sides count — checking only one lets the
+    other fail in a worker after the board exists, which is the whole failure
+    this pre-flight exists to prevent. PvP has no engine seats at all.
+    """
+    mode = session.get("mode")
+    if mode == "pvc":
+        # the computer sits on O unless it was given the first move
+        return [session.get("ai_x")] if session.get("first_player") == "computer" else [
+            session.get("ai_o")
+        ]
+    if mode == "cvc":
+        return [session.get("ai_x"), session.get("ai_o")]
+    return []
+
+
+def _az_engine_unavailable(session):
+    """The alphazero_report() for a seat that cannot run, or None.
+
+    None also covers pvp and every session where no seat is AlphaZero.
+    """
+    if "AlphaZero" not in az_engines_in(session):
+        return None
+    return alphazero_report(session.get("game_type"))
+
+
 def ai_options_annotated(game_type):
     """ai_options_for() with a suffix on engines this install cannot run.
 
@@ -197,6 +225,93 @@ def ai_options_annotated(game_type):
         # language slot.
         opts[key] = opts[key] + " (unavailable / 不可用)"
     return opts
+
+
+# Engines that cannot run without the C engine. Kept as a set rather than
+# derived from ai.py's guards because the menu has to answer this before any
+# search runs — the guard text lives at the raise sites, not in a table.
+_ENGINE_DEPENDENT = frozenset({"Minimax", "Minimax Pro", "Solver", "MCTS", "MCTS+GRAVE", "Flat MCTS"})
+
+
+def engines_needing_native(session):
+    """The seats whose engine raises without sba_engine.
+
+    Normal's Solver is the exception on that board: it reads the persisted
+    tablebase (or rebuilds it in-process in milliseconds) and never touches C,
+    so refusing it would be wrong.
+    """
+    game_type = session.get("game_type")
+    return [
+        name
+        for name in az_engines_in(session)
+        if name in _ENGINE_DEPENDENT and not (game_type == "normal" and name == "Solver")
+    ]
+
+
+def board_report(game_type):
+    """Diagnose what the BOARD needs, ignoring the engines. None when fine.
+
+    Separate from native_report() because the two libraries gate different
+    things: Ultimate cannot be created without sba_game, but it plays fine
+    with Random or Basic when only sba_engine is missing. The whole-mode
+    native_report() conflated them, so an Ultimate game with no search engine
+    was refused even though it could be played — the same over-blocking the
+    engine check exists to avoid on the Normal side.
+    """
+    if game_type == "normal" or rustbridge.available():
+        return None
+    suffix = ".dll" if os.name == "nt" else ".so"
+    lines = ["Ultimate needs the native game layer, and it did not load."]
+    lines += ["  sba_game%s — without it the board cannot be created" % suffix]
+    lines += ["", "Looked for:"] + ["  " + p for p in rustbridge._LIB_PATHS]
+    lines += [""]
+    if _is_checkout():
+        lines += ["From this source tree:   python dev.py build", "  (needs cargo)"]
+    else:
+        lines += [
+            "This install is missing a binary that should have shipped with it.",
+            "Re-download the release package and unpack it whole.",
+        ]
+    return {
+        "missing": ["sba_game"],
+        "text": "\n".join(lines),
+        "summary": "Ultimate mode unavailable — sba_game.",
+    }
+
+
+def engine_dependency_report(session):
+    """Diagnose the seats that need sba_engine. None when every seat is fine.
+
+    The third diagnosis, and the one the whole-mode check used to miss: on
+    Normal the board builds without any native library, so a session using
+    Minimax looked startable and then raised on the first move. Same dict
+    shape as native_report() so the UIs share one dialog path.
+    """
+    stuck = engines_needing_native(session)
+    if not stuck:
+        return None
+    missing = ["sba_engine"]
+    suffix = ".dll" if os.name == "nt" else ".so"
+    lines = ["The engine you picked needs the native C core, and it did not load."]
+    lines += ["  sba_engine%s — %s cannot run without it" % (suffix, " and ".join(stuck))]
+    lines += ["", "Looked for:", "  " + cengine._ENGINE_LIB, "  " + cengine._LEGACY_LIB]
+    lines += [""]
+    if _is_checkout():
+        lines += [
+            "From this source tree:   python dev.py build",
+            "  (the C engine needs gcc — see docs/development.md)",
+        ]
+    else:
+        lines += [
+            "This install is missing a binary that should have shipped with it.",
+            "Re-download the release package and unpack it whole.",
+        ]
+    lines += ["", "Random and Basic work without it; so does Solver on Normal."]
+    return {
+        "missing": missing,
+        "text": "\n".join(lines),
+        "summary": "%s unavailable — sba_engine." % " / ".join(stuck),
+    }
 
 
 def t(en: str, zh: str) -> str:
