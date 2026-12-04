@@ -224,9 +224,7 @@ def test_qt_ultimate_needs_sba_game_whatever_the_engines(native, az_ok, qt_probe
     assert qt_probe.run("ultimate", "pvc", "Random", "Random") == ["native"]
 
 
-def test_qt_ultimate_plays_without_sba_engine_when_no_engine_needs_it(
-    native, az_ok, qt_probe
-):
+def test_qt_ultimate_plays_without_sba_engine_when_no_engine_needs_it(native, az_ok, qt_probe):
     """Random vs Basic needs no search core, so a missing sba_engine must not
     stop an Ultimate game. The old whole-mode check refused this."""
     native(game=True, engine=False)
@@ -281,9 +279,7 @@ def test_qt_leaves_alphazero_on_the_human_seat_alone(az_missing, native, qt_prob
     assert qt_probe.run("ultimate", "pvc", "AlphaZero", "Minimax", first="human") == ["started"]
 
 
-def test_qt_refuses_alphazero_when_the_computer_took_the_first_move(
-    az_missing, native, qt_probe
-):
+def test_qt_refuses_alphazero_when_the_computer_took_the_first_move(az_missing, native, qt_probe):
     native(game=True, engine=True)
     assert qt_probe.run("ultimate", "pvc", "AlphaZero", "Minimax", first="computer") == ["engine"]
 

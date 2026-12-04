@@ -208,8 +208,7 @@ def main():
     if cc[0] == "wsl":
         out = wsl_path(OUT)
     obj_paths = [
-        (wsl_path(os.path.join(BIN, o)) if cc[0] == "wsl" else os.path.join(BIN, o))
-        for o in objs
+        (wsl_path(os.path.join(BIN, o)) if cc[0] == "wsl" else os.path.join(BIN, o)) for o in objs
     ]
     cmd = cc + ["-O2", "-shared", "-o", out] + extra + obj_paths
     print("linking:", " ".join(cmd))
