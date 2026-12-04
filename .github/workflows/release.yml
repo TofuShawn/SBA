@@ -131,7 +131,7 @@ jobs:
           fi
           sha256sum "$ZIP" > "$ZIP".sha256
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
