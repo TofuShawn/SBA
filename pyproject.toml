@@ -74,8 +74,9 @@ max-complexity = 10
 source = ["src"]
 
 [tool.coverage.report]
-# Baseline measured 2026-11-29: 69% over 198 tests (tui.py is the hole at 26%,
-# the Qt UI sits at 64%). The floor is a regression guard, not a target: raise
-# it when a module gains tests, never lower it to make a red build green.
+# Baseline measured 2026-12-04: 76% over 218 tests (tui.py 60%, the Qt UI 66%,
+# both moved by the native-banner tests). The floor is a regression guard, not a
+# target: raise it when a module gains tests, never lower it to make a red build
+# green.
 fail_under = 65
 skip_covered = true

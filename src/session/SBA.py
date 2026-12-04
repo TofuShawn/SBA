@@ -186,9 +186,11 @@ def az_engines_in(session):
     mode = session.get("mode")
     if mode == "pvc":
         # the computer sits on O unless it was given the first move
-        return [session.get("ai_x")] if session.get("first_player") == "computer" else [
-            session.get("ai_o")
-        ]
+        return (
+            [session.get("ai_x")]
+            if session.get("first_player") == "computer"
+            else [session.get("ai_o")]
+        )
     if mode == "cvc":
         return [session.get("ai_x"), session.get("ai_o")]
     return []
@@ -230,7 +232,9 @@ def ai_options_annotated(game_type):
 # Engines that cannot run without the C engine. Kept as a set rather than
 # derived from ai.py's guards because the menu has to answer this before any
 # search runs — the guard text lives at the raise sites, not in a table.
-_ENGINE_DEPENDENT = frozenset({"Minimax", "Minimax Pro", "Solver", "MCTS", "MCTS+GRAVE", "Flat MCTS"})
+_ENGINE_DEPENDENT = frozenset(
+    {"Minimax", "Minimax Pro", "Solver", "MCTS", "MCTS+GRAVE", "Flat MCTS"}
+)
 
 
 def engines_needing_native(session):
@@ -439,21 +443,15 @@ def alphazero_report(game_type):
     missing, reasons = [], []
     if not has_torch:
         missing.append("torch")
-        reasons.append(
-            "  torch — AlphaZero's network needs it, and requirements.txt leaves it out"
-        )
+        reasons.append("  torch — AlphaZero's network needs it, and requirements.txt leaves it out")
     if not has_model:
         missing.append(_AZ_MODEL_NAME[key])
-        reasons.append(
-            "  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key)
-        )
+        reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
 
     if _is_checkout():
         fix = ["From this source tree:"]
         if not has_torch:
-            fix.append(
-                "  pip install torch --index-url https://download.pytorch.org/whl/cpu"
-            )
+            fix.append("  pip install torch --index-url https://download.pytorch.org/whl/cpu")
         if not has_model:
             fix.append("  python sba.py --train-az      (writes models/%s)" % _AZ_MODEL_NAME[key])
     else:
