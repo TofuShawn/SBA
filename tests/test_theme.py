@@ -5,6 +5,8 @@
 persistence. No QApplication needed — set_theme repaints only when an
 app instance exists, and every paint site reads PAL at paint time."""
 
+import re
+
 import pytest
 
 import config
@@ -48,6 +50,19 @@ def test_palette_tokens_complete():
     keys = {k for theme in qtui.PALETTE.values() for k in theme}
     for name, theme in qtui.PALETTE.items():
         assert set(theme) == keys, f"{name} is missing: {keys - set(theme)}"
+
+
+def test_palette_tokens_are_qcolor_literals():
+    """Every token but the backdrops flag is a #RRGGBB / #AARRGGBB literal.
+    The translucent tints were once written rgba(r, g, b, 0.06) — a string
+    QColor() cannot parse, so the brush was invalid and painted nothing."""
+    for name, theme in qtui.PALETTE.items():
+        for key, value in theme.items():
+            if key == "backdrops":
+                assert isinstance(value, bool)
+                continue
+            pattern = r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?"
+            assert re.fullmatch(pattern, value), f"{name}.{key}={value!r}"
 
 
 def test_set_theme_rebinds_palette_and_persists(_config_file):
