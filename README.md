@@ -7,9 +7,10 @@ English | [繁體中文](README.zh-Hant.md)
 
 **SBA** (*"SBA, Basically Awful"*) is a Tic Tac Toe and Ultimate Tic Tac Toe
 application with a PySide6 **desktop app** (default) and a Textual **terminal
-app**, styled after the Arknights: Endfield industrial console theme. Ships
-with **8 selectable AI opponents** (engine hot paths sunk into C — see
-Native C engine), an AI analysis panel, and three play modes.
+app**, styled after the Arknights: Endfield industrial console theme, with
+an IKB (white × Klein blue) skin beside it. Ships with **8 selectable AI
+opponents** (engine hot paths sunk into C — see Native C engine), an AI
+analysis panel, and three play modes.
 
 > The name is a joke. The game is actually (mostly) fine.
 
@@ -44,6 +45,10 @@ Native C engine), an AI analysis panel, and three play modes.
 - **Arknights: Endfield field-console theme**: signal yellow × charcoal,
   deck labels, targeting brackets, stamp placement and win-line animation
   ("reduce motion" available)
+- **Two desktop skins, switched live**: the Endfield console theme and
+  **IKB** (white paper, black ink, Klein-blue elements, X in 水洗藍, O in
+  yellow) — picked on the Settings page, applied to the open window at
+  once and saved to `config.toml` (`[session] theme`)
 - **Settings page**: every engine switch graphical, saved back to `config.toml`
 - **History card**: click any move to replay that position
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
@@ -111,8 +116,9 @@ python src/session/SBA.py --qt
 ```
 
 The desktop app uses the Endfield industrial console theme
-(`static/endfield.qss` + custom board painting); the menu page opens the
-Settings deck for engine switches.
+(`static/endfield.qss` + custom board painting) or the IKB skin
+(`static/ikb.qss`); the menu page opens the Settings deck for the theme
+and the engine switches.
 
 ### 2. Terminal UI (TUI)
 
