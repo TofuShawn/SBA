@@ -1,0 +1,192 @@
+/* ============================================================================
+ * SBA — IKB theme (International Klein Blue on white paper)
+ *
+ * Paper #FFFFFF · ink #0B0B0C · element #002FA7 · X #7EA6E0 (水洗藍) ·
+ * O #D4A400 strokes / #FFD60A fills. Same rules as endfield.qss with the
+ * accent swapped: IKB is the one accent — current position, clickable,
+ * attention — used as a fill with white on it; thin lines, radius 0.
+ * The ChamferButton paints itself from PALETTE["IKB"]; the QSS here covers
+ * everything else.
+ * ========================================================================== */
+
+QWidget {
+    background: #FFFFFF;
+    color: #0B0B0C;
+    font-family: "Inter", "HarmonyOS Sans TC", "HarmonyOS Sans SC",
+                 "Noto Sans TC", "Noto Sans SC", "Source Han Sans CN",
+                 "Microsoft YaHei", "Segoe UI";
+    font-size: 16px;
+    selection-background-color: #002FA7;
+    selection-color: #FFFFFF;
+}
+
+QMainWindow { background: #FFFFFF; }
+QStackedWidget { background: transparent; }
+QWidget#pageMenu, QWidget#pageGame, QWidget#pageSettings { background: transparent; }
+
+QFrame#card {
+    background: #FFFFFF;
+    border: 1px solid #D5DCEA;
+    border-radius: 0;
+}
+
+/* Persistent native-layer strip: a warning, not an error page — the yellow
+ * block is the theme's "look at this" fill, with ink on it. */
+QFrame#nativeBanner {
+    background: #FFF8DC;
+    border: 1px solid #D4A400;
+    border-radius: 0;
+}
+QLabel#nativeBannerText {
+    background: transparent;
+    color: #0B0B0C;
+    font-size: 13px;
+}
+QPushButton#nativeBannerBtn {
+    background: transparent;
+    color: #0B0B0C;
+    border: 1px solid #D4A400;
+    padding: 2px 12px;
+    font-size: 13px;
+}
+QPushButton#nativeBannerBtn:hover { background: #FFE9A8; color: #0B0B0C; }
+
+QWidget#sidePanel {
+    background: #F6F8FC;
+    border-left: 1px solid #D5DCEA;
+}
+
+/* command bar: the one Klein-blue field on the page; footer stays paper */
+QFrame#commandBar {
+    background: #002FA7;
+    border-bottom: 1px solid #002FA7;
+}
+QFrame#commandBar QLabel { color: #FFFFFF; }
+/* #BFCBE9 = white at 75% over the bar blue */
+QFrame#commandBar QLabel#deck { color: #BFCBE9; }
+QFrame#footerTechnical {
+    background: #F6F8FC;
+    border-top: 1px solid #D5DCEA;
+}
+
+/* --- labels ------------------------------------------------------------- */
+
+QLabel { background: transparent; color: #0B0B0C; }
+QLabel#title { font-size: 26px; font-weight: 800; color: #0B0B0C; }
+QLabel#cardTitle { font-size: 18px; font-weight: 700; color: #0B0B0C; }
+QLabel#muted { color: #5A6273; font-size: 14px; }
+QLabel#deck { color: #5A6273; }
+QLabel#deckAccent { color: #002FA7; }
+QLabel#deckNum { color: #DCE3F2; font-weight: 800; }
+QLabel#pctReadout { color: #0B0B0C; font-weight: 700; }
+QLabel#tag {
+    background: #002FA7; color: #FFFFFF;
+    border: 1px solid #002FA7; padding: 2px 10px;
+    font-size: 14px; font-weight: 700;
+}
+QLabel#tagDark {
+    background: #E9EEF8; color: #0B0B0C;
+    border: 1px solid #B9C6E0; padding: 2px 10px; font-size: 14px;
+}
+
+/* --- buttons ------------------------------------------------------------ */
+/* ChamferButton paints itself; these cover any remaining plain buttons.   */
+
+QPushButton {
+    background: #E9EEF8; color: #0B0B0C;
+    border: 1px solid #B9C6E0; border-radius: 0;
+    padding: 8px 18px; font-weight: 600;
+}
+QPushButton:hover { background: #DCE4F3; }
+QPushButton:pressed { background: #CFDAEE; }
+QPushButton:focus { border-color: #002FA7; }
+QPushButton:disabled { background: #F1F3F7; color: #8A91A0; border-color: #C5CCD9; }
+
+/* --- combo -------------------------------------------------------------- */
+
+QComboBox {
+    background: #FFFFFF; color: #0B0B0C;
+    border: 1px solid #B9C6E0; border-radius: 0;
+    padding: 6px 10px; min-height: 24px; font-weight: 500;
+}
+QComboBox:hover { border-color: #7E90B8; }
+QComboBox:focus { border-color: #002FA7; }
+QComboBox:disabled { color: #8A91A0; border-color: #C5CCD9; }
+QComboBox::drop-down { border: none; width: 26px; }
+QComboBox QAbstractItemView {
+    background: #FFFFFF; color: #0B0B0C;
+    border: 1px solid #B9C6E0;
+    selection-background-color: #002FA7; selection-color: #FFFFFF;
+    outline: none; padding: 4px;
+}
+
+/* --- sliders ------------------------------------------------------------ */
+
+QSlider::groove:horizontal { height: 2px; background: #D5DCEA; border: none; }
+QSlider::sub-page:horizontal { background: #002FA7; }
+QSlider::handle:horizontal {
+    background: #FFFFFF; width: 12px; height: 12px; margin: -6px 0;
+    border: 1px solid #B9C6E0; border-radius: 0;
+}
+QSlider::handle:horizontal:hover { background: #002FA7; }
+QSlider::handle:horizontal:disabled { background: #8A91A0; }
+
+/* --- check / radio ------------------------------------------------------ */
+
+QCheckBox, QRadioButton { background: transparent; color: #0B0B0C; spacing: 8px; }
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 14px; height: 14px;
+    border: 1px solid #8A94AB; background: #FFFFFF; border-radius: 0;
+}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover { border-color: #002FA7; }
+QCheckBox::indicator:focus, QRadioButton::indicator:focus { border-color: #002FA7; }
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+    background: #002FA7; border-color: #002FA7;
+}
+QCheckBox:disabled, QRadioButton:disabled { color: #8A91A0; }
+
+/* --- list --------------------------------------------------------------- */
+/* selected = "current": the accent block with white text                   */
+
+QListWidget {
+    background: #F6F8FC; border: 1px solid #D5DCEA; padding: 2px;
+    color: #0B0B0C; border-radius: 0;
+}
+QListWidget::item { padding: 7px 8px; border-left: 2px solid transparent; }
+QListWidget::item:hover { background: #E9EEF8; }
+QListWidget::item:selected {
+    background: #002FA7; color: #FFFFFF; font-weight: 700;
+    border-left: 2px solid #002FA7;
+}
+
+/* --- tooltip / scrollbar ------------------------------------------------ */
+
+QToolTip {
+    background: #002FA7; color: #FFFFFF;
+    border: 1px solid #002FA7; padding: 6px 10px;
+}
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: #C3CEE3; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: #8FA2CC; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
+QScrollBar::handle:horizontal { background: #C3CEE3; min-width: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+
+/* --- theme-specific components ------------------------------------------ */
+
+/* the technical marker in the theme's own three colors */
+QFrame#stripeM { background: #002FA7; }
+QFrame#stripeG { background: #7EA6E0; }
+QFrame#stripeY { background: #FFD60A; }
+
+QProgressBar#loadingRail {
+    background: #E9EEF8; border: 1px solid #C5CCD9;
+    color: #5A6273; font-size: 12px;
+}
+QProgressBar#loadingRail::chunk { background: #002FA7; }
+
+QChartView { background: transparent; border: none; }
+
+QMessageBox { background: #FFFFFF; }
+QMessageBox QPushButton { min-width: 90px; }
