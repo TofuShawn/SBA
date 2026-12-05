@@ -9,6 +9,9 @@ Run:
     python qtui.py            # desktop app
 
 Maintenance notes:
+- Two skins share one widget tree: Endfield (DARK, the default) and IKB
+  (white paper, Klein-blue elements). Colors come from PALETTE, never
+  from a literal; set_theme switches live (Settings page).
 - Fonts prefer Noto Sans TC; 微软雅黑 is not installed on every system.
 - Won chunks fill with the winner's color; hovering reveals the cells.
 """
@@ -209,10 +212,6 @@ FONT_FAMILIES = [
     "Segoe UI",
 ]
 
-# Arknights Endfield palette: signal orange for win outlines/masks/labels
-# (was olive green; orange separates from the yellow O-side accent).
-WIN_ACCENT = "#E8721C"
-
 
 def _blur_pixmap(pm, radius):
     """Return a blurred copy of ``pm`` (frosted-glass backdrop)."""
@@ -333,10 +332,12 @@ def make_stripe():
     return stripe
 
 
-def _media_icon(kind, color="#F7F7F7", size=20):
+def _media_icon(kind, color=None, size=20):
     """Self-drawn transport glyph (back/pause/play/next) — Qt's standard
     icons ignore the QSS text color and render near-black on the dark
-    theme (user feedback: "black icon in black background")."""
+    theme (user feedback: "black icon in black background"). The glyph
+    takes the icon-ink token, so it follows a live theme switch."""
+    color = PAL["icon_ink"] if color is None else color
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -381,11 +382,14 @@ CLOCK_PRESETS = {
 
 # Theme layer. BoardWidget and the self-painted widgets read their colors
 # from PAL at PAINT TIME — a theme switch is a module-global rebind
-# (set_theme) plus a widget-wide update(); no widget rebuilds. Chrome
-# beyond the paint tokens lives in static/<theme>.qss (see _QSS_FILES);
-# the Endfield theme is light-on-dark charcoal with signal yellow.
-# "backdrops" gates the survey-image page backgrounds (light themes run
-# plain).
+# (set_theme) plus a widget-wide update(); no widget rebuilds. A color
+# that cannot wait for paint time (an inline stylesheet, a chart pen, an
+# icon) is resolved in its owner's apply_theme(), which set_theme calls
+# after the rebind. Chrome beyond the paint tokens lives in
+# static/<theme>.qss (see _QSS_FILES). "backdrops" gates the survey-image
+# page backgrounds (light themes run plain). Translucent tokens are
+# #AARRGGBB: QColor() parses no rgba(...) string, and an invalid color
+# paints nothing.
 PALETTE = {
     "LIGHT": {
         "backdrops": False,
@@ -403,19 +407,27 @@ PALETTE = {
         "win_fill_x": "#242424",
         "win_fill_o": "#A29A00",
         "win_mark": "#FFFFFF",
+        "win_accent": "#E8721C",
+        "win_accent_mark": "#FFFFFF",
         "plate": "#ECEDEE",
         "frame": "#8A8D91",
         "deck_base": "#FFFFFF",
         "deck_ink": "#111111",
         "bar_bg": "#F0F1F3",
         "bar_ink": "#111111",
+        "bar_signal": "#8A8400",
+        "bar_muted": "#5A6273",
         "badge_bg": "#242424",
         "badge_ink": "#FFFFFF",
         "chart_base": "#FFFFFF",
         "chart_axis": "#333333",
         "chart_grid": "#C6C8CC",
+        "chart_minor": "#0D242424",
         "chart_line": "#8A8400",
         "hist_dot": "#8A8400",
+        "hatch_base": "#ECEDEE",
+        "hatch_text": "#5A6273",
+        "icon_ink": "#242424",
         "btn_bg": "#DFE1E3",
         "btn_bg_ghost": "#FFFFFF",
         "btn_pen": "#8A8D91",
@@ -444,19 +456,29 @@ PALETTE = {
         "win_fill_x": "#F7F7F7",
         "win_fill_o": "#FFFA00",
         "win_mark": "#09090B",
+        # signal orange on the connected win line (was olive green; orange
+        # separates from the yellow O-side accent); its badge stays ink
+        "win_accent": "#E8721C",
+        "win_accent_mark": "#09090B",
         "plate": "#0D0E10",
         "frame": "#35373C",
         "deck_base": "#0D0E10",
         "deck_ink": "#EDEDED",
         "bar_bg": "#161616",
         "bar_ink": "#EDEDED",
+        "bar_signal": "#FFFA00",
+        "bar_muted": "#A3A3A3",
         "badge_bg": "#FFFA00",
         "badge_ink": "#161616",
         "chart_base": "#0D0E10",
         "chart_axis": "#C6C9CE",
         "chart_grid": "#35373C",
+        "chart_minor": "#0CFFFFFF",
         "chart_line": "#585858",
         "hist_dot": "#FFFA00",
+        "hatch_base": "#1D1D1D",
+        "hatch_text": "#A3A3A3",
+        "icon_ink": "#F7F7F7",
         "btn_bg": "#222222",
         "btn_bg_ghost": "#161616",
         "btn_pen": "#353535",
@@ -469,6 +491,68 @@ PALETTE = {
         "btn_disabled_bg": "#1c1c1c",
         "btn_disabled_text": "#6a6a6a",
     },
+    # IKB: white paper, black ink, International Klein Blue for every
+    # element, 水洗藍 for X and yellow for O. Pure yellow is 1.07:1 on
+    # white, so the O strokes take a deep gold while the O fills keep the
+    # bright one.
+    "IKB": {
+        "backdrops": False,
+        "x": "#7EA6E0",
+        "o": "#D4A400",
+        "cell_empty": "#FFFFFF",
+        "cell_filled": "#EDF1F9",
+        "macro_active": "#0F002FA7",
+        "active_outline": "#002FA7",
+        "macro_won_x": "#2E7EA6E0",
+        "macro_won_o": "#24D4A400",
+        "grid_line": "#D5DCEA",
+        "macro_line": "#8FA2CC",
+        "flash": "#002FA7",
+        "win_fill_x": "#7EA6E0",
+        "win_fill_o": "#FFD60A",
+        "win_mark": "#0B0B0C",
+        "win_accent": "#002FA7",
+        "win_accent_mark": "#FFFFFF",
+        "plate": "#EEF2FA",
+        "frame": "#9FB0D4",
+        "deck_base": "#FFFFFF",
+        "deck_ink": "#0B0B0C",
+        "bar_bg": "#002FA7",
+        "bar_ink": "#FFFFFF",
+        "bar_signal": "#FFD60A",
+        "bar_muted": "#BFCBE9",
+        "badge_bg": "#FFD60A",
+        "badge_ink": "#0B0B0C",
+        "chart_base": "#FFFFFF",
+        "chart_axis": "#333A4D",
+        "chart_grid": "#C3CEE3",
+        "chart_minor": "#14002FA7",
+        "chart_line": "#8A94AB",
+        "hist_dot": "#002FA7",
+        "hatch_base": "#F1F4FA",
+        "hatch_text": "#5A6273",
+        "icon_ink": "#0B0B0C",
+        "btn_bg": "#E9EEF8",
+        "btn_bg_ghost": "#FFFFFF",
+        "btn_pen": "#B9C6E0",
+        "btn_signal": "#002FA7",
+        "btn_text": "#0B0B0C",
+        "btn_text_ghost": "#0B0B0C",
+        "btn_text_wipe": "#FFFFFF",
+        "btn_hatch": "#AEB8CC",
+        "btn_disabled_pen": "#C5CCD9",
+        "btn_disabled_bg": "#F1F3F7",
+        "btn_disabled_text": "#8A91A0",
+    },
+}
+
+# The Settings page offers only themes that own a stylesheet; LIGHT is a
+# board palette without one and stays reachable from config.toml alone.
+THEME_ORDER = ("DARK", "IKB")
+THEME_LABELS = {
+    "DARK": ("Endfield — charcoal & signal yellow", "終末地 — 炭灰 × 訊號黃"),
+    "IKB": ("IKB — white & Klein blue", "IKB — 純白 × 克萊因藍"),
+    "LIGHT": ("Light — board palette only", "淺色 — 僅棋盤調色"),
 }
 
 
@@ -483,14 +567,17 @@ PAL = PALETTE[ACTIVE_THEME]
 
 def set_theme(name):
     """Switch the live theme: rebind PAL (every paint site reads it at
-    paint time), reapply the theme QSS, and repaint every widget.
-    Persists to config.toml ([session] theme) — survives restarts."""
+    paint time), reapply the theme QSS, let the widgets that resolve colors
+    at construction time resolve them again (apply_theme), and repaint
+    everything. Persists to config.toml ([session] theme) — survives
+    restarts."""
     global ACTIVE_THEME, PAL, QSS
     if name not in PALETTE:
         log.warning("set_theme: unknown theme %r", name)
         return False
     if name == ACTIVE_THEME:
         return True
+    old_qss = QSS
     ACTIVE_THEME = name
     PAL = PALETTE[name]
     QSS = _load_qss(name)
@@ -498,11 +585,28 @@ def set_theme(name):
     if app is not None:
         app.setStyleSheet(QSS)
         for w in app.allWidgets():
+            # A widget carrying the theme sheet itself (MainWindow) outranks
+            # the application sheet in Qt's cascade whatever the selector —
+            # move it too, or the switch never reaches its children.
+            if w.styleSheet() == old_qss:
+                w.setStyleSheet(QSS)
+            apply = getattr(w, "apply_theme", None)
+            if apply is not None:
+                apply()
             # QWidget.update(w): QListView carries an update(QModelIndex)
             # overload that a bare w.update() would bind to on PySide6
             QWidget.update(w)
     save_engine_config({"session": {"theme": name}})
     return True
+
+
+def switchable_themes():
+    """Names the Settings page offers: every theme with a stylesheet, plus
+    the active one so a config-only theme can still be switched away from."""
+    names = list(THEME_ORDER)
+    if ACTIVE_THEME not in names:
+        names.append(ACTIVE_THEME)
+    return names
 
 
 # ---------------------------------------------------------------------------
@@ -668,7 +772,7 @@ def _deck_button(text, parent=None, primary=False, slant=None):
 # Theme QSS: styling lives in static/<theme>.qss; only a tiny fallback is
 # embedded for a missing file. A theme without its own file falls back to
 # the Endfield sheet.
-_QSS_FILES = {"DARK": "endfield.qss", "LIGHT": "light.qss"}
+_QSS_FILES = {"DARK": "endfield.qss", "LIGHT": "light.qss", "IKB": "ikb.qss"}
 _QSS_FALLBACK = (
     "QWidget { background: #09090b; color: #ffffff; }"
     "QPushButton#primary { background: #fffa00; color: #09090b; }"
@@ -1152,7 +1256,7 @@ class BoardWidget(QWidget):
             painter.drawLine(ox, y, ox + 9 * cell + 8 * self.GAP, y)
 
     def _paint_target_brackets(self, painter, cell, ox, oy):
-        """Yellow targeting brackets on the chunk the player must play in
+        """Accent-colored targeting brackets on the chunk the player must play in
         (Ultimate); drawn on top and slightly outside the chunk so cells
         don't cover it."""
         if self.game.active_macro is None or not self.game.macro_open(self.game.active_macro):
@@ -1170,7 +1274,7 @@ class BoardWidget(QWidget):
         """Won macro chunks: a flat, opaque field label (no frosted glass — the
         blurred-under-tint composite read as dirty mottling), plus the big
         winner badge; clicking fades it into the real cells. `whole` is the
-        macro-level winning line (the "connected" chunks) for the green tint."""
+        macro-level winning line (the "connected" chunks) for the accent tint."""
         whole = micro_win_line(self.game.macro)
         for m in range(9):
             if self.game.macro[m] not in (X, O):
@@ -1189,16 +1293,16 @@ class BoardWidget(QWidget):
                     painter.drawRect(rect)
                 connected = whole is not None and m in whole
                 if connected:
-                    fill = QColor(WIN_ACCENT)
+                    fill = QColor(PAL["win_accent"])
                 else:
                     fill = QColor(PAL["win_fill_x"] if winner == X else PAL["win_fill_o"])
                 fill.setAlpha(int(215 * (1.0 - blend) * mb))
                 if fill.alpha() > 0:
                     painter.setBrush(fill)
                     painter.drawRect(rect)
-                badge_color = QColor(PAL["win_mark"])  # dark ink on the
-                # colored plate — a yellow badge on a yellow O plate
-                # vanished; ink on signal colors stays readable
+                # ink on the colored plate — a yellow badge on a yellow O
+                # plate vanished; the accent plate names its own badge ink
+                badge_color = QColor(PAL["win_accent_mark"] if connected else PAL["win_mark"])
                 badge_color.setAlpha(int(255 * (1.0 - blend) * mb))
                 if badge_color.alpha() > 0:
                     pad = rect.width() * 0.18
@@ -1209,11 +1313,11 @@ class BoardWidget(QWidget):
                         rect.height() - 2 * pad,
                     )
                     self._paint_mark(painter, badge, winner, badge_color)
-            # green-highlight the connected winning X/O marks — shown only
+            # accent-highlight the connected winning X/O marks — shown only
             # after clicking (reveal)
             line = micro_win_line(self.game.micro[m])
             if line is not None and blend > 0:
-                conn = QColor(WIN_ACCENT)
+                conn = QColor(PAL["win_accent"])
                 conn.setAlpha(int(255 * blend))
                 mr, mc = divmod(m, 3)
                 for idx in line:
@@ -1222,9 +1326,9 @@ class BoardWidget(QWidget):
                     col = mc * 3 + idx % 3
                     crect = self._cell_rect(row, col, cell, ox, oy)
                     self._paint_mark(painter, crect, cmark, conn)
-            # green outline marks the chunks that make the macro win line
+            # accent outline marks the chunks that make the macro win line
             if whole is not None and m in whole:
-                edge = QColor(WIN_ACCENT)
+                edge = QColor(PAL["win_accent"])
                 edge.setAlpha(int(255 * mb))
                 painter.setPen(QPen(edge, max(2.0, cell * 0.06)))
                 painter.setBrush(Qt.NoBrush)
@@ -1382,7 +1486,9 @@ class EndfieldPage(QWidget):
         font = _display_font(int(min(w, h) * 0.30))
         path = QPainterPath()
         path.addText(QPointF(w * 0.05, h * 0.62), font, self.GIANT_TEXT)
-        painter.setPen(QPen(QColor(255, 255, 255, 22), 1))
+        ink = QColor(PAL["deck_ink"])  # a hollow watermark in the page ink
+        ink.setAlpha(22)
+        painter.setPen(QPen(ink, 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawPath(path)
 
@@ -1642,6 +1748,7 @@ class GamePage(EndfieldPage):
         self.pvc_timer = QTimer(self)
         self.pvc_timer.setSingleShot(True)
         self.pvc_timer.timeout.connect(self.run_ai)
+        self._pause_icon = "pause"  # the glyph apply_theme bakes into pause_btn
         self._build_ui()
 
     def _build_ui(self):
@@ -1656,11 +1763,41 @@ class GamePage(EndfieldPage):
         self.hist_chart_view = self._build_hist_chart()
         root.addLayout(self._build_body(), 1)
         root.addWidget(self._build_footer())
+        self.apply_theme()
+
+    def apply_theme(self):
+        """Resolve every color this page hands to Qt outside paintEvent —
+        inline stylesheets, chart pens, icons — from the current PAL.
+        set_theme calls it after the rebind, so an open game page follows
+        a switch; what paints itself reads PAL at paint time and needs
+        nothing here."""
+        self.brand_wm.setStyleSheet(f"color: {PAL['bar_ink']};")
+        self.byo_tag.setStyleSheet(self._tag_sheet())
+        for bar, key in ((self.bar_x, "x"), (self.bar_d, "macro_line"), (self.bar_o, "o")):
+            bar.setStyleSheet(f"background: {PAL[key]};")
+        self._apply_chart_theme()
+        self._update_transport_icons()
+        if self.game is not None:
+            self.refresh()  # re-colors the status mark
+            self._update_clock_chips()
+
+    @staticmethod
+    def _tag_sheet():
+        return (
+            f"background: {PAL['badge_bg']}; color: {PAL['badge_ink']};"
+            " padding: 3px 8px;font-weight: 700;"
+        )
+
+    @staticmethod
+    def _mark_sheet(player):
+        """The 20px side glyph beside the status text, in that side's color."""
+        return f"color: {PAL['x'] if player == X else PAL['o']}; font-size: 20px; font-weight: 700;"
 
     def _build_command_bar(self):
-        """single dark command bar (constant #161616) — brand block,
-        transport, step field, dual clock, actions. Replaces the old header
-        row + control bar + clock chip row (reference: audio-terminal nav)."""
+        """the command bar — brand block, transport, step field, dual clock,
+        actions (charcoal in Endfield, Klein blue in IKB: QSS commandBar).
+        Replaces the old header row + control bar + clock chip row
+        (reference: audio-terminal nav)."""
         bar = QFrame()
         bar.setObjectName("commandBar")
         bar.setFixedHeight(64)
@@ -1669,29 +1806,24 @@ class GamePage(EndfieldPage):
         top.setSpacing(10)
         brand = QVBoxLayout()
         brand.setSpacing(1)
-        wm = QLabel("UTTT")
-        f = _display_font(19)
-        wm.setFont(f)
-        wm.setStyleSheet(f"color: {PAL['bar_ink']};")
-        brand.addWidget(wm)
+        self.brand_wm = QLabel("UTTT")
+        self.brand_wm.setFont(_display_font(19))
+        brand.addWidget(self.brand_wm)
         brand.addWidget(deck_label("終極井字棋 // ULTIMATE", size=10))
         top.addLayout(brand)
         top.addSpacing(14)
 
         self.revert_btn = ChamferButton()
-        self.revert_btn.setIcon(_media_icon("back"))
         self.revert_btn.setToolTip(t("Revert", "回退"))
         self.revert_btn.setFixedSize(40, 34)
         self.revert_btn.clicked.connect(self.on_revert_clicked)
         top.addWidget(self.revert_btn)
         self.pause_btn = ChamferButton()
-        self.pause_btn.setIcon(_media_icon("pause"))
         self.pause_btn.setToolTip(t("Pause", "暫停"))
         self.pause_btn.setFixedSize(40, 34)
         self.pause_btn.clicked.connect(self.on_pause_clicked)
         top.addWidget(self.pause_btn)
         self.next_btn = ChamferButton()
-        self.next_btn.setIcon(_media_icon("next"))
         self.next_btn.setToolTip(t("Next Step", "下一步"))
         self.next_btn.setFixedSize(40, 34)
         self.next_btn.clicked.connect(self.on_step_clicked)
@@ -1707,9 +1839,7 @@ class GamePage(EndfieldPage):
         self.clock_lbl.hide()
         top.addWidget(self.clock_lbl)
         self.byo_tag = QLabel("")
-        self.byo_tag.setStyleSheet(
-            f"background: {PAL['badge_bg']}; color: {PAL['badge_ink']}; padding: 3px 8px;font-weight: 700;"
-        )
+        self.byo_tag.setStyleSheet(self._tag_sheet())
         self.byo_tag.hide()
         top.addWidget(self.byo_tag)
         top.addSpacing(8)
@@ -1741,12 +1871,7 @@ class GamePage(EndfieldPage):
         self.hist_chart.setBackgroundVisible(False)
         self.hist_x_series = QLineSeries()
         self.hist_x_series.setName(t("X win rate", "X 勝率"))
-        self.hist_x_series.setColor(QColor(PAL["x"]))
         self.hist_ref = QLineSeries()
-        ref_pen = QPen(QColor(PAL["chart_line"]))
-        ref_pen.setStyle(Qt.DashLine)
-        ref_pen.setWidthF(1.0)
-        self.hist_ref.setPen(ref_pen)
         self.hist_ref.setName("50%")
         self.hist_chart.addSeries(self.hist_x_series)
         self.hist_chart.addSeries(self.hist_ref)
@@ -1758,11 +1883,6 @@ class GamePage(EndfieldPage):
         self.hist_axis_y.setTitleText("%")
         self.hist_chart.addAxis(self.hist_axis, Qt.AlignBottom)
         self.hist_chart.addAxis(self.hist_axis_y, Qt.AlignLeft)
-        for ax in (self.hist_axis, self.hist_axis_y):
-            ax.setLabelsColor(QColor(PAL["chart_axis"]))
-            ax.setTitleBrush(QBrush(QColor(PAL["chart_axis"])))
-            ax.setLinePen(QPen(QColor(PAL["chart_grid"])))
-            ax.setGridLinePen(QPen(QColor(255, 255, 255, 12), 1, Qt.DashLine))
         self.hist_x_series.attachAxis(self.hist_axis)
         self.hist_x_series.attachAxis(self.hist_axis_y)
         self.hist_ref.attachAxis(self.hist_axis)
@@ -1771,17 +1891,12 @@ class GamePage(EndfieldPage):
         self.hist_dot.setName(t("Current", "目前"))
         self.hist_dot.setMarkerSize(8.0)
         self.hist_dot.setMarkerShape(QScatterSeries.MarkerShapeRectangle)
-        self.hist_dot.setColor(QColor(PAL["hist_dot"]))
-        self.hist_dot.setBorderColor(QColor(PAL["hist_dot"]))
         self.hist_chart.addSeries(self.hist_dot)
         self.hist_dot.attachAxis(self.hist_axis)
         self.hist_dot.attachAxis(self.hist_axis_y)
         # Endfield look: one clean 2px line, no per-point markers (the dot
         # markers made the polyline read as "broken"), integer axis labels.
         self.hist_x_series.setPointsVisible(False)
-        line_pen = QPen(QColor(PAL["x"]), 2)
-        line_pen.setCapStyle(Qt.FlatCap)
-        self.hist_x_series.setPen(line_pen)
         self.hist_axis.setLabelFormat("%d")
         self.hist_axis_y.setLabelFormat("%d")
         self.hist_dot.setMarkerSize(10.0)
@@ -1790,6 +1905,25 @@ class GamePage(EndfieldPage):
         self.hist_chart_view.setMinimumHeight(200)
         self.hist_chart_view.setBackgroundBrush(Qt.NoBrush)
         return self.hist_chart_view
+
+    def _apply_chart_theme(self):
+        """Chart colors are QColor/QPen objects handed to Qt once — a theme
+        switch has to hand them over again (apply_theme)."""
+        self.hist_x_series.setColor(QColor(PAL["x"]))
+        line_pen = QPen(QColor(PAL["x"]), 2)
+        line_pen.setCapStyle(Qt.FlatCap)
+        self.hist_x_series.setPen(line_pen)
+        ref_pen = QPen(QColor(PAL["chart_line"]))
+        ref_pen.setStyle(Qt.DashLine)
+        ref_pen.setWidthF(1.0)
+        self.hist_ref.setPen(ref_pen)
+        for ax in (self.hist_axis, self.hist_axis_y):
+            ax.setLabelsColor(QColor(PAL["chart_axis"]))
+            ax.setTitleBrush(QBrush(QColor(PAL["chart_axis"])))
+            ax.setLinePen(QPen(QColor(PAL["chart_grid"])))
+            ax.setGridLinePen(QPen(QColor(PAL["chart_minor"]), 1, Qt.DashLine))
+        self.hist_dot.setColor(QColor(PAL["hist_dot"]))
+        self.hist_dot.setBorderColor(QColor(PAL["hist_dot"]))
 
     def _build_body(self):
         """Board column (left) + the 340px side panel (right)."""
@@ -1887,11 +2021,8 @@ class GamePage(EndfieldPage):
         self.win_bar_lay.setContentsMargins(0, 0, 0, 0)
         self.win_bar_lay.setSpacing(2)
         self.bar_x = QFrame()
-        self.bar_x.setStyleSheet(f"background: {PAL['x']};")
         self.bar_d = QFrame()
-        self.bar_d.setStyleSheet(f"background: {PAL['macro_line']};")
         self.bar_o = QFrame()
-        self.bar_o.setStyleSheet(f"background: {PAL['o']};")
         for _b in (self.bar_x, self.bar_d, self.bar_o):
             _b.setMinimumWidth(0)
         self.win_bar_lay.addWidget(self.bar_x, 1)
@@ -2196,11 +2327,7 @@ class GamePage(EndfieldPage):
                     f"{self.status_text.text()} · {t('history', '歷史')} "
                     f"{self.step_idx}/{len(moves)}"
                 )
-        self.status_mark.setStyleSheet(
-            "color: "
-            + (PAL["x"] if result == X else PAL["o"])
-            + "; font-size: 20px; font-weight: 700;"
-        )
+        self.status_mark.setStyleSheet(self._mark_sheet(result))
         game_text = "Normal" if isinstance(self.game, NormalGame) else "Ultimate"
         mode_text = {"pvp": "PvP", "pvc": "PvC", "cvc": "CvC"}[self.session["mode"]]
         x_type, o_type = side_types(self.session)
@@ -2313,11 +2440,7 @@ class GamePage(EndfieldPage):
         self._time_loss = side
         self._clock_timer.stop()
         self.status_mark.setText("○" if winner == "O" else "✕")
-        self.status_mark.setStyleSheet(
-            "color: "
-            + (PAL["o"] if winner == "O" else PAL["x"])
-            + "; font-size: 20px; font-weight: 700;"
-        )
+        self.status_mark.setStyleSheet(self._mark_sheet(winner))
         self.status_text.setText(
             t(f"{side} lost on time — {winner} wins!", f"{side} 超時判負 — {winner} 獲勝！")
         )
@@ -2352,9 +2475,9 @@ class GamePage(EndfieldPage):
         parts = []
         for side, seg in zip(("X", "O"), segs, strict=False):
             if side == active:
-                parts.append(f'<font color="#FFFA00"><b>{seg}</b></font>')
+                parts.append(f'<font color="{PAL["bar_signal"]}"><b>{seg}</b></font>')
             else:
-                parts.append(f'<font color="#A3A3A3">{seg}</font>')
+                parts.append(f'<font color="{PAL["bar_muted"]}">{seg}</font>')
         self.clock_lbl.setText(" │ ".join(parts))
         if byo_side is not None and not self._time_loss and not over:
             c = self.clock[byo_side]
@@ -2478,9 +2601,16 @@ class GamePage(EndfieldPage):
                 self.cvc_timer.start()
         self.update_cvc_controls()
 
+    def _update_transport_icons(self):
+        """The transport glyphs are pixmaps baked with the icon-ink token."""
+        self.revert_btn.setIcon(_media_icon("back"))
+        self.pause_btn.setIcon(_media_icon(self._pause_icon))
+        self.next_btn.setIcon(_media_icon("next"))
+
     def _update_pause_icon(self):
         paused = self.session.get("cvc_paused", False)
-        self.pause_btn.setIcon(_media_icon("play" if paused else "pause"))
+        self._pause_icon = "play" if paused else "pause"
+        self._update_transport_icons()
         self.pause_btn.setToolTip(t("Resume", "繼續") if paused else t("Pause", "暫停"))
 
     def on_step_clicked(self):
@@ -2605,13 +2735,13 @@ class GamePage(EndfieldPage):
     def _paint_hatch(self, lbl, e):
         p = QPainter(lbl)
         r = lbl.rect()
-        p.fillRect(r, QColor("#1d1d1d"))
+        p.fillRect(r, QColor(PAL["hatch_base"]))
         p.setPen(QPen(QColor(PAL["btn_hatch"]), 1))
         x = r.left() - r.height()
         while x < r.right():
             p.drawLine(x, r.bottom(), x + r.height(), r.top())
             x += 7
-        p.setPen(QColor("#A3A3A3"))
+        p.setPen(QColor(PAL["hatch_text"]))
         p.setFont(lbl.font())
         p.drawText(r, Qt.AlignCenter, lbl.text())
         p.end()
@@ -2773,9 +2903,62 @@ class SettingsPage(EndfieldPage):
         back.clicked.connect(self.back_requested.emit)
         top.addWidget(back)
         root.addLayout(top)
+        root.addWidget(self._build_interface_card())
         root.addWidget(deck_label("ENGINE SWITCHES // config.toml"))
         root.addWidget(self._build_switch_panel(), 1)
         root.addLayout(self._build_button_row())
+
+    def _build_interface_card(self):
+        """Theme picker. One combo, applied the moment it changes:
+        set_theme repaints every open page, so no restart and no Save
+        are involved."""
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(deck_label("INTERFACE"))
+        sub = QLabel(t("Interface", "介面"))
+        sub.setObjectName("muted")
+        head.addSpacing(8)
+        head.addWidget(sub)
+        head.addStretch(1)
+        lay.addLayout(head)
+        hint = QLabel(
+            t(
+                "The theme switches live and is saved to config.toml.",
+                "佈景主題即時切換，並保存到 config.toml。",
+            )
+        )
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        row = QHBoxLayout()
+        lab = QLabel(t("Theme", "佈景主題"))
+        row.addWidget(lab)
+        self.theme_combo = _deck_combo()
+        # activated (a user choice only): showing the live theme on page
+        # entry must not re-apply it
+        self.theme_combo.activated.connect(self._on_theme_chosen)
+        row.addWidget(self.theme_combo, 1)
+        lay.addLayout(row)
+        self.sync_theme_combo()
+        return card
+
+    def sync_theme_combo(self):
+        """List the switchable themes with the live one selected."""
+        combo = self.theme_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for name in switchable_themes():
+            combo.addItem(t(*THEME_LABELS.get(name, (name, name))), name)
+        combo.setCurrentIndex(max(0, combo.findData(ACTIVE_THEME)))
+        combo.blockSignals(False)
+
+    def _on_theme_chosen(self, index):
+        if not set_theme(self.theme_combo.itemData(index)):
+            self.sync_theme_combo()  # refused: show the theme still active
 
     def _build_switch_panel(self):
         """Scrollable panel: one card per GROUPS deck. The numeric knobs
@@ -2898,6 +3081,7 @@ class SettingsPage(EndfieldPage):
         return btn_row
 
     def refresh_values(self):
+        self.sync_theme_combo()
         for key, cb in self._checks.items():
             cb.setChecked(bool(cfg_engine(key, False)))
         self.workers_spin.setValue(int(cfg_engine("workers", 8)))
@@ -2931,6 +3115,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Ultimate Tic Tac Toe — 終極井字棋")
         load_app_font()
+        # the window's own sheet outranks the application's — set_theme
+        # moves this one too
         self.setStyleSheet(QSS)
         self.stack = QStackedWidget()
         self.menu_page = MenuPage()
