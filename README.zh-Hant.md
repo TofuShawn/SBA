@@ -33,6 +33,7 @@
 - **電腦對戰控制**：速度（0.1-2.0s）、自動播放、手動「下一步」
 - **先手選擇**：人機模式可選玩家（X）或電腦先手
 - **終末地工業 console 主題**：訊號黃 × 炭灰、deck 標籤、瞄準括號、落子蓋章與勝利線動畫（可「減少動態」）
+- **雙桌面皮膚、即時切換**：終末地 console 主題與 **IKB**（白紙、黑字、克萊因藍元件、X 水洗藍、O 黃）——在設定頁選擇，開著的視窗立即套用並存回 `config.toml`（`[session] theme`）
 - **設定頁**：引擎開關全數圖形化，保存寫回 `config.toml`
 - **歷史卡**：點擊任一步直接回放該局面
 - **無頭 pytest 測試**（規則、引擎、UI smoke、ABI 契約；數量以 `pytest tests --collect-only -q` 為準）
@@ -91,8 +92,8 @@ python src/session/SBA.py
 python src/session/SBA.py --qt
 ```
 
-桌面版使用 Endfield 工業 console 主題（`static/endfield.qss` + 原生繪製棋盤），
-選單頁可進 Settings 調整引擎開關。
+桌面版使用 Endfield 工業 console 主題（`static/endfield.qss` + 原生繪製棋盤）或 IKB 皮膚
+（`static/ikb.qss`）；選單頁可進 Settings 切換佈景主題與調整引擎開關。
 
 ### 2. 終端機版（TUI）
 
