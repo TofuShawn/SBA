@@ -77,9 +77,13 @@ named after the build host, and `dlopen`/`LoadLibrary` only care that it is a
 shared object. Without it only Random and Basic work: every other engine needs
 the native backend (since D65).
 
-**Optional — AlphaZero**: the neural engine needs `torch` (CPU wheel is
-fine; the model is small; `numpy` is already in `requirements.txt`). Install
-only to use or train AlphaZero:
+**Optional — AlphaZero**: playing Ultimate AlphaZero and viewing UI policy
+priors can run **without `torch`** via the Rust `sba_debug serve` worker
+(`python dev.py build`) as long as `models/az_ultimate.safetensors` is present
+(training writes `.safetensors` beside `.pt` automatically). `torch` is only
+needed to **train or evaluate** (`--train-az` / `--eval-az`), to fall back to
+Python inference when `sba_debug` is absent, or to auto-export a legacy
+`.pt`-only checkpoint (`numpy` is already in `requirements.txt`):
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -238,7 +242,8 @@ temp directory** (the same path guard covers config saves).
   |   src/analysis/analysis.py  assistant + win rates    |
   +---------+--------------------------------------------+
             |
-            |  lazy import (loads torch only when selected)
+            |  rustinfer (torch-free when .safetensors + sba_debug exist),
+            |  or lazy torch import (training & fallback)
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
@@ -261,9 +266,10 @@ temp directory** (the same path guard covers config saves).
                                               full MCTS tree, rollouts and the minimax
                                               family live in bin/sba_engine.dll (~37x; built via
                                               src/tools/build.py)
-    src/sba-core (Rust) --- > src/az/rustselfplay.py  the self-play exe (D55-D59):
-                                              wave search + batched burn inference,
-                                              safetensors records, K-process rounds
+    src/sba-core (Rust) --- > src/az/rustselfplay.py  self-play exe (D55-D59): wave search,
+                                              batched burn inference, safetensors records
+                            > src/az/rustinfer.py     persistent `sba_debug serve` bridge:
+                                              torch-free play & UI priors over .safetensors
     src/sba-game (Rust) --- > src/az/rustbridge.py  state layer (D48):
                                               clone/apply/legal/result on packed
                                               bitboards in bin/sba_game.dll|so

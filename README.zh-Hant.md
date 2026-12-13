@@ -57,8 +57,12 @@ pip install -r requirements.txt
 `dlopen`／`LoadLibrary` 只認它是共享庫，不看副檔名。缺失時只剩 Random
 與 Basic 可用：其餘引擎都需要原生後端（D65 起）。
 
-**選用 — AlphaZero**：神經網路引擎需要 `torch`（CPU 版即可，模型很小；
-`numpy` 已列入 `requirements.txt`）。只有要使用或訓練 AlphaZero 才需要安裝：
+**選用 — AlphaZero**：若已建置 Rust 原生程式（`python dev.py build`）並備有
+`models/az_ultimate.safetensors`（訓練存檔會自動在 `.pt` 旁匯出 `.safetensors`），
+在終極模式對弈 AlphaZero 與顯示 UI 策略熱力圖皆可**免裝 `torch`** 直接透過
+`sba_debug serve` 執行。僅在需要**訓練／評估**（`--train-az`／`--eval-az`）、
+未建置 `sba_debug` 時使用 Python 後備，或自動轉換舊版 `.pt` 權重時才需安裝
+`torch`（`numpy` 已列入 `requirements.txt`）：
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -207,7 +211,8 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
   |   src/analysis/analysis.py  助手 + 勝率               |
   +---------+--------------------------------------------+
             |
-            |  lazy import（選了 AlphaZero 才載入 torch）
+            |  優先走 rustinfer（具 .safetensors + sba_debug 時免 torch），
+            |  其餘情境（訓練／後備）才 lazy import torch
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
@@ -231,9 +236,10 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
                                               都在 bin/sba_engine 原生庫（約 37 倍；由
                                               src/tools/build.py 構建；缺失則只剩
                                               Random/Basic 可用）
-    src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：
-                                              wave 搜尋 + 批次 burn 推論，
-                                              safetensors 記錄、K 進程分攤
+    src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：wave 搜尋、
+                                              批次 burn 推論、safetensors 記錄
+                            > src/az/rustinfer.py     常駐 `sba_debug serve` 橋接：
+                                              讀 .safetensors 免 torch 對弈與 UI 熱力圖
     src/sba-game (Rust) --- > src/az/rustbridge.py  狀態層（D48）：
                                               clone/apply/legal/result 打包位元板，
                                               產物 bin/sba_game.dll|so
