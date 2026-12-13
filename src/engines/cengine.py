@@ -110,12 +110,12 @@ def make_opts(values=None, **overrides):
     )
 
 
-def _free_tree(handle):
-    lib = _lib
-    if lib is None or not handle:
+def _free_tree(handle, lib=None):
+    target = lib if lib is not None else _lib
+    if target is None or not handle:
         return
     with contextlib.suppress(AttributeError, OSError):
-        lib.sba_tree_free(ctypes.c_void_p(handle))
+        target.sba_tree_free(ctypes.c_void_p(handle))
 
 
 class _CTree:
@@ -127,10 +127,11 @@ class _CTree:
 
     def __init__(self, handle):
         self._handle = ctypes.c_void_p(handle)
-        self._finalizer = weakref.finalize(self, _free_tree, handle)
+        self._finalizer = weakref.finalize(self, _free_tree, handle, _lib)
 
     def close(self):
         self._finalizer()
+        self._handle = ctypes.c_void_p(0)
 
 
 def _bind(lib, name, restype, argtypes):
@@ -421,7 +422,7 @@ def mcts_search(state, iterations, use_pattern=False, rng_seed=None, prev=None, 
     mover = (ctypes.c_int32 * 81)()
     draws = (ctypes.c_int32 * 81)()
     out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if prev is not None else None
+    prev_handle = prev._handle if (prev is not None and prev._handle) else None
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
     r = lib.sba_mcts_search(
         ca,
@@ -474,7 +475,7 @@ def _rave_grave_search(
     mover = (ctypes.c_int32 * 81)()
     draws = (ctypes.c_int32 * 81)()
     out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if prev is not None else None
+    prev_handle = prev._handle if (prev is not None and prev._handle) else None
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
     fn = lib.sba_grave_search if grave else lib.sba_rave_search
     r = fn(

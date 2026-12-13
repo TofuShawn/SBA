@@ -77,21 +77,28 @@ static int32_t tb_solve(int32_t *c, int32_t cur) {
 }
 
 static void tb_init(void) {
-    /* single-shot init: the first caller flips 0 -> 1 and builds the table;
-     * every other caller (a concurrent first search, or a repeated call)
-     * returns immediately instead of re-wiping a table being filled. */
+    /* single-shot init: 0 = uninit, 1 = building, 2 = ready.
+     * Any concurrent caller waits until state reaches 2 so it never
+     * observes a partially populated g_tb. */
+    if (atomic_load(&g_tb_ready) == 2) return;
     int expected = 0;
-    if (!atomic_compare_exchange_strong(&g_tb_ready, &expected, 1)) return;
-    for (int32_t i = 0; i < TB_SIZE; i++) g_tb[i] = 127;
-    int32_t c[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-    tb_solve(c, 1);
+    if (atomic_compare_exchange_strong(&g_tb_ready, &expected, 1)) {
+        for (int32_t i = 0; i < TB_SIZE; i++) g_tb[i] = 127;
+        int32_t c[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        tb_solve(c, 1);
+        atomic_store(&g_tb_ready, 2);
+        return;
+    }
+    while (atomic_load(&g_tb_ready) != 2) {
+        /* spin briefly until the initializer publishes g_tb */
+    }
 }
 
 /* export: cengine._load calls this once right after binding, so the
  * lazy eval_ultt() call below stays a no-op fallback on the hot path. */
 int32_t __stdcall sba_minimax_tb_init(void) {
     tb_init();
-    return g_tb_ready;
+    return atomic_load(&g_tb_ready) == 2 ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -136,8 +143,18 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
 
 int32_t __stdcall sba_minimax_normal(const int32_t *board9, int32_t player,
                                      int32_t *out_best, double *out_score) {
+    if (!board9) {
+        if (out_best) *out_best = -1;
+        if (out_score) *out_score = 0.0;
+        return -1;
+    }
     int32_t b[9];
     for (int32_t i = 0; i < 9; i++) b[i] = board9[i];
+    if (normal_winner(b) != 0) {
+        if (out_best) *out_best = -1;
+        if (out_score) *out_score = 0.0;
+        return 0;
+    }
     int32_t opp = player == 1 ? 2 : 1;
     /* center first, then corners/edges — matches the Python tie-break order */
     static const int32_t ORDER[9] = {4, 0, 2, 6, 8, 1, 3, 5, 7};
@@ -232,9 +249,10 @@ static double eval_ultt(const SbaState *st, int32_t player, int32_t use_tb) {
         if (use_tb && empty <= 2) {
             int32_t v = g_tb[tb_key(c)];
             if (v != 127) {
-                /* side to move inside an idle micro is ambiguous: credit the
-                 * player most likely to be moving there (Python parity) */
-                int32_t sign = mine >= theirs ? 1 : -1;
+                /* tb_solve(c, 1) stored values from the side-to-move at
+                 * parity (mine + theirs): even plies -> X (1), odd -> O (2). */
+                int32_t tb_cur = ((mine + theirs) & 1) ? 2 : 1;
+                int32_t sign = (tb_cur == player) ? 1 : -1;
                 score += 80.0 * v * sign;
                 continue;
             }
@@ -263,8 +281,11 @@ static double eval_ultt(const SbaState *st, int32_t player, int32_t use_tb) {
 
 static int32_t legal_list(const SbaState *st, int32_t *moves) {
     int32_t n = 0;
+    int32_t eff_active = (st->active >= 0 && st->active < SBA_N_MACROS
+                          && st->macro[st->active] == 0)
+                             ? st->active : -1;
     for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-        if (st->active >= 0 && m != st->active) continue;
+        if (eff_active >= 0 && m != eff_active) continue;
         if (st->macro[m] != 0) continue;
         for (int32_t i = 0; i < 9; i++) {
             if (st->cells[m * 9 + i] == 0) moves[n++] = m * 9 + i;
@@ -280,7 +301,7 @@ static double ab_ultt(SbaState *st, int32_t depth, double alpha, double beta,
         if (result == 3) return 0.0;
         return result == ai_player ? 100000.0 - depth : depth - 100000.0;
     }
-    if (depth == 0) return eval_ultt(st, ai_player, use_tb);
+    if (depth <= 0) return eval_ultt(st, ai_player, use_tb);
 
     int32_t moves[81];
     int32_t n = legal_list(st, moves);
@@ -327,15 +348,19 @@ int32_t __stdcall sba_minimax_ultimate(const int32_t *cells,
                                        int32_t active, int32_t depth,
                                        const SbaSearchOpts *opts,
                                        int32_t *out_best) {
+    if (out_best) *out_best = -1;
+    if (!cells || !macro || (player != 1 && player != 2) || depth <= 0) return -2;
     int32_t use_tb = opts ? opts->micro_tablebase : 1;
     SbaState st;
     for (int32_t i = 0; i < 81; i++) st.cells[i] = cells[i];
     for (int32_t m = 0; m < SBA_N_MACROS; m++) st.macro[m] = macro[m];
     st.player = player;
     st.active = active;
+    if (sba_result(&st) != 0) return -1;
 
     int32_t moves[81];
     int32_t n = legal_list(&st, moves);
+    if (n <= 0) return -1;
     if (n <= 6) depth += 1;              /* dynamic depth (parity) */
 
     /* root ordering by eval (parity with minimax_move_ultimate) */
@@ -344,11 +369,6 @@ int32_t __stdcall sba_minimax_ultimate(const int32_t *cells,
         SbaState t = st;
         sba_apply(&t, moves[k] / 9, moves[k] % 9);
         order[k] = eval_ultt(&t, player, use_tb);
-        int32_t m = moves[k] / 9, i = moves[k] % 9;
-        t.cells[m * 9 + i] = 0;
-        t.macro[m] = macro[m];
-        t.active = active;
-        t.player = player;
     }
     for (int32_t a = 0; a + 1 < n; a++) {       /* insertion sort desc */
         for (int32_t b = a + 1; b < n; b++) {
@@ -484,6 +504,10 @@ typedef struct {
     int32_t used;
     int32_t tt_max;
     int32_t killers[64][2];
+    clock_t t0;
+    int32_t time_limit_ms;
+    int32_t timed_out;
+    uint32_t nodes;
 } ProSearch;
 
 static ProEntry *pro_lookup(ProSearch *ps, const uint64_t k[3]) {
@@ -507,6 +531,8 @@ static void pro_store(ProSearch *ps, const uint64_t k[3], int32_t depth,
         else if (e->k[0] != k[0] || e->k[1] != k[1] || e->k[2] != k[2]) {
             idx = (idx + 1) & (uint32_t)(ps->cap - 1);
             continue;
+        } else if (e->depth > depth) {
+            return;
         }
         e->depth = depth;
         e->flag = flag;
@@ -589,10 +615,10 @@ static int32_t pro_order_moves(const SbaState *st, int32_t player,
             scores[i] = pro_order_score(st, moves[i], player);
         }
     }
-    if (depth >= 0 && o->use_killers) {
+    if (depth >= 0 && depth < 64 && o->use_killers) {
         for (int32_t ki = 0; ki < 2; ki++) {
             int32_t km = ps->killers[depth][ki];
-            if (km <= 0) continue;
+            if (km < 0) continue;
             for (int32_t i = 0; i < n; i++) {
                 if (moves[i] == km) scores[i] += 1e8;
             }
@@ -606,13 +632,21 @@ static int32_t pro_order_moves(const SbaState *st, int32_t player,
 static double pro_negamax(SbaState *st, int32_t depth, double alpha,
                           double beta, ProSearch *ps, const SbaProOpts *o,
                           int32_t use_tb) {
+    if (ps->timed_out) return 0.0;
+    if (ps->time_limit_ms > 0 && (++ps->nodes & 1023u) == 0u) {
+        if (pro_elapsed_ms(ps->t0) > ps->time_limit_ms) {
+            ps->timed_out = 1;
+            return 0.0;
+        }
+    }
     int32_t result = sba_result(st);
     if (result != 0) {
         if (result == 3) return 0.0;
         return result == st->player ? 100000.0 : -100000.0;
     }
-    if (depth == 0) return eval_ultt(st, st->player, use_tb);
+    if (depth <= 0) return eval_ultt(st, st->player, use_tb);
 
+    double alpha0 = alpha;
     uint64_t key[3];
     pro_key(st, key);
     ProEntry *entry = pro_lookup(ps, key);
@@ -623,7 +657,6 @@ static double pro_negamax(SbaState *st, int32_t depth, double alpha,
         if (alpha >= beta) return entry->score;
     }
     int32_t tt_move = entry ? entry->move : -1;
-    double alpha0 = alpha;
 
     int32_t moves[81];
     double scores[81];
@@ -637,16 +670,17 @@ static double pro_negamax(SbaState *st, int32_t depth, double alpha,
         double val;
         if (o->use_lmr && depth >= 4 && i >= 2 && moves[i] != tt_move) {
             val = -pro_negamax(&t, depth - 2, -beta, -alpha, ps, o, use_tb);
-            if (val > alpha) {
+            if (!ps->timed_out && val > alpha) {
                 val = -pro_negamax(&t, depth - 1, -beta, -alpha, ps, o, use_tb);
             }
         } else {
             val = -pro_negamax(&t, depth - 1, -beta, -alpha, ps, o, use_tb);
         }
+        if (ps->timed_out) return 0.0;
         if (val > best) { best = val; best_move = moves[i]; }
         if (val > alpha) alpha = val;
         if (alpha >= beta) {
-            if (o->use_killers && depth >= 2 && best_move >= 0
+            if (o->use_killers && depth >= 2 && depth < 64 && best_move >= 0
                 && best_move != tt_move) {
                 int32_t *ks = ps->killers[depth];
                 if (ks[0] != best_move && ks[1] != best_move) {
@@ -672,7 +706,7 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     static const SbaProOpts PRO_DEFAULTS = {1, 1, 1, 1, 1, 300000};
     const SbaProOpts *o = opts_in ? opts_in : &PRO_DEFAULTS;
     if (out_best) *out_best = -1;
-    if (depth <= 0) return -2;
+    if (!cells || !macro || (player != 1 && player != 2) || depth <= 0) return -2;
 
     SbaState st;
     for (int32_t i = 0; i < 81; i++) st.cells[i] = cells[i];
@@ -683,16 +717,24 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     int32_t use_tb = o->micro_tablebase;
 
     ProSearch ps;
+    int32_t tt_cap_req = o->tt_max > 0 ? o->tt_max : 4096;
     int32_t cap = 4096;
-    while (cap < o->tt_max && cap < (1 << 18)) cap <<= 1;
+    while (cap < tt_cap_req && cap < (1 << 18)) cap <<= 1;
     ps.slots = (ProEntry *)calloc((size_t)cap, sizeof(ProEntry));
     if (!ps.slots) return -2;
     ps.cap = cap;
     ps.used = 0;
-    ps.tt_max = o->tt_max;
-    memset(ps.killers, 0, sizeof(ps.killers));
+    ps.tt_max = tt_cap_req;
+    for (int32_t d = 0; d < 64; d++) {
+        ps.killers[d][0] = -1;
+        ps.killers[d][1] = -1;
+    }
 
     clock_t t0 = clock();
+    ps.t0 = t0;
+    ps.time_limit_ms = time_limit_ms;
+    ps.timed_out = 0;
+    ps.nodes = 0;
 
     /* fallback move: center preference, deterministic — only surfaced when
      * the time budget expires before the first depth completes */
@@ -705,11 +747,10 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
 
     double prev_val = 0.0;
     int32_t have_prev = 0;
-    int32_t timed_out = 0;
     double final_score = 0.0;
     int32_t searched = 0;
 
-    for (int32_t d = 1; d <= depth && !timed_out; d++) {
+    for (int32_t d = 1; d <= depth && !ps.timed_out; d++) {
         double alpha = -1e300, beta = 1e300;
         if (o->use_aspiration && d > 1 && have_prev) {
             double margin = fabs(prev_val) * 0.1;
@@ -724,31 +765,41 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
                                     moves, scores);
         double bv = -1e300;
         int32_t bm = -1;
+        double root_alpha = alpha;
         for (int32_t i = 0; i < n; i++) {
             SbaState child = st;
             sba_apply(&child, moves[i] / 9, moves[i] % 9);
-            double val = -pro_negamax(&child, d - 1, -beta, -alpha, &ps, o,
+            double val = -pro_negamax(&child, d - 1, -beta, -root_alpha, &ps, o,
                                       use_tb);
+            if (ps.timed_out) break;
             if (val > bv) { bv = val; bm = moves[i]; }
-            if (pro_elapsed_ms(t0) > time_limit_ms) {
-                timed_out = 1;
+            if (val > root_alpha) root_alpha = val;
+            if (time_limit_ms > 0 && pro_elapsed_ms(t0) > time_limit_ms) {
+                ps.timed_out = 1;
                 break;
             }
         }
-        if (timed_out) break;
+        if (ps.timed_out) break;
         if (bm < 0) break;
         if (o->use_aspiration && d > 1 && have_prev
             && (bv <= alpha || bv >= beta)) {
             bv = -1e300;
             bm = -1;
+            double full_alpha = -1e300;
             for (int32_t i = 0; i < n; i++) {
                 SbaState child = st;
                 sba_apply(&child, moves[i] / 9, moves[i] % 9);
-                double val = -pro_negamax(&child, d - 1, -1e300, 1e300, &ps, o,
-                                          use_tb);
+                double val = -pro_negamax(&child, d - 1, -1e300, -full_alpha,
+                                          &ps, o, use_tb);
+                if (ps.timed_out) break;
                 if (val > bv) { bv = val; bm = moves[i]; }
+                if (val > full_alpha) full_alpha = val;
+                if (time_limit_ms > 0 && pro_elapsed_ms(t0) > time_limit_ms) {
+                    ps.timed_out = 1;
+                    break;
+                }
             }
-            if (bm < 0) break;
+            if (ps.timed_out || bm < 0) break;
         }
         prev_val = bv;
         have_prev = 1;
@@ -756,7 +807,7 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
         final_score = bv;
         searched = 1;
         if (fabs(bv) >= 100000.0) break;
-        if (pro_elapsed_ms(t0) > time_limit_ms) break;
+        if (time_limit_ms > 0 && pro_elapsed_ms(t0) > time_limit_ms) break;
     }
 
     free(ps.slots);

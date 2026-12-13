@@ -125,7 +125,8 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
     const SbaSearchOpts *opts = opts_in ? opts_in : sba_default_opts();
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     if (out_tree) *out_tree = NULL;
-    if (iterations <= 0) return -2;
+    if (!cells || !macro || (player != 1 && player != 2)) return -2;
+    if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return -2;
 
     /* 2x headroom: a reused subtree plus this search's new nodes. */
     SbaTree *tree = tree_alloc(iterations * 2 + 64);
@@ -153,8 +154,12 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
             if (c < 0) break;
             cur = c;
         }
-        if (matched && par[cur].player == player) {
-            int32_t new_root = copy_subtree(tree, prev, cur, -1);
+        if (matched && par[cur].player == player && par[cur].active == active) {
+            int32_t macro_match = 1;
+            for (int32_t m = 0; m < SBA_N_MACROS; m++) {
+                if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
+            }
+            int32_t new_root = macro_match ? copy_subtree(tree, prev, cur, -1) : -1;
             if (new_root >= 0 && tree->n + iterations + 8 <= max_nodes) {
                 root = &arena[new_root];
                 root->parent = -1;
@@ -188,12 +193,12 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
     for (int32_t it = 0; it < iterations; it++) {
         /* --- selection --- */
         MctsNode *node = root;
+        double scale = uct_scale(opts->uct_c, opts->dynamic_uct,
+                                 (double)root->visits, iterations);
         while (1) {
             if ((node->untried[0] | node->untried[1]) != 0) break;
             if (node->child == -1) break;
             double log_n = log((double)(node->visits > 0 ? node->visits : 1));
-            double scale = uct_scale(opts->uct_c, opts->dynamic_uct,
-                                     (double)root->visits, iterations);
             int32_t best = -1;
             double best_val = -1e300;
             for (int32_t ch = node->child; ch != -1; ch = arena[ch].next) {
@@ -278,6 +283,22 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
                 }
                 node = child;
                 accepted = 1;
+            }
+            if (!accepted && node == root && node->child != -1) {
+                /* all remaining untried moves at root were D4 duplicates:
+                 * descend via UCT into an existing child rather than rolling
+                 * out straight from root */
+                double log_n = log((double)(root->visits > 0 ? root->visits : 1));
+                int32_t best = -1;
+                double best_val = -1e300;
+                for (int32_t ch = root->child; ch != -1; ch = arena[ch].next) {
+                    double val = arena[ch].visits == 0
+                                     ? 1e300
+                                     : arena[ch].wins / arena[ch].visits
+                                           + scale * sqrt(log_n / arena[ch].visits);
+                    if (val > best_val) { best_val = val; best = ch; }
+                }
+                if (best >= 0) node = &arena[best];
             }
         }
 

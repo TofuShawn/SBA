@@ -141,7 +141,6 @@ def _c_mcts_move(game, budget, on_progress=None, trace=None):
             else:
                 e[0] += v
                 e[1] += w
-                e[2] += mo  # macro wins: summing only the first thread was silent
                 e[3] += dr
     if tree is not None and reuse:
         with _TREE_REUSE_LOCK:

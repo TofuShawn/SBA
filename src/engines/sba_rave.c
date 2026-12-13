@@ -98,6 +98,7 @@ static int32_t rave_copy_subtree(RaveTree *dst, const RaveTree *src,
     *n = *s;
     n->parent = dst_parent;
     n->child = n->next = -1;
+    n->stamp = -1;
     if (grave) {
         n->ref = (s->ref >= 0 && s->ref < src->n && remap[s->ref] >= 0)
                      ? remap[s->ref] : -1;
@@ -136,7 +137,9 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     const SbaSearchOpts *opts = opts_in ? opts_in : sba_default_opts();
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     if (out_tree) *out_tree = NULL;
-    if (iterations <= 0) return NULL;
+    if (!cells || !macro || (player != 1 && player != 2)) return NULL;
+    if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return NULL;
+    if (k < 0) k = 0;
 
     RaveTree *tree = rave_tree_alloc(iterations * 2 + 64);
     if (!tree) return NULL;
@@ -164,8 +167,14 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
             if (c < 0) break;
             cur = c;
         }
-        if (matched && par[cur].player == player) {
-            remap = (int32_t *)malloc((size_t)prev->n * sizeof(int32_t));
+        if (matched && par[cur].player == player && par[cur].active == active) {
+            int32_t macro_match = 1;
+            for (int32_t m = 0; m < SBA_N_MACROS; m++) {
+                if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
+            }
+            remap = macro_match
+                        ? (int32_t *)malloc((size_t)prev->n * sizeof(int32_t))
+                        : NULL;
             if (remap) {
                 for (int32_t i = 0; i < prev->n; i++) remap[i] = -1;
                 int32_t new_root = rave_copy_subtree(tree, prev, cur, -1,
@@ -207,12 +216,12 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     for (int32_t it = 0; it < iterations; it++) {
         /* --- selection: (1-beta)*Q + beta*RAVE(ref) + c*sqrt(ln n / n) --- */
         RaveNode *node = root;
+        double scale = sba_uct_scale(opts->uct_c, opts->dynamic_uct,
+                                     (double)root->visits, iterations);
         while (1) {
             if ((node->untried[0] | node->untried[1]) != 0) break;
             if (node->child == -1) break;
             double log_n = log((double)(node->visits > 0 ? node->visits : 1));
-            double scale = sba_uct_scale(opts->uct_c, opts->dynamic_uct,
-                                         (double)root->visits, iterations);
             int32_t best = -1;
             double best_val = -1e300;
             for (int32_t ch = node->child; ch != -1; ch = arena[ch].next) {
@@ -240,6 +249,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
 
         /* --- expansion (one child, root symmetry dedup) --- */
         int32_t expansion_move = -1;
+        int32_t expansion_player = 0;
         if ((node->untried[0] | node->untried[1]) != 0 && tree->n < max_nodes) {
             int32_t accepted = 0;
             while (!accepted && (node->untried[0] | node->untried[1]) != 0
@@ -283,9 +293,10 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 if (grave) {
                     int32_t pref = node->ref >= 0 ? node->ref
                                                  : (int32_t)(node - arena);
-                    /* ref = parent's ref when it holds this move's stats,
-                     * else the parent itself (Python: ref.rave membership) */
-                    child->ref = (arena[pref].amaf_v[idx] > 0)
+                    /* ref = parent's ref when it shares node's side-to-move
+                     * and holds this move's stats, else the parent itself. */
+                    child->ref = (arena[pref].player == node->player
+                                  && arena[pref].amaf_v[idx] > 0)
                                      ? pref : (int32_t)(node - arena);
                 } else {
                     child->ref = -1;
@@ -322,7 +333,32 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 }
                 node = child;
                 expansion_move = idx;
+                expansion_player = child->mover;
                 accepted = 1;
+            }
+            if (!accepted && node == root && node->child != -1) {
+                double log_n = log((double)(root->visits > 0 ? root->visits : 1));
+                int32_t best = -1;
+                double best_val = -1e300;
+                for (int32_t ch = root->child; ch != -1; ch = arena[ch].next) {
+                    double val;
+                    if (arena[ch].visits == 0) {
+                        val = 1e300;
+                    } else {
+                        const RaveNode *ref = (grave && arena[ch].ref >= 0)
+                                                  ? &arena[arena[ch].ref] : root;
+                        double q = arena[ch].wins / arena[ch].visits;
+                        int32_t an = ref->amaf_v[arena[ch].move];
+                        double aw = ref->amaf_w[arena[ch].move];
+                        double q_rave = an ? aw / an : q;
+                        double beta = sqrt((double)k /
+                                           (3.0 * arena[ch].visits + (double)k));
+                        val = (1.0 - beta) * q + beta * q_rave
+                              + scale * sqrt(log_n / arena[ch].visits);
+                    }
+                    if (val > best_val) { best_val = val; best = ch; }
+                }
+                if (best >= 0) node = &arena[best];
             }
         }
 
@@ -330,6 +366,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
         int32_t result;
         int32_t seq[256];
         int32_t seq_len = 0;
+        int32_t rollout_start_player = node->player;
         {
             SbaState st;
             rave_state_from_node(&st, node);
@@ -343,10 +380,19 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
         }
 
         int32_t moves[256];
+        int32_t move_p[256];
         int32_t n_moves = 0;
-        if (expansion_move >= 0) moves[n_moves++] = expansion_move;
+        if (expansion_move >= 0) {
+            moves[n_moves] = expansion_move;
+            move_p[n_moves] = expansion_player;
+            n_moves++;
+        }
+        int32_t rp = rollout_start_player;
         for (int32_t i = 0; i < seq_len && n_moves < 256; i++) {
-            moves[n_moves++] = seq[i];
+            moves[n_moves] = seq[i];
+            move_p[n_moves] = rp;
+            n_moves++;
+            rp = (rp == 1) ? 2 : 1;
         }
 
         /* --- backprop: mover-view wins + RAVE from the to-move view --- */
@@ -355,10 +401,9 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
             bn->visits++;
             if (result == 3) { bn->wins += 0.5; bn->draws += 1; }
             else if (result == bn->mover) bn->wins += 1.0;
-            /* AMAF is scored from the perspective of the player to move at
-             * this node; the root (mover == 0) plays no credit but its table
-             * scores from X's view (player 1) — Python mover=None parity. */
-            int32_t amaf_p = (bn->mover == 1) ? 2 : 1;
+            /* AMAF is scored from the perspective of the player to move AT bn,
+             * crediting only moves played by that player. */
+            int32_t amaf_p = bn->player;
             double amaf_win = (result == 3) ? 0.5
                             : (result == amaf_p ? 1.0 : 0.0);
             if (grave) {
@@ -367,6 +412,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 if (ref->stamp != it) {
                     ref->stamp = it;
                     for (int32_t i = 0; i < n_moves; i++) {
+                        if (move_p[i] != amaf_p) continue;
                         int32_t mv = moves[i];
                         ref->amaf_v[mv]++;
                         ref->amaf_w[mv] += amaf_win;
@@ -374,6 +420,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 }
             } else {
                 for (int32_t i = 0; i < n_moves; i++) {
+                    if (move_p[i] != amaf_p) continue;
                     int32_t mv = moves[i];
                     bn->amaf_v[mv]++;
                     bn->amaf_w[mv] += amaf_win;

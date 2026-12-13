@@ -22,6 +22,7 @@
 #ifndef SBA_TREE_COMMON_H
 #define SBA_TREE_COMMON_H
 
+#include <limits.h>
 #include <stdlib.h>
 
 #include "sba_ultt.h"
@@ -62,7 +63,9 @@ static inline double sba_uct_scale(double c, int32_t dynamic,
                                    double root_visits, int32_t iterations) {
     if (!dynamic) return c;
     double limit = iterations > 0 ? (double)iterations : 1.0;
-    return c * (0.6 + 0.4 * (1.0 - root_visits / limit));
+    double ratio = root_visits / limit;
+    if (ratio > 1.0) ratio = 1.0;
+    return c * (0.6 + 0.4 * (1.0 - ratio));
 }
 
 /* Two resulting positions are equivalent iff some D4 transform maps one to
@@ -77,21 +80,22 @@ static inline int32_t sba_pos_equivalent(const int32_t *acells,
                                          const int32_t *bcells,
                                          const int32_t *bmacro,
                                          int32_t bplayer, int32_t bactive) {
+    if (aplayer != bplayer) return 0;
     const int32_t(*d4)[9] = sba_d4_table();
     for (int32_t t = 0; t < 8; t++) {
         const int32_t *p = d4[t];
+        int32_t active_b = (bactive >= 0)
+                               ? (bactive < SBA_N_MACROS ? p[bactive] : -2)
+                               : -1;
+        if (aactive != active_b) continue;
         int32_t ok = 1;
+        for (int32_t m = 0; m < SBA_N_MACROS && ok; m++) {
+            if (amacro[m] != bmacro[p[m]]) ok = 0;
+        }
         for (int32_t m = 0; m < SBA_N_MACROS && ok; m++) {
             for (int32_t i = 0; i < 9 && ok; i++) {
                 if (acells[m * 9 + i] != bcells[p[m] * 9 + p[i]]) ok = 0;
             }
-        }
-        for (int32_t m = 0; m < SBA_N_MACROS && ok; m++) {
-            if (amacro[m] != bmacro[p[m]]) ok = 0;
-        }
-        if (ok) {
-            int32_t active_b = (bactive >= 0) ? p[bactive] : -1;
-            if (aactive != active_b || aplayer != bplayer) ok = 0;
         }
         if (ok) return 1;
     }
@@ -110,8 +114,10 @@ static inline void sba_legal_mask(uint64_t out[2], const int32_t *cells,
     st.active = active;
     out[0] = out[1] = 0;
     if (sba_result(&st) != 0) return;
+    int32_t eff_active = (active >= 0 && active < SBA_N_MACROS && macro[active] == 0)
+                             ? active : -1;
     for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-        if (active >= 0 && m != active) continue;
+        if (eff_active >= 0 && m != eff_active) continue;
         if (macro[m] != 0) continue;
         for (int32_t i = 0; i < 9; i++) {
             if (cells[m * 9 + i] == 0) {
@@ -146,6 +152,7 @@ static inline void sba_node_from_state(int32_t *cells, int32_t *macro,
 static inline int32_t sba_arena_init(void **arena, int32_t *cap_out,
                                      int32_t *n_out, int32_t cap,
                                      size_t node_size) {
+    if (cap <= 0) return -1;
     void *a = calloc((size_t)cap, node_size);
     if (!a) return -1;
     *arena = a;

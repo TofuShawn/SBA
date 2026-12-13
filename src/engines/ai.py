@@ -16,6 +16,7 @@ the historical `from ai import ...` imports keep working.
 
 import logging
 import random
+import threading
 
 from config import (
     _CFG_DEFAULTS,
@@ -79,6 +80,7 @@ def reset_engine_caches():
 # ---------------------------------------------------------------
 
 _AZ_MODELS = {}
+_AZ_LOCK = threading.Lock()
 
 
 def _az_module():
@@ -103,9 +105,10 @@ def load_az_model(game):
     if az is None:
         return None
     key = "normal" if isinstance(game, NormalGame) else "ultimate"
-    if key not in _AZ_MODELS:
-        _AZ_MODELS[key] = az.load_model(key)
-    return _AZ_MODELS[key]
+    with _AZ_LOCK:
+        if key not in _AZ_MODELS:
+            _AZ_MODELS[key] = az.load_model(key)
+        return _AZ_MODELS[key]
 
 
 def alphazero_move(game, budget=800):
