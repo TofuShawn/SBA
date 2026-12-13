@@ -52,8 +52,28 @@ fn with_live<R>(f: impl FnOnce(&mut HashSet<usize>) -> R) -> R {
     f(set)
 }
 
-fn handle_live(g: *const SbaGame) -> bool {
-    with_live(|set| set.contains(&(g as usize)))
+fn with_live_ref<R>(g: *const SbaGame, default: R, f: impl FnOnce(&SbaGame) -> R) -> R {
+    if g.is_null() {
+        return default;
+    }
+    with_live(|set| {
+        if !set.contains(&(g as usize)) {
+            return default;
+        }
+        f(unsafe { &*g })
+    })
+}
+
+fn with_live_mut<R>(g: *mut SbaGame, default: R, f: impl FnOnce(&mut SbaGame) -> R) -> R {
+    if g.is_null() {
+        return default;
+    }
+    with_live(|set| {
+        if !set.contains(&(g as usize)) {
+            return default;
+        }
+        f(unsafe { &mut *g })
+    })
 }
 
 fn handle_track(g: *const SbaGame) {
@@ -134,7 +154,7 @@ impl SbaGame {
         if (self.mx | self.mo) >> m & 1 != 0 {
             return false;
         }
-        self.px[m] | self.po[m] != FULL9
+        (self.px[m] | self.po[m]) & FULL9 != FULL9
     }
 
     fn winner(&self) -> i32 {
@@ -197,30 +217,35 @@ impl SbaGame {
     }
 
     /// Legal move codes k = m*9+i; same filter order as sba_game_legal:
-    /// occupied cell → closed macro → active-macro routing.
+    /// closed macro / active-macro routing -> unoccupied cell.
     pub fn legal(&self) -> Vec<i32> {
         if self.winner() != ONGOING {
             return Vec::new();
         }
-        let mut legal = Vec::new();
-        for k in 0..81usize {
-            let m = k / 9;
-            let i = k % 9;
-            if (self.px[m] | self.po[m]) >> i & 1 != 0 {
-                continue;
+        if self.active >= 0 && self.macro_open(self.active as usize) {
+            let m = self.active as usize;
+            let occ = self.px[m] | self.po[m];
+            let mut legal = Vec::with_capacity(9);
+            let base = m * 9;
+            for i in 0..9usize {
+                if occ >> i & 1 == 0 {
+                    legal.push((base + i) as i32);
+                }
             }
-            // closed macros (won or drawn-full) are not playable, even when
-            // empty cells remain — UltimateGame.legal_moves skips them FIRST
+            return legal;
+        }
+        let mut legal = Vec::with_capacity(81);
+        for m in 0..9usize {
             if !self.macro_open(m) {
                 continue;
             }
-            if self.active >= 0
-                && self.macro_open(self.active as usize)
-                && m != self.active as usize
-            {
-                continue;
+            let occ = self.px[m] | self.po[m];
+            let base = m * 9;
+            for i in 0..9usize {
+                if occ >> i & 1 == 0 {
+                    legal.push((base + i) as i32);
+                }
             }
-            legal.push(k as i32);
         }
         legal
     }
@@ -262,9 +287,6 @@ impl SbaGame {
         let turn = if self.current == 0 { 1.0 } else { 0.0 };
         for p in planes[162..243].iter_mut() {
             *p = turn;
-        }
-        for p in planes[243..324].iter_mut() {
-            *p = 0.0;
         }
         if self.active >= 0 {
             let (mr, mc) = ((self.active as usize) / 3, (self.active as usize) % 3);
@@ -310,6 +332,18 @@ pub extern "C" fn sba_game_load(st: *const SbaState) -> *mut SbaGame {
         return std::ptr::null_mut();
     }
     let st = unsafe { &*st };
+    if st.current > 1
+        || !(-1..9).contains(&st.active)
+        || (st.mx | st.mo) & !FULL9 != 0
+        || (st.mx & st.mo) != 0
+        || st
+            .px
+            .iter()
+            .zip(st.po.iter())
+            .any(|(&x, &o)| ((x | o) & !FULL9) != 0 || (x & o) != 0)
+    {
+        return std::ptr::null_mut();
+    }
     let g = Box::into_raw(Box::new(SbaGame {
         px: st.px,
         po: st.po,
@@ -324,10 +358,10 @@ pub extern "C" fn sba_game_load(st: *const SbaState) -> *mut SbaGame {
 
 #[no_mangle]
 pub extern "C" fn sba_game_clone(g: *const SbaGame) -> *mut SbaGame {
-    if !handle_live(g) {
+    let Some(copy) = with_live_ref(g, None, |game| Some(*game)) else {
         return std::ptr::null_mut();
-    }
-    let clone = Box::into_raw(Box::new(unsafe { *g }));
+    };
+    let clone = Box::into_raw(Box::new(copy));
     handle_track(clone);
     clone
 }
@@ -346,28 +380,22 @@ pub extern "C" fn sba_game_free(g: *mut SbaGame) {
 /// (game over -> range -> routing -> occupied), then apply.
 #[no_mangle]
 pub extern "C" fn sba_game_apply(g: *mut SbaGame, m: i32, i: i32) -> i32 {
-    if !handle_live(g) {
-        return ERR_CLOSED;
-    }
-    unsafe { (*g).apply(m, i) }
+    with_live_mut(g, ERR_CLOSED, |game| game.apply(m, i))
 }
 
 #[no_mangle]
 pub extern "C" fn sba_game_result(g: *const SbaGame) -> i32 {
-    if !handle_live(g) {
-        return ERR_CLOSED;
-    }
-    unsafe { (*g).result() }
+    with_live_ref(g, ERR_CLOSED, |game| game.result())
 }
 
 #[no_mangle]
 pub extern "C" fn sba_game_macro_open(g: *const SbaGame, m: i32) -> i32 {
     // a dead handle reports "not open" (0) — the boolean contract has no
     // error channel, and no caller acts on a dead handle's answer anyway
-    if !handle_live(g) || !(0..9).contains(&m) {
+    if !(0..9).contains(&m) {
         return 0;
     }
-    unsafe { &*g }.macro_open(m as usize) as i32
+    with_live_ref(g, 0, |game| game.macro_open(m as usize) as i32)
 }
 
 /// Legal moves as packed indices (m * 9 + i) in UltimateGame's order.
@@ -375,10 +403,12 @@ pub extern "C" fn sba_game_macro_open(g: *const SbaGame, m: i32) -> i32 {
 /// can detect truncation (rustbridge always passes 81 — the maximum).
 #[no_mangle]
 pub extern "C" fn sba_game_legal(g: *const SbaGame, out: *mut i32, cap: i32) -> i32 {
-    if !handle_live(g) || (out.is_null() && cap > 0) || cap < 0 {
+    if (out.is_null() && cap > 0) || cap < 0 {
         return -1;
     }
-    let moves = unsafe { (*g).legal() };
+    let Some(moves) = with_live_ref(g, None, |game| Some(game.legal())) else {
+        return -1;
+    };
     let cap = cap as usize;
     for (n, &k) in moves.iter().enumerate().take(cap) {
         unsafe { *out.add(n) = k };
@@ -389,18 +419,19 @@ pub extern "C" fn sba_game_legal(g: *const SbaGame, out: *mut i32, cap: i32) -> 
 /// Dump the full state (encode-from-bits; result precomputed).
 #[no_mangle]
 pub extern "C" fn sba_game_state(g: *const SbaGame, out: *mut SbaState) {
-    if !handle_live(g) || out.is_null() {
+    if out.is_null() {
         return;
     }
-    let g = unsafe { &*g };
-    let st = unsafe { &mut *out };
-    st.px = g.px;
-    st.po = g.po;
-    st.mx = g.mx;
-    st.mo = g.mo;
-    st.current = g.current;
-    st.active = g.active;
-    st.result = raw_result(g);
+    with_live_ref(g, (), |game| {
+        let st = unsafe { &mut *out };
+        st.px = game.px;
+        st.po = game.po;
+        st.mx = game.mx;
+        st.mo = game.mo;
+        st.current = game.current;
+        st.active = game.active;
+        st.result = raw_result(game);
+    });
 }
 
 /// Pack the sba_engine.dll ABI in one call (cells[81] 0/X/O, macro[9] open/X/O/drawn,
@@ -413,43 +444,39 @@ pub extern "C" fn sba_game_serialize(
     out_player: *mut i32,
     out_active: *mut i32,
 ) -> i32 {
-    if !handle_live(g)
-        || out_cells.is_null()
-        || out_macro.is_null()
-        || out_player.is_null()
-        || out_active.is_null()
-    {
+    if out_cells.is_null() || out_macro.is_null() || out_player.is_null() || out_active.is_null() {
         return -1;
     }
-    let g = unsafe { &*g };
-    for k in 0..81usize {
-        let (m, i) = (k / 9, k % 9);
-        let v = if g.px[m] >> i & 1 != 0 {
-            1
-        } else if g.po[m] >> i & 1 != 0 {
-            2
-        } else {
-            0
-        };
-        unsafe { *out_cells.add(k) = v };
-    }
-    for m in 0..9usize {
-        let v = if g.mx >> m & 1 != 0 {
-            1
-        } else if g.mo >> m & 1 != 0 {
-            2
-        } else if g.px[m] | g.po[m] == FULL9 {
-            3
-        } else {
-            0
-        };
-        unsafe { *out_macro.add(m) = v };
-    }
-    unsafe {
-        *out_player = if g.current == 0 { 1 } else { 2 };
-        *out_active = g.active;
-    }
-    OK
+    with_live_ref(g, -1, |game| {
+        for k in 0..81usize {
+            let (m, i) = (k / 9, k % 9);
+            let v = if game.px[m] >> i & 1 != 0 {
+                1
+            } else if game.po[m] >> i & 1 != 0 {
+                2
+            } else {
+                0
+            };
+            unsafe { *out_cells.add(k) = v };
+        }
+        for m in 0..9usize {
+            let v = if game.mx >> m & 1 != 0 {
+                1
+            } else if game.mo >> m & 1 != 0 {
+                2
+            } else if game.px[m] | game.po[m] == FULL9 {
+                3
+            } else {
+                0
+            };
+            unsafe { *out_macro.add(m) = v };
+        }
+        unsafe {
+            *out_player = if game.current == 0 { 1 } else { 2 };
+            *out_active = game.active;
+        }
+        OK
+    })
 }
 
 /// FFI wrapper: fills the caller-owned 324-float buffer (the layout
@@ -457,10 +484,12 @@ pub extern "C" fn sba_game_serialize(
 /// the numpy interleave.
 #[no_mangle]
 pub extern "C" fn sba_game_planes(g: *const SbaGame, out: *mut f32) -> i32 {
-    if !handle_live(g) || out.is_null() {
+    if out.is_null() {
         return ERR_CLOSED;
     }
-    let planes = unsafe { (*g).planes() };
+    let Some(planes) = with_live_ref(g, None, |game| Some(game.planes())) else {
+        return ERR_CLOSED;
+    };
     unsafe { std::slice::from_raw_parts_mut(out, 324).copy_from_slice(&planes) };
     OK
 }
@@ -474,22 +503,22 @@ pub extern "C" fn sba_game_clone_apply(
     i: i32,
     out_active: *mut i32,
 ) -> *mut SbaGame {
-    if !handle_live(src) || out_active.is_null() {
+    if out_active.is_null() {
         return std::ptr::null_mut();
     }
-    let child = Box::into_raw(Box::new(unsafe { *src }));
-    // the child must be tracked BEFORE apply — the registry check inside
-    // sba_game_apply would otherwise reject our own fresh handle
-    handle_track(child);
-    let rc = sba_game_apply(child, m, i);
-    if rc != OK {
-        sba_game_free(child); // untrack + drop in one step
+    let Some(mut child) = with_live_ref(src, None, |game| Some(*game)) else {
+        return std::ptr::null_mut();
+    };
+    if child.apply(m, i) != OK {
         return std::ptr::null_mut();
     }
+    let active = child.active;
+    let ptr = Box::into_raw(Box::new(child));
+    handle_track(ptr);
     unsafe {
-        *out_active = (*child).active;
+        *out_active = active;
     }
-    child
+    ptr
 }
 
 #[cfg(test)]
@@ -539,5 +568,28 @@ mod tests {
             b.apply(k / 9, k % 9);
         }
         assert_eq!(a.planes(), b.planes());
+    }
+
+    #[test]
+    fn sba_game_load_rejects_invalid_state() {
+        let mut bad_active = SbaState {
+            px: [0; 9],
+            po: [0; 9],
+            mx: 0,
+            mo: 0,
+            current: 0,
+            active: 9,
+            result: 0,
+        };
+        assert!(sba_game_load(&bad_active).is_null());
+        bad_active.active = -1;
+        bad_active.current = 2;
+        assert!(sba_game_load(&bad_active).is_null());
+        bad_active.current = 0;
+        bad_active.px[0] = 1 << 9;
+        assert!(sba_game_load(&bad_active).is_null());
+        bad_active.px[0] = 1;
+        bad_active.po[0] = 1;
+        assert!(sba_game_load(&bad_active).is_null());
     }
 }
