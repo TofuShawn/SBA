@@ -109,7 +109,7 @@ window.MathJax = {
 
 <p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native C search backend (<span class="kbd">sba_engine.dll</span>, D25–D30), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) after the pure-Python search stack retired in v0.5.0 (D65). Part I covers Basic, Minimax, Minimax Pro, MCTS (UCT/RAVE/GRAVE/Flat), and a 3<sup>9</sup> tablebase solver (~37× native search speed-up). Part II evaluates a 1.58M-parameter residual policy/value network: <b>96.3%</b> score against a random player (38W/1D/1L, 40 games, 200 sims) and <b>23.3%</b> against equal-budget MCTS (6W/2D/22L, 30 games, 800/800, ±9%); the D22 recipe overhaul lifts that baseline from <b>20.0%</b> (6W/0D/24L, 6000 games) to <b>50.0%</b> (13W/4D/13L) after 600 self-play games.</p>
 
-<p class="small"><b>閱讀慣例與版本基準（v1.5 / v0.6.0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史實測數據均保留原始數值不重跑。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（SIL OFL 1.1）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
+<p class="small"><b>閱讀慣例與版本基準（v1.5 / v0.6.0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史實測數據均保留原始數值不重跑。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
 
 <h3>1.2 主要結果與工程紀錄</h3>
 <ul>
@@ -1676,7 +1676,7 @@ python docs/static-build/check-report-blocks.py
 <footer>
   本報告 v1.5：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/ 與 src/sba-game/，v0.6.0 現況）與 docs/decisions.md、docs/rocm-wsl2.md 撰寫；
   研究線（Transformer 版 AlphaZero + GRAVE-PUCT）的設計、實測與缺陷稽核另見 docs/research/Transformer-AZ-AMAF-Design.html（v1.2：§18 量測規範、§19 未來研究方向），不在本報告範圍。
-  所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later
+  所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later；內嵌元件保留各自授權：Noto Sans TC © 2014–2021 Adobe（SIL OFL 1.1，見 docs/assets/fonts/OFL.txt）、highlight.js 主題（BSD-3-Clause）與 MathJax 3（Apache-2.0）。
 </footer>
 
 <a class="to-top" href="#">↑ 回到頂端</a>
