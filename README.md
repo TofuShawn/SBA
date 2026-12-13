@@ -102,7 +102,8 @@ below; a from-zero tutorial lives at
 Working on the repo? `python dev.py` is the task runner (build / test /
 test-rust / lint / format / clippy / clippy-core / cgate / bench-selfplay /
 self-test); the branch model and prerequisites live in
-[`docs/development.md`](docs/development.md).
+[`docs/development.md`](docs/development.md), and PR/licensing guidelines are
+in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ---
 
@@ -463,14 +464,14 @@ renditions, stylesheets included), the tutorials
 (`static/backgrounds/*.svg`) are licensed under **Creative Commons
 Attribution-NonCommercial 4.0** ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/));
 the full legal text ships in [LICENSE.docs](LICENSE.docs). Attribution:
-TofuShawn, *SBA — Basically Awful*. Embedded components keep their own
-licenses: Noto Sans TC (SIL OFL 1.1), the highlight.js theme
+TofuShawn, *SBA — Basically Awful*. Embedded components keep their own licenses: Noto Sans TC (SIL OFL 1.1 —
+[docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt)), the highlight.js theme
 (BSD-3-Clause), MathJax 3 (Apache-2.0, build-time SVG).
 
 **Engineering records** — `docs/decisions.md` (the decision log),
-`docs/development.md`, `docs/releases/*.md` and `docs/rocm-wsl2.md` — are
-technical records of a GPL project and stay under **GPL-3.0-or-later**
-with the code.
+`docs/development.md`, `CONTRIBUTING.md`, `docs/releases/*.md` and
+`docs/rocm-wsl2.md` — are technical records of a GPL project and stay under
+**GPL-3.0-or-later** with the code.
 
 **Trained model weights** — `.pt` and `.safetensors` weight files, if and
 when they are published, are released under the **Apache License 2.0**; the
@@ -482,9 +483,10 @@ shipped today — `models/` is gitignored.
 
 ### Third-party licenses
 
-The bundled UI fonts are distributed under the **SIL Open Font License 1.1**;
+The bundled UI and report fonts are distributed under the **SIL Open Font License 1.1**;
 the full license texts ship in `static/fonts/` (`OFL-Inter.txt`,
-`OFL-JetBrainsMono.txt`):
+`OFL-JetBrainsMono.txt`) and `docs/assets/fonts/` (`OFL.txt`):
 
 - [Inter](https://github.com/rsms/inter) — © 2020 The Inter Project Authors (`static/fonts/Inter-*.ttf`)
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — © 2020 The JetBrains Mono Project Authors (`static/fonts/JetBrainsMono-*.ttf`)
+- [Noto Sans TC](https://github.com/notofonts/noto-cjk) — © 2014–2021 Adobe, with Reserved Font Name 'Source' (`docs/assets/fonts/NotoSansTC-VF.ttf`, [docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt))

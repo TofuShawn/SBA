@@ -77,9 +77,10 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 [`docs/tutorial-zh.md`](docs/tutorial-zh.md)（簡體）／
 [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md)（繁體）。
 
-python dev.py` 是任務入口（build / test / test-rust /
+`python dev.py` 是任務入口（build / test / test-rust /
 lint / format / clippy / clippy-core / cgate / bench-selfplay / self-test）；
-分支模型與環境需求見 [`docs/development.md`](docs/development.md)。
+分支模型與環境需求見 [`docs/development.md`](docs/development.md)，貢獻與 PR
+規範見 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 ---
 
@@ -410,17 +411,17 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 `config.toml`、`.github/workflows/`）——皆以 **GNU GPL 第 3 版或任何更後版本
 （GPL-3.0-or-later）** 授權釋出，詳細條款請見 [LICENSE](LICENSE)。
 
-**文件與原創圖像**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
+**文件與原創圖像**——技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
 及其發佈的 HTML/PDF 版本）、教程（`docs/tutorial-zh*.md`）與 UI 背景
-圖檔（`static/backgrounds/*.svg`）以（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
-授權。
-內嵌元件授權：
-Noto Sans TC（SIL OFL 1.1）
-highlight.js 主題（BSD-3-Clause）
-MathJax 3（Apache-2.0，建置期 SVG）
+圖檔（`static/backgrounds/*.svg`）——皆以 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+授權。內嵌元件保留各自授權：
+
+- Noto Sans TC（© 2014–2021 Adobe，SIL OFL 1.1，見 [docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt)）
+- highlight.js 主題（BSD-3-Clause）
+- MathJax 3（Apache-2.0，建置期 SVG）
 
 **工程記錄**——`docs/decisions.md`（決策記錄）、`docs/development.md`、
-`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是專案的技術記錄，
+`CONTRIBUTING.md`、`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是專案的技術記錄，
 隨程式碼以 **GPL-3.0-or-later** 授權。
 
 **訓練出的模型權重**——`.pt` 與 `.safetensors` 格式的權重檔，發佈
@@ -429,8 +430,9 @@ MathJax 3（Apache-2.0，建置期 SVG）
 
 ### 第三方授權
 
-內嵌的 UI 字體以 **SIL Open Font License 1.1** 授權散布，許可證全文隨字體附於
-`static/fonts/`：
+內嵌的 UI 與報告字體以 **SIL Open Font License 1.1** 授權散布，許可證全文隨字體附於
+`static/fonts/` 與 `docs/assets/fonts/`：
 
 - [Inter](https://github.com/rsms/inter) — © 2020 The Inter Project Authors（`static/fonts/Inter-*.ttf`）
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — © 2020 The JetBrains Mono Project Authors（`static/fonts/JetBrainsMono-*.ttf`）
+- [Noto Sans TC](https://github.com/notofonts/noto-cjk) — © 2014–2021 Adobe（保留字體名稱 `'Source'`，`docs/assets/fonts/NotoSansTC-VF.ttf`，[docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt)）
