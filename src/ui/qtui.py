@@ -1470,7 +1470,7 @@ class EndfieldPage(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         gallery = QColor(PAL["page_rule"]).alpha() > 0
         if PAL.get("backdrops", True) and self.BACKDROP:
-            if self._paint_svg_backdrop(painter, self.BACKDROP, wash=QColor(9, 9, 11, 96)):
+            if self._paint_svg_backdrop(painter, self.BACKDROP, wash=QColor(9, 9, 11, 48)):
                 painter.end()
                 return
         elif gallery:
