@@ -1,0 +1,86 @@
+name: Bug Report
+description: Report a bug, crash, build failure, or wrong engine/UI behavior
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in **SBA**. Please include your environment details and exact command so we can reproduce it.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - WSL2
+        - macOS
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: python_version
+    attributes:
+      label: Python Version
+      placeholder: "e.g. 3.12.8"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: native_built
+    attributes:
+      label: Native Binaries (`bin/`)
+      description: Did you compile `sba_engine` / `sba_game` / `sba-core`?
+      options:
+        - "Yes (built via python dev.py build)"
+        - "No (no bin/ artifacts; Python fallback only)"
+        - "Not sure"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: torch_installed
+    attributes:
+      label: PyTorch (`torch`) Installation
+      options:
+        - "No (default requirements.txt / Rust rustinfer only)"
+        - "Yes (CPU wheel)"
+        - "Yes (ROCm / CUDA GPU)"
+        - "Not sure"
+    validations:
+      required: true
+
+  - type: input
+    id: command
+    attributes:
+      label: Exact Command Run
+      placeholder: "e.g. python sba.py --qt or python dev.py test"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Output / Logs
+      description: Paste any traceback, stderr, or relevant lines from `logs/`.
+      render: shell
