@@ -45,7 +45,6 @@ try:
         QFontDatabase,
         QFontMetrics,
         QIcon,
-        QImage,
         QPainter,
         QPainterPath,
         QPen,
@@ -53,6 +52,7 @@ try:
         QPolygonF,
     )
     from PySide6.QtCharts import QChart, QChartView, QLineSeries, QScatterSeries, QValueAxis
+    from PySide6.QtSvg import QSvgRenderer
     from PySide6.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -60,10 +60,7 @@ try:
         QFrame,
         QHBoxLayout,
         QLabel,
-        QGraphicsBlurEffect,
         QGraphicsOpacityEffect,
-        QGraphicsPixmapItem,
-        QGraphicsScene,
         QListWidget,
         QListWidgetItem,
         QMainWindow,
@@ -211,24 +208,6 @@ FONT_FAMILIES = [
     "Microsoft YaHei",
     "Segoe UI",
 ]
-
-
-def _blur_pixmap(pm, radius):
-    """Return a blurred copy of ``pm`` (frosted-glass backdrop)."""
-    if radius <= 0:
-        return pm
-    scene = QGraphicsScene()
-    item = QGraphicsPixmapItem(pm)
-    blur = QGraphicsBlurEffect()
-    blur.setBlurRadius(radius)
-    item.setGraphicsEffect(blur)
-    scene.addItem(item)
-    out = QImage(pm.size(), QImage.Format_ARGB32_Premultiplied)
-    out.fill(Qt.transparent)
-    rp = QPainter(out)
-    scene.render(rp, QRectF(), QRectF(0, 0, pm.width(), pm.height()))
-    rp.end()
-    return QPixmap.fromImage(out)
 
 
 # Role-based typography (review): DISPLAY = Inter Black, tight tracking, for
@@ -1474,88 +1453,89 @@ class AnalysisWorker(QThread):
 class EndfieldPage(QWidget):
     """Shared Endfield backdrop for the menu/game pages.
 
-    Subclasses point BACKDROP at a survey image under static/backgrounds/;
-    it is drawn aspect-fill, center-cropped, and cached per class. When the
-    image is missing the page falls back to procedural contour rings plus
-    the giant hollow title, so the theme still works on a bare checkout.
-    Children (cards, controls) draw on top.
+    Subclasses point BACKDROP (DARK) and IKB_BACKDROP (IKB) at vector SVG
+    assets under static/backgrounds/; they are aspect-fill rendered once per
+    (asset, size) via QSvgRenderer and cached. When an asset is missing the
+    page falls back to procedural contour rings plus the giant hollow title.
     """
 
-    BACKDROP = None  # e.g. 'static/backgrounds/topography-dark.jpg'
+    BACKDROP = None  # e.g. 'static/backgrounds/topography-dark.svg'
+    IKB_BACKDROP = None  # e.g. 'static/backgrounds/topography-ikb.svg'
     GIANT_TEXT = None  # only drawn in the procedural fallback
     _backdrop_cache = {}
+    _svg_cache = {}
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        pix = self._backdrop_pixmap()
-        if pix is not None:
-            self._paint_backdrop(painter, pix)
-        else:
-            if QColor(PAL["page_rule"]).alpha() > 0:
+        gallery = QColor(PAL["page_rule"]).alpha() > 0
+        if PAL.get("backdrops", True) and self.BACKDROP:
+            if self._paint_svg_backdrop(painter, self.BACKDROP, wash=QColor(9, 9, 11, 96)):
+                painter.end()
+                return
+        elif gallery:
+            if not (self.IKB_BACKDROP and self._paint_svg_backdrop(painter, self.IKB_BACKDROP)):
                 self._paint_ikb_ground(painter)
-            self._paint_contours(painter)
+            if self.width() >= 200 and self.height() >= 200:
+                painter.fillRect(QRectF(0, 0, 4, self.height()), QColor("#002FA7"))
             self._paint_rules(painter)
-            if self.GIANT_TEXT:
-                self._paint_giant(painter)
+            painter.end()
+            return
+        self._paint_contours(painter)
+        self._paint_rules(painter)
+        if self.GIANT_TEXT:
+            self._paint_giant(painter)
         painter.end()
 
     def _paint_ikb_ground(self, painter):
-        """Archival gallery paper wash and left Klein-blue exhibition spine
-        for IKB pages (when rendered without survey backdrops)."""
-        w, h = self.width(), self.height()
+        """Fallback archival paper wash for IKB when no SVG backdrop loads."""
         painter.fillRect(self.rect(), QColor("#E9EFF9"))
-        if w >= 200 and h >= 200:
-            painter.fillRect(QRectF(0, 0, 4, h), QColor("#002FA7"))
 
-    def _backdrop_pixmap(self):
-        """Class-cached, blurred backdrop; None when the file is missing.
-
-        The survey images are sharp and fairly contrasty — blurred once at
-        load (and cached) they read as soft field texture instead of competing
-        with the board (user feedback: "opacity too high, try blurry or dark").
-        """
-        if not self.BACKDROP or not PAL.get("backdrops", True):
-            # the survey images belong to the dark Endfield look; light
-            # themes (white pages) run plain
-            return None
-        pix = EndfieldPage._backdrop_cache.get(self.BACKDROP)
-        if pix is None:
-            path = os.path.join(ROOT, self.BACKDROP)
+    @classmethod
+    def _svg_renderer(cls, rel_path):
+        renderer = cls._svg_cache.get(rel_path)
+        if renderer is None:
+            path = os.path.join(ROOT, rel_path)
             if not os.path.isfile(path):
                 return None
-            pix = QPixmap(path)
-            if pix.isNull():
+            r = QSvgRenderer(path)
+            if not r.isValid():
                 return None
-            pix = _blur_pixmap(pix, 8.0)  # soften once; cached afterwards
-            EndfieldPage._backdrop_cache[self.BACKDROP] = pix
-        return pix
+            cls._svg_cache[rel_path] = r
+            renderer = r
+        return renderer
 
-    def _paint_backdrop(self, painter, pix):
-        """Aspect-fill, center-cropped, then a dark wash to keep it subdued."""
-        iw, ih = pix.width(), pix.height()
-        if iw < 1 or ih < 1:
-            return
+    def _paint_svg_backdrop(self, painter, rel_path, wash=None):
+        """Render an SVG backdrop aspect-fill to widget size and cache."""
         w, h = self.width(), self.height()
         if w < 1 or h < 1:
-            return
-        key = (self.BACKDROP, id(pix), w, h)
+            return False
+        renderer = self._svg_renderer(rel_path)
+        if renderer is None:
+            return False
+        wash_key = wash.rgba() if wash is not None else 0
+        key = (rel_path, wash_key, w, h)
         cached = getattr(self, "_scaled_backdrop", None)
         if getattr(self, "_scaled_backdrop_key", None) != key or cached is None:
+            vb = renderer.viewBoxF()
+            iw = vb.width() if vb.width() > 0 else float(renderer.defaultSize().width() or w)
+            ih = vb.height() if vb.height() > 0 else float(renderer.defaultSize().height() or h)
             scale = max(w / iw, h / ih)
             dw, dh = iw * scale, ih * scale
-            x, y = (w - dw) / 2.0, (h - dh) / 2.0
+            target = QRectF((w - dw) / 2.0, (h - dh) / 2.0, dw, dh)
             composed = QPixmap(w, h)
             composed.fill(Qt.transparent)
             cp = QPainter(composed)
-            cp.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            cp.drawPixmap(QRectF(x, y, dw, dh).toRect(), pix)
-            cp.fillRect(0, 0, w, h, QColor(9, 9, 11, 168))
+            cp.setRenderHint(QPainter.Antialiasing, True)
+            renderer.render(cp, target)
+            if wash is not None:
+                cp.fillRect(0, 0, w, h, wash)
             cp.end()
             self._scaled_backdrop = composed
             self._scaled_backdrop_key = key
             cached = composed
         painter.drawPixmap(0, 0, cached)
+        return True
 
     def _paint_contours(self, painter):
         """endfield contour: small open arcs in two corners only, in the
@@ -1565,17 +1545,8 @@ class EndfieldPage(QWidget):
         if w < 200 or h < 200:
             return
         painter.setRenderHint(QPainter.Antialiasing, True)
-        gallery = QColor(PAL["page_rule"]).alpha() > 0
-        if gallery:
-            wash = QColor("#002FA7")
-            wash.setAlpha(14)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(wash)
-            for cx, cy, start in ((0, 0, 270 * 16), (w, h, 90 * 16)):
-                r = 172
-                painter.drawPie(QRectF(cx - r, cy - r, r * 2, r * 2), start, 90 * 16)
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(PAL["page_contour"]), 1.2 if gallery else 1))
+        painter.setPen(QPen(QColor(PAL["page_contour"]), 1))
         for cx, cy, start in ((0, 0, 0), (w, h, 1800)):
             for i in range(4):
                 r = 70 + i * 34
@@ -1586,50 +1557,31 @@ class EndfieldPage(QWidget):
     RULE_STEP = 24  # minor tick pitch; every fifth tick is a major one
 
     def _paint_rules(self, painter):
-        """Architectural drawing layer for the plain (non-backdrop) ground:
-        a coordinate ruler on the left and bottom edges, blueprint grid
-        crosshairs and crop marks in the page_rule ink. page_rule is fully
-        transparent in DARK and LIGHT, so only IKB draws it."""
+        """Architectural drawing layer for IKB: a quiet coordinate ruler
+        on the left and bottom margins plus printer's crop marks in the
+        corners. page_rule is transparent in DARK and LIGHT, so only IKB draws it."""
         ink = QColor(PAL["page_rule"])
         w, h = self.width(), self.height()
         if ink.alpha() == 0 or w < 200 or h < 200:
             return
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, False)  # crisp 1px
-        grid_ink = QColor(ink.red(), ink.green(), ink.blue(), 28)
-        painter.setPen(QPen(grid_ink, 1))
-        pitch = self.RULE_STEP * 3
-        for gx in range(pitch, w - pitch // 2, pitch):
-            for gy in range(pitch, h - pitch // 2, pitch):
-                painter.drawLine(QPointF(gx - 3, gy), QPointF(gx + 3, gy))
-                painter.drawLine(QPointF(gx, gy - 3), QPointF(gx, gy + 3))
         painter.setPen(QPen(ink, 1))
         painter.setBrush(Qt.NoBrush)
         x0, y1 = self.RULE_INSET, h - 1 - self.RULE_INSET
-        painter.setFont(_mono_font(8))
         for k, y in enumerate(range(int(y1), 0, -self.RULE_STEP)):
-            major = k % 5 == 0
-            painter.drawLine(QPointF(x0, y), QPointF(x0 + (10 if major else 4), y))
-            if major and k > 0 and y > 24:
-                painter.drawText(QPointF(x0 + 13, y + 3), f"{k:02d}")
+            painter.drawLine(QPointF(x0, y), QPointF(x0 + (9 if k % 5 == 0 else 4), y))
         for k, x in enumerate(range(int(x0), w, self.RULE_STEP)):
-            major = k % 5 == 0
-            painter.drawLine(QPointF(x, y1), QPointF(x, y1 - (10 if major else 4)))
-            if major and k > 0 and x < w - 36:
-                painter.drawText(QPointF(x + 3, y1 - 4), f"{k:02d}")
+            painter.drawLine(QPointF(x, y1), QPointF(x, y1 - (9 if k % 5 == 0 else 4)))
         self._paint_crop_marks(painter, w, h)
         painter.restore()
 
     def _paint_crop_marks(self, painter, w, h):
-        """Printer's crop marks in the top-left, top-right and bottom-right
-        corners (the left and bottom edges carry the ruler)."""
+        """Printer's crop marks in the top-right and bottom-right corners
+        (the left and bottom edges carry the ruler)."""
         m, arm = self.RULE_INSET, 14.0
-        for cx, cy, dx, dy in (
-            (m, m, 1, 1),
-            (w - 1 - m, m, -1, 1),
-            (w - 1 - m, h - 1 - m, -1, -1),
-        ):
-            painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm, cy))
+        for cx, cy, dy in ((w - 1 - m, m, 1), (w - 1 - m, h - 1 - m, -1)):
+            painter.drawLine(QPointF(cx - arm, cy), QPointF(cx, cy))
             painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
 
     def _paint_giant(self, painter):
@@ -1637,16 +1589,8 @@ class EndfieldPage(QWidget):
         font = _display_font(int(min(w, h) * 0.30))
         path = QPainterPath()
         path.addText(QPointF(w * 0.05, h * 0.62), font, self.GIANT_TEXT)
-        # a hollow watermark in DARK/LIGHT; a soft Klein-blue pigment fill +
-        # crisp outline in IKB so gallery pages carry real color depth
-        gallery = QColor(PAL["page_rule"]).alpha() > 0
-        painter.setPen(QPen(QColor(PAL["page_watermark"]), 1.2 if gallery else 1))
-        if gallery:
-            fill = QColor(PAL["page_watermark"])
-            fill.setAlpha(18)
-            painter.setBrush(fill)
-        else:
-            painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(PAL["page_watermark"]), 1))
+        painter.setBrush(Qt.NoBrush)
         painter.drawPath(path)
 
 
@@ -1659,7 +1603,8 @@ class MenuPage(EndfieldPage):
     start_requested = Signal(object)
     settings_requested = Signal()
     GIANT_TEXT = "UTTT"
-    BACKDROP = "static/backgrounds/survey-dark.jpg"
+    BACKDROP = "static/backgrounds/survey-dark.svg"
+    IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
 
     def __init__(self):
         super().__init__()
@@ -1880,7 +1825,8 @@ class MenuPage(EndfieldPage):
 
 class GamePage(EndfieldPage):
     back_requested = Signal()
-    BACKDROP = "static/backgrounds/topography-dark.jpg"
+    BACKDROP = "static/backgrounds/topography-dark.svg"
+    IKB_BACKDROP = "static/backgrounds/topography-ikb.svg"
 
     def __init__(self):
         super().__init__()
@@ -3035,7 +2981,8 @@ class GamePage(EndfieldPage):
 
 class SettingsPage(EndfieldPage):
     back_requested = Signal()
-    BACKDROP = "static/backgrounds/survey-dark.jpg"
+    BACKDROP = "static/backgrounds/survey-dark.svg"
+    IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
 
     KEY_LABELS = {
         "c_mcts": ("MCTS tree search in C", "C 完整 MCTS 樹搜尋"),

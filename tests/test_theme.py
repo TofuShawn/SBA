@@ -486,7 +486,7 @@ def test_ikb_pages_render_and_switch_back_live(_config_file):
 
 
 def test_ikb_card_floats_above_archival_paper(_config_file):
-    """Under IKB, white #card sheets float over cool archival paper with
+    """Under IKB, white #card sheets float over the archival SVG ground with
     a solid Klein-blue top rule and page spine — never white-on-white."""
     _qapp()
     from PySide6.QtGui import QColor
@@ -499,9 +499,7 @@ def test_ikb_card_floats_above_archival_paper(_config_file):
     page_img = menu.grab().toImage()
     assert page_img.pixelColor(2, 350) == QColor("#002FA7")  # gallery spine
     paper = page_img.pixelColor(600, 740)
-    assert paper == QColor("#E9EFF9")  # archival paper outside corner washes
-    corner_wash = page_img.pixelColor(1160, 760)
-    assert corner_wash != paper and corner_wash.blue() > corner_wash.red()
+    assert paper != QColor("#FFFFFF") and paper.blue() > paper.red()
 
     card = menu.findChild(QFrame, "card")
     assert card is not None
@@ -510,20 +508,26 @@ def test_ikb_card_floats_above_archival_paper(_config_file):
     assert card_img.pixelColor(20, 12) == QColor("#FFFFFF")
 
 
-def test_ikb_gallery_crosshairs_paint_only_in_ikb():
-    """Blueprint grid crosshairs inside _paint_rules appear only in IKB."""
+def test_svg_backdrops_are_valid_and_render(_config_file):
+    """Both DARK and IKB page backdrops resolve to valid SVG files and render
+    cleanly on Menu, Settings, and Game pages."""
     _qapp()
-    from PySide6.QtGui import QColor
+    from PySide6.QtSvg import QSvgRenderer
 
-    page = qtui.MenuPage()
-    page.resize(900, 700)
-    pitch = page.RULE_STEP * 3
-    ikb = _rules_image(page, "IKB")
-    cross = ikb.pixelColor(pitch, pitch)
-    assert cross != QColor("#FFFFFF") and cross.blue() > cross.red()
-    for name in ("DARK", "LIGHT"):
-        blank = _rules_image(page, name)
-        assert blank.pixelColor(pitch, pitch) == QColor("#FFFFFF")
+    for cls in (qtui.MenuPage, qtui.GamePage, qtui.SettingsPage):
+        for attr in ("BACKDROP", "IKB_BACKDROP"):
+            rel = getattr(cls, attr)
+            assert rel and rel.endswith(".svg"), f"{cls.__name__}.{attr}={rel!r}"
+            path = os.path.join(qtui.ROOT, rel)
+            assert os.path.isfile(path), path
+            assert QSvgRenderer(path).isValid(), path
+
+    qtui.ACTIVE_THEME = "IKB"
+    assert qtui.set_theme("DARK") is True
+    menu = qtui.MenuPage()
+    menu.resize(1200, 800)
+    dark_pixel = menu.grab().toImage().pixelColor(600, 740)
+    assert max(dark_pixel.red(), dark_pixel.green(), dark_pixel.blue()) < 45
 
 
 def test_ikb_primary_button_carries_signal_anchor():
