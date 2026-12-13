@@ -450,10 +450,11 @@ build and release scripts at the repository root (`dev.py`, `sba.py`,
 released under the **GNU General Public License, version 3 or later
 (GPL-3.0-or-later)** — see the [LICENSE](LICENSE) file.
 
-**Documents — the authored works**: the technical report
+**Documents & artwork — the authored works**: the technical report
 (`docs/AlphaZero_UTTT_Technical_Report.html` and its released HTML/PDF
-renditions, stylesheets included) and the tutorials
-(`docs/tutorial-zh*.md`) are licensed under **Creative Commons
+renditions, stylesheets included), the tutorials
+(`docs/tutorial-zh*.md`), and the UI background SVGs
+(`static/backgrounds/*.svg`) are licensed under **Creative Commons
 Attribution-NonCommercial 4.0** ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/));
 the full legal text ships in [LICENSE.docs](LICENSE.docs). Attribution:
 TofuShawn, *SBA — Basically Awful*. Embedded components keep their own

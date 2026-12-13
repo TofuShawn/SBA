@@ -15,8 +15,9 @@ LICENSE.models (Apache License 2.0).
 
   Authored works — the technical report
   (docs/AlphaZero_UTTT_Technical_Report.html and its released HTML/PDF
-  renditions, stylesheets included) and the tutorials
-  (docs/tutorial-zh.md, docs/tutorial-zh-Hant.md).
+  renditions, stylesheets included), the tutorials
+  (docs/tutorial-zh.md, docs/tutorial-zh-Hant.md), and the UI
+  background artwork (static/backgrounds/*.svg).
       Creative Commons Attribution-NonCommercial 4.0 International
       (CC BY-NC 4.0). Full text: LICENSE.docs.
       Attribution: TofuShawn, "SBA — Basically Awful",

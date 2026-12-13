@@ -404,8 +404,9 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 `config.toml`、`.github/workflows/`）——皆以 **GNU GPL 第 3 版或任何更後版本
 （GPL-3.0-or-later）** 授權釋出，詳細條款請見 [LICENSE](LICENSE)。
 
-**文件**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
-及其發佈的 HTML/PDF 版本）與教程（`docs/tutorial-zh*.md`）以（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
+**文件與原創圖像**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
+及其發佈的 HTML/PDF 版本）、教程（`docs/tutorial-zh*.md`）與 UI 背景
+圖檔（`static/backgrounds/*.svg`）以（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
 授權。
 內嵌元件授權：
 Noto Sans TC（SIL OFL 1.1）
