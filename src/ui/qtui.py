@@ -900,9 +900,13 @@ class BoardWidget(QWidget):
         self.legal = set(game.legal_moves())
         self.flash_cell = None
         self._stamp_cell = None  # a new position invalidates a running stamp
+        self._stamp_anim.stop()
         self._heat = {}  # stale priors never outlive their position
         if isinstance(game, RustUltimateGame):
             won = {m for m in range(9) if game.macro[m] in (X, O)}
+            for m in list(self._mask_anims):
+                if m not in won:
+                    self._finish_mask(m)
             fresh = won - prev_won
             if len(fresh) == 1:
                 # natural progression: exactly one chunk flipped — fade it in
@@ -915,6 +919,10 @@ class BoardWidget(QWidget):
                     self._finish_mask(m)
             self._won_cache = won
         else:
+            for m in list(self._mask_anims):
+                self._finish_mask(m)
+            self._reveal_anim.stop()
+            self._win_anim.stop()
             self._won_cache = set()
         self.update()
 
@@ -1458,11 +1466,25 @@ class EndfieldPage(QWidget):
         if iw < 1 or ih < 1:
             return
         w, h = self.width(), self.height()
-        scale = max(w / iw, h / ih)
-        dw, dh = iw * scale, ih * scale
-        x, y = (w - dw) / 2.0, (h - dh) / 2.0
-        painter.drawPixmap(QRectF(x, y, dw, dh).toRect(), pix)
-        painter.fillRect(self.rect(), QColor(9, 9, 11, 168))
+        if w < 1 or h < 1:
+            return
+        key = (self.BACKDROP, id(pix), w, h)
+        cached = getattr(self, "_scaled_backdrop", None)
+        if getattr(self, "_scaled_backdrop_key", None) != key or cached is None:
+            scale = max(w / iw, h / ih)
+            dw, dh = iw * scale, ih * scale
+            x, y = (w - dw) / 2.0, (h - dh) / 2.0
+            composed = QPixmap(w, h)
+            composed.fill(Qt.transparent)
+            cp = QPainter(composed)
+            cp.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            cp.drawPixmap(QRectF(x, y, dw, dh).toRect(), pix)
+            cp.fillRect(0, 0, w, h, QColor(9, 9, 11, 168))
+            cp.end()
+            self._scaled_backdrop = composed
+            self._scaled_backdrop_key = key
+            cached = composed
+        painter.drawPixmap(0, 0, cached)
 
     def _paint_contours(self, painter):
         """endfield contour: small open arcs in two corners only,
@@ -1703,6 +1725,8 @@ class MenuPage(EndfieldPage):
         s["first_player"] = self.first.currentData()
         s["ai_x"] = self.ai_x.currentData()
         s["ai_o"] = self.ai_o.currentData()
+        if s["mode"] == "pvc":
+            s["ai_x"] = s["ai_o"]
         s["mcts"] = self.mcts.value()
         s["minimax_depth"] = self.mm_depth.value()
         s["assistant_enabled"] = self.assistant.isChecked()
@@ -2150,7 +2174,9 @@ class GamePage(EndfieldPage):
         self.think_lbl.setVisible(False)
         self.speed_slider.setValue(int(s.get("cvc_speed", 0.4) * 10))
         self.cvc_timer.setInterval(max(50, int(s.get("cvc_speed", 0.4) * 1000)))
+        self.assistant_switch.blockSignals(True)
         self.assistant_switch.setChecked(s.get("assistant_enabled", True))
+        self.assistant_switch.blockSignals(False)
         # blockSignals: setChecked would fire on_heat_toggled mid-setup and
         # start a worker before the board/session are consistent
         self.heat_switch.blockSignals(True)
@@ -2305,12 +2331,24 @@ class GamePage(EndfieldPage):
         n_moves = len(self.session.get("moves", []))
         self.step_lbl.setText(f"STEP {self.step_idx:02d}/{n_moves:02d}")
         result = self.game.result()
-        if result in (X, O):
+        if self._time_loss:
+            side = self._time_loss
+            winner = O if side == X else X
+            self.status_mark.setText("○" if winner == O else "✕")
+            self.status_mark.setStyleSheet(self._mark_sheet(winner))
+            self.status_text.setText(
+                t(f"{side} lost on time — {winner} wins!", f"{side} 超時判負 — {winner} 獲勝！")
+            )
+        elif result in (X, O):
             self.status_mark.setText("✕" if result == X else "○")
             self.status_text.setText(f"Player {result} wins! (玩家 {result} 獲勝！)")
+            self.status_mark.setStyleSheet(self._mark_sheet(result))
         elif result == "D":
             self.status_mark.setText("—")
             self.status_text.setText(t("It's a draw!", "平局！"))
+            self.status_mark.setStyleSheet(
+                f"color: {PAL['bar_muted']}; font-size: 20px; font-weight: 700;"
+            )
         else:
             player = self.game.current
             self.status_mark.setText("✕" if player == X else "○")
@@ -2327,7 +2365,7 @@ class GamePage(EndfieldPage):
                     f"{self.status_text.text()} · {t('history', '歷史')} "
                     f"{self.step_idx}/{len(moves)}"
                 )
-        self.status_mark.setStyleSheet(self._mark_sheet(result))
+            self.status_mark.setStyleSheet(self._mark_sheet(player))
         game_text = "Normal" if isinstance(self.game, NormalGame) else "Ultimate"
         mode_text = {"pvp": "PvP", "pvc": "PvC", "cvc": "CvC"}[self.session["mode"]]
         x_type, o_type = side_types(self.session)
@@ -2434,11 +2472,24 @@ class GamePage(EndfieldPage):
                 c["byo"] = c["byo_time"]
         self._update_clock_chips()
 
+    def stop_timers(self):
+        """Halt active game timers and invalidate pending worker replies."""
+        self.gen += 1
+        self.busy = False
+        self._clock_timer.stop()
+        self.cvc_timer.stop()
+        self.pvc_timer.stop()
+
     def _flag_timeout(self, side):
         """Timeout with no byo-yomi periods left: opponent wins on time."""
         winner = "O" if side == "X" else "X"
         self._time_loss = side
+        self.gen += 1
+        self.busy = False
         self._clock_timer.stop()
+        self.cvc_timer.stop()
+        self.pvc_timer.stop()
+        self._update_clock_chips()
         self.status_mark.setText("○" if winner == "O" else "✕")
         self.status_mark.setStyleSheet(self._mark_sheet(winner))
         self.status_text.setText(
@@ -2478,13 +2529,20 @@ class GamePage(EndfieldPage):
                 parts.append(f'<font color="{PAL["bar_signal"]}"><b>{seg}</b></font>')
             else:
                 parts.append(f'<font color="{PAL["bar_muted"]}">{seg}</font>')
-        self.clock_lbl.setText(" │ ".join(parts))
-        if byo_side is not None and not self._time_loss and not over:
+        clock_html = " │ ".join(parts)
+        show_byo = byo_side is not None and not self._time_loss and not over
+        byo_text = ""
+        if show_byo:
             c = self.clock[byo_side]
             glyph = "✕" if byo_side == "X" else "○"
-            self.byo_tag.setText(
-                f"{glyph} 讀秒 {max(0, c['periods'])} · {max(0.0, c['byo']):0.1f}s"
-            )
+            byo_text = f"{glyph} 讀秒 {max(0, c['periods'])} · {max(0.0, c['byo']):0.1f}s"
+        ui_key = (clock_html, show_byo, byo_text)
+        if getattr(self, "_last_clock_ui", None) == ui_key:
+            return
+        self._last_clock_ui = ui_key
+        self.clock_lbl.setText(clock_html)
+        if show_byo:
+            self.byo_tag.setText(byo_text)
             self.byo_tag.show()
         else:
             self.byo_tag.hide()
@@ -2523,17 +2581,17 @@ class GamePage(EndfieldPage):
             trace=trace,
         )
         gen = self.gen
-        worker.progress.connect(self.on_ai_progress)
+        worker.progress.connect(lambda info, g=gen: self.on_ai_progress(info, g))
         worker.move_ready.connect(lambda move, g=gen: self.on_ai_done(move, g))
         worker.move_failed.connect(lambda msg, g=gen: self.on_ai_failed(msg, g))
-        worker.finished.connect(lambda w=worker: self._reap(w))
+        worker.finished.connect(self._reap_sender)
         self.workers.append(worker)
         worker.start()
 
-    def on_ai_progress(self, info):
+    def on_ai_progress(self, info, gen=None):
         """Liveness status (user feedback): just the sim counter ticking —
         no probabilities; a moving counter is what proves the AI isn't stuck."""
-        if not self.busy or self.game is None:
+        if (gen is not None and gen != self.gen) or not self.busy or self.game is None:
             return
         player = self.game.current
         mark = "✕" if player == X else "○"
@@ -2554,8 +2612,8 @@ class GamePage(EndfieldPage):
         self.think_lbl.setVisible(True)
 
     def on_ai_done(self, move, gen=None):
-        if gen is not None and gen != self.gen:
-            return  # position changed while the engine was thinking: drop it
+        if self._time_loss or (gen is not None and gen != self.gen):
+            return  # position changed or timed out while thinking: drop it
         self.busy = False
         self._show_thinking_trace()
         self.apply_move(move)
@@ -2567,9 +2625,15 @@ class GamePage(EndfieldPage):
         log.error("AI move failed: %s", message)
         self.refresh()
 
+    def _reap_sender(self):
+        worker = self.sender()
+        if worker is not None:
+            self._reap(worker)
+
     def _reap(self, worker):
         if worker in self.workers:
             self.workers.remove(worker)
+        worker.deleteLater()
 
     def on_speed_changed(self, value):
         self.session["cvc_speed"] = value / 10.0
@@ -2695,24 +2759,21 @@ class GamePage(EndfieldPage):
         worker.heat_ready.connect(
             lambda heat, g=gen, st=step, gi=gid: self.on_heat_ready(heat, g, st, gi)
         )
-        worker.finished.connect(lambda w=worker: self._reap(w))
+        worker.finished.connect(self._reap_sender)
         self.workers.append(worker)
         worker.start()
 
     def on_analysis_done(self, items, rates, gen, step, gid):
+        if gid != self.game_id or gen != self.gen:
+            return
         self.analysis_busy = False
         self._set_scanning(False)
         s = self.session or {}
         history = s.get("history", [])
-        if (
-            gid == self.game_id
-            and gen == self.gen
-            and 0 <= step < len(history)
-            and history[step] is None
-        ):
+        if 0 <= step < len(history) and history[step] is None:
             history[step] = tuple(rates)
             self._render_history()
-        if gen == self.gen and self.session.get("assistant_enabled", True):
+        if self.session.get("assistant_enabled", True):
             self.render_analysis(items, rates)
         if self.analysis_pending:
             self.analysis_pending = False
@@ -2779,10 +2840,10 @@ class GamePage(EndfieldPage):
         else:
             self._bar_pos = (x, o)
             self._apply_bar((x, o))
-        segs = [f'<span style="color:#EDEDED;">✕ {rx:.0%}</span>']
+        segs = [f'<span style="color:{PAL["deck_ink"]};">✕ {rx:.0%}</span>']
         if rd >= 0.005:
-            segs.append(f'<span style="color:#A3A3A3;">= {rd:.0%}</span>')
-        segs.append(f'<span style="color:#FFFA00;">○ {ro:.0%}</span>')
+            segs.append(f'<span style="color:{PAL["hatch_text"]};">= {rd:.0%}</span>')
+        segs.append(f'<span style="color:{PAL["o"]};">○ {ro:.0%}</span>')
         self.analysis_pct.setText(" · ".join(segs))
         if not items:
             self.analysis_list.addItem(t("No moves to analyze", "沒有可分析的棋步"))
@@ -3180,6 +3241,7 @@ class MainWindow(QMainWindow):
         # Re-read the native layer on every return to the menu: running
         # `dev.py build` in another window and coming back should clear the
         # strip without restarting the app.
+        self.game_page.stop_timers()
         self.menu_page.native_banner.refresh()
         self._switch_page(self.menu_page)
 
@@ -3187,10 +3249,22 @@ class MainWindow(QMainWindow):
         self.settings_page.refresh_values()
         self._switch_page(self.settings_page)
 
+    def closeEvent(self, event):
+        self.game_page.stop_timers()
+        for w in list(self.game_page.workers):
+            if w.isRunning():
+                w.wait(2000)
+        super().closeEvent(event)
+
     def _switch_page(self, page):
         """Fade the page in (instant when Reduce Motion is enabled)."""
+        prev_anim = getattr(self, "_page_anim", None)
+        if prev_anim is not None:
+            prev_anim.stop()
+            self._page_anim = None
         self.stack.setCurrentWidget(page)
         if not anim_enabled():
+            page.setGraphicsEffect(None)
             return
         effect = QGraphicsOpacityEffect(page)
         page.setGraphicsEffect(effect)

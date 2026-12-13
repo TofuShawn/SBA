@@ -17,6 +17,7 @@ import os
 import time
 import traceback
 
+from rich.markup import escape as _escape_markup
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -37,6 +38,14 @@ from session.SBA import BENCH_AI_NAMES, ai_options_annotated
 
 HINT_PARAMS = "[TAB] 下一欄 · [ENTER] 開始 · [1] 參數頁 · [2] 進度頁 · [Q] 離開"
 HINT_RUN = "[2] 進度頁 · [1] 回參數頁（可調整後重跑） · [Q] 離開"
+
+
+def _parse_int(raw, default, min_val=1):
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(min_val, val)
 
 
 def _hint(text):
@@ -173,9 +182,13 @@ class BenchTUI(App):
                 prompt="棋盤 / Board",
                 id="board",
             )
+            depths = ["2", "4", "6", "8"]
+            cur_depth = str(self._cfg["depth"])
+            if cur_depth not in depths:
+                depths = sorted({*depths, cur_depth}, key=int)
             yield Select(
-                [("2", "2"), ("4", "4"), ("6", "6"), ("8", "8")],
-                value=str(self._cfg["depth"]),
+                [(d, d) for d in depths],
+                value=cur_depth,
                 prompt="Minimax 深度 / depth",
                 id="depth",
             )
@@ -240,6 +253,8 @@ class BenchTUI(App):
             bar.total = ev["total"]
         bar.progress = ev["game"]
         table = self.query_one("#scores", DataTable)
+        table.update_cell("bench", self._col_keys[0], str(ev["a"]))
+        table.update_cell("bench", self._col_keys[1], str(ev["b"]))
         table.update_cell("bench", self._col_keys[2], str(ev["game"]))
         table.update_cell("bench", self._col_keys[3], str(ev["aw"]))
         table.update_cell("bench", self._col_keys[4], str(ev["dw"]))
@@ -255,8 +270,11 @@ class BenchTUI(App):
         self._busy = False
         path = _crash_log(where, tb)
         log = self.query_one("#log", RichLog)
-        log.write("[bold red]worker crashed — details in %s[/bold red]" % (path or "the terminal"))
-        log.write(tb)
+        log.write(
+            "[bold red]worker crashed — details in %s[/bold red]"
+            % _escape_markup(str(path or "the terminal"))
+        )
+        log.write(_escape_markup(tb))
         if self._auto_exit:
             self.exit()
 
@@ -285,16 +303,19 @@ class BenchTUI(App):
         if event.button.id == "start":
             self._press_start()
 
+    def on_input_submitted(self, _event: Input.Submitted):
+        self.action_start_run()
+
     def _press_start(self):
         if self._busy:
             return
         self._busy = True
         try:
             cfg = dict(self._cfg)
-            cfg["games"] = int(self.query_one("#games", Input).value or 1)
-            cfg["iterations"] = int(self.query_one("#iters", Input).value or 1)
+            cfg["games"] = _parse_int(self.query_one("#games", Input).value, 1, 1)
+            cfg["iterations"] = _parse_int(self.query_one("#iters", Input).value, 1, 1)
             cfg["game_type"] = self.query_one("#board", Select).value
-            cfg["depth"] = int(self.query_one("#depth", Select).value)
+            cfg["depth"] = _parse_int(self.query_one("#depth", Select).value, 4, 1)
             cfg["ai_a"] = self.query_one("#ai-a", Select).value
             cfg["ai_b"] = self.query_one("#ai-b", Select).value
             self.query_one("#run-title", Static).update(
@@ -390,9 +411,13 @@ class TrainTUI(App):
                 "eval 頻率 / eval every N games（長跑建議調高）",
                 Input(value=str(self._cfg["eval_every"]), type="integer", id="eval-every"),
             )
+            stage_opts = [("stage 2 (neural)", "2"), ("stage 1 (pure MCTS)", "1")]
+            cur_stage = str(self._cfg["stage"])
+            if cur_stage not in {"1", "2"}:
+                cur_stage = "2"
             yield Select(
-                [("stage 2 (neural)", "2"), ("stage 1 (pure MCTS)", "1")],
-                value=str(self._cfg["stage"]),
+                stage_opts,
+                value=cur_stage,
                 prompt="階段 / stage（1 純 MCTS 自對弈 → 2 神經網路）",
                 id="stage",
             )
@@ -523,16 +548,23 @@ class TrainTUI(App):
             )
             self.query_one("#stats", Static).update(self._stats_text)
         elif ev["type"] == "ckpt":
-            self.query_one("#log", RichLog).write(f"[yellow]checkpoint -> {ev['path']}[/yellow]")
+            self.query_one("#log", RichLog).write(
+                f"[yellow]checkpoint -> {_escape_markup(str(ev['path']))}[/yellow]"
+            )
         elif ev["type"] == "saved":
-            self.query_one("#log", RichLog).write(f"[bold green]saved -> {ev['path']}[/bold green]")
+            self.query_one("#log", RichLog).write(
+                f"[bold green]saved -> {_escape_markup(str(ev['path']))}[/bold green]"
+            )
 
     def _worker_error(self, where, tb):
         self._busy = False
         path = _crash_log(where, tb)
         log = self.query_one("#log", RichLog)
-        log.write("[bold red]worker crashed — details in %s[/bold red]" % (path or "the terminal"))
-        log.write(tb)
+        log.write(
+            "[bold red]worker crashed — details in %s[/bold red]"
+            % _escape_markup(str(path or "the terminal"))
+        )
+        log.write(_escape_markup(tb))
         if self._auto_exit:
             self.exit()
 
@@ -546,20 +578,23 @@ class TrainTUI(App):
         if event.button.id == "start":
             self._press_start()
 
+    def on_input_submitted(self, _event: Input.Submitted):
+        self.action_start_run()
+
     def _press_start(self):
         if self._busy:
             return
         self._busy = True
         try:
             cfg = dict(self._cfg)
-            cfg["games"] = int(self.query_one("#games", Input).value or 1)
-            cfg["sims"] = int(self.query_one("#sims", Input).value or 1)
-            cfg["workers"] = int(self.query_one("#workers", Input).value or 1)
-            cfg["eval_every"] = int(self.query_one("#eval-every", Input).value or 99)
-            cfg["ckpt_every"] = int(self.query_one("#ckpt-every", Input).value or 25)
-            cfg["stage"] = int(self.query_one("#stage", Select).value or 2)
+            cfg["games"] = _parse_int(self.query_one("#games", Input).value, 1, 1)
+            cfg["sims"] = _parse_int(self.query_one("#sims", Input).value, 1, 1)
+            cfg["workers"] = _parse_int(self.query_one("#workers", Input).value, 1, 1)
+            cfg["eval_every"] = _parse_int(self.query_one("#eval-every", Input).value, 99, 1)
+            cfg["ckpt_every"] = _parse_int(self.query_one("#ckpt-every", Input).value, 25, 0)
+            cfg["stage"] = _parse_int(self.query_one("#stage", Select).value, 2, 1)
             cfg["resume"] = self.query_one("#resume", Input).value or None
-            cfg["model_path"] = self.query_one("#model", Input).value or None
+            cfg["model_path"] = self.query_one("#model", Input).value or self._cfg["model_path"]
             cfg["csv_path"] = self.query_one("#csv", Input).value or None
             self.query_one("#run-title", Static).update(
                 f"stage {cfg['stage']} · {cfg['games']} 局 · "

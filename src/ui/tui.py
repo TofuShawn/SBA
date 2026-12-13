@@ -337,8 +337,8 @@ class Board(Static):
                     col = bc * 16 + rel_c
                     cells[(line, col)] = (m, i)
                     cell_style((m, i), line, col, game.micro[m][i])
-                    # chunk frame emphasis
-                    c0, c1 = bc * 16, bc * 16 + 13
+                # chunk frame emphasis
+                c0, c1 = bc * 16, bc * 16 + 13
                 for rel_l in range(7):
                     line = br * 8 + rel_l
                     if win:  # part of the macro-level winning line -> green
@@ -381,12 +381,17 @@ class Board(Static):
         if not self._lines:
             return Text("")
         txt = Text()
+        offsets = []
+        pos = 0
         for i, line in enumerate(self._lines):
             if i:
                 txt.append("\n")
+                pos += 1
+            offsets.append(pos)
             txt.append(line, style=SUB)
+            pos += len(line)
         for line_idx, c0, c1, style in self._ranges:
-            start = sum(len(ln) + 1 for ln in self._lines[:line_idx]) + c0
+            start = offsets[line_idx] + c0
             end = start + (c1 - c0)
             txt.stylize(style, start, min(end, len(txt)))
         return txt
@@ -572,6 +577,7 @@ Vertical#side-col {
     width: 1fr;
     height: 1fr;
     padding: 0 1;
+    overflow-y: auto;
 }
 
 Screen.-wide Horizontal#split {
@@ -842,6 +848,8 @@ class MenuScreen(Screen):
         s["first_player"] = self._radio_value("#rs-first", self.FIRST_VALUES)
         s["ai_x"] = self.query_one("#sel-ai-x", Select).value or "Minimax"
         s["ai_o"] = self.query_one("#sel-ai-o", Select).value or "MCTS"
+        if s["mode"] == "pvc":
+            s["ai_x"] = s["ai_o"]
         # Three pre-flights, narrowest last, mirroring qtui.start_game. The
         # session is filled in first so each check sees the seats that will
         # actually play — CvC has two, and either one can be the broken one.
@@ -1023,6 +1031,11 @@ class GameScreen(Screen):
         self._ai_busy = False
         self._analysis_items = []
         self._last_move = time.monotonic()
+        self.query_one("#sw-assistant", Switch).value = bool(s.get("assistant_enabled", True))
+        self.query_one("#sw-cvc-auto", Switch).value = bool(s.get("cvc_auto", True))
+        speed_val = max(1, min(10, round(s.get("cvc_speed", 0.4) * 10)))
+        self.query_one("#sl-speed", Slider)._set(speed_val, from_message=False)
+        self.query_one("#val-speed", Static).update(f"{speed_val / 10:.1f}s")
         self._render_analysis_gate()
         self._position_changed()
 
@@ -1106,7 +1119,7 @@ class GameScreen(Screen):
 
         def _on_progress(info):
             # worker thread → UI thread; keep a copy (engine reuses dicts)
-            self.app.call_from_thread(self._on_ai_progress, dict(info))
+            self.app.call_from_thread(self._on_ai_progress, dict(info), gen, gid, tok)
 
         try:
             move = get_ai_move(
@@ -1124,7 +1137,13 @@ class GameScreen(Screen):
         elapsed = time.monotonic() - t0
         self.app.call_from_thread(self._ai_done, move, gen, gid, tok, trace, elapsed)
 
-    def _on_ai_progress(self, info):
+    def _on_ai_progress(self, info, gen=None, gid=None, tok=None):
+        if self._closed or (tok is not None and tok != self._ai_token):
+            return
+        if (gid is not None and gid != self.session["game_id"]) or (
+            gen is not None and gen != self.session["analysis_gen"]
+        ):
+            return
         self._ai_progress = info
         self._render_status()
 
@@ -1189,6 +1208,13 @@ class GameScreen(Screen):
         s = self.session
         if s["step"] <= 0:
             self.notify(t("Nothing to revert", "沒有可以悔的棋"), timeout=2)
+            return
+        if s["mode"] == "pvc":
+            human_is_x = s.get("first_player", "human") == "human"
+            k = s["step"] - 1
+            while k > 0 and ((k % 2 == 0) != human_is_x):
+                k -= 1
+            self.go_to_step(k)
             return
         self.go_to_step(s["step"] - 1)
 
@@ -1500,6 +1526,8 @@ class GameScreen(Screen):
     # -- clicks -----------------------------------------------------------
 
     def on_click(self, event):
+        if event.widget is None:
+            return
         wid = event.widget.id
         if wid == "history":
             self.go_to_step(event.y)

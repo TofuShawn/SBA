@@ -185,8 +185,12 @@ def az_engines_in(session):
     """
     mode = session.get("mode")
     if mode == "pvc":
-        # side_types() always reads the computer engine from ai_o regardless of first_player
-        return [session.get("ai_o")]
+        # the computer sits on O unless it was given the first move
+        return (
+            [session.get("ai_x")]
+            if session.get("first_player") == "computer"
+            else [session.get("ai_o")]
+        )
     if mode == "cvc":
         return [session.get("ai_x"), session.get("ai_o")]
     return []
