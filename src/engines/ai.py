@@ -15,8 +15,11 @@ the historical `from ai import ...` imports keep working.
 """
 
 import logging
+import os
 import random
 import threading
+
+from az import rustinfer
 
 from config import (
     _CFG_DEFAULTS,
@@ -73,6 +76,9 @@ def reset_engine_caches():
     """
     with _TREE_REUSE_LOCK:
         _C_PREV.clear()
+    with _AZ_LOCK:
+        _AZ_MODELS.clear()
+    rustinfer.reset()
 
 
 # ---------------------------------------------------------------
@@ -111,12 +117,32 @@ def load_az_model(game):
         return _AZ_MODELS[key]
 
 
+def _rust_weights_for(game):
+    """Return the Ultimate .safetensors path when Rust inference can serve `game`."""
+    if isinstance(game, NormalGame) or not rustinfer.available():
+        return None
+    st_path = rustinfer.safetensors_path("ultimate")
+    pt_path = rustinfer.checkpoint_path("ultimate")
+    has_st = os.path.isfile(st_path)
+    has_pt = os.path.isfile(pt_path)
+    if has_pt and (not has_st or os.path.getmtime(pt_path) > os.path.getmtime(st_path)):
+        az = _az_module()
+        if az is not None and hasattr(az, "ensure_safetensors"):
+            return az.ensure_safetensors(pt_path, st_path)
+    return st_path if has_st else None
+
+
 def alphazero_move(game, budget=800):
-    """The AlphaZero engine — torch and a trained model are hard
-    requirements now that the python MCTS fallback is gone."""
+    """Pick an AlphaZero move via Rust inference (Phase 1) or torch fallback."""
+    weights = _rust_weights_for(game)
+    if weights is not None:
+        return rustinfer.search_move(game, weights, sims=budget)
     az = _az_module()
     if az is None:
-        raise RuntimeError("AlphaZero needs the optional torch stack installed")
+        raise RuntimeError(
+            "AlphaZero needs either the Rust inference binary + az_ultimate.safetensors, "
+            "or the optional torch stack installed"
+        )
     model = load_az_model(game)
     if model is None:
         key = "normal" if isinstance(game, NormalGame) else "ultimate"
@@ -126,12 +152,14 @@ def alphazero_move(game, budget=800):
 
 def az_policy_priors(game):
     """AZNet policy priors over the legal moves of the current position:
-    {(m, i): p} renormalised across legal moves (mover's view). None when
-    the board is Normal, the game is over, no trained model exists, or the
-    optional torch/numpy deps are absent — callers treat that as "no heat"
-    (the assistant board overlay)."""
+    {(m, i): p} renormalised across legal moves (mover's view). Uses Rust
+    inference when available (torch-free); falls back to torch or returns
+    None when unavailable — callers treat None as "no heat"."""
     if isinstance(game, NormalGame) or game.is_over():
         return None
+    weights = _rust_weights_for(game)
+    if weights is not None:
+        return rustinfer.policy_priors(game, weights)
     az = _az_module()
     if az is None:
         return None

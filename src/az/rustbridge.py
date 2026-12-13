@@ -399,3 +399,15 @@ class RustUltimateGame:
         child.current = O if self.current == X else X
         child.active_macro = active.value if active.value >= 0 else None
         return child
+
+    def sba_bits(self):
+        """Return raw bitboard tuple (px, po, mx, mo, current, active) for IPC."""
+        st = self._state()
+        return (
+            [int(v) for v in st.px],
+            [int(v) for v in st.po],
+            int(st.mx),
+            int(st.mo),
+            int(st.current),
+            int(st.active),
+        )

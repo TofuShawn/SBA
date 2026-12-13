@@ -487,6 +487,26 @@ def _save_model(model, size, channels, blocks, path):
         {"state_dict": model.state_dict(), "size": size, "channels": channels, "blocks": blocks},
         safe,
     )
+    if size == 9:
+        st_path = os.path.splitext(safe)[0] + ".safetensors"
+        export_safetensors(model, st_path)
+
+
+def ensure_safetensors(pt_path, st_path=None):
+    """Export sidecar .safetensors beside a .pt checkpoint when missing or stale."""
+    safe_pt = writable_path(pt_path)
+    safe_st = writable_path(st_path or (os.path.splitext(safe_pt)[0] + ".safetensors"))
+    if os.path.isfile(safe_st) and os.path.getmtime(safe_st) >= os.path.getmtime(safe_pt):
+        return safe_st
+    ckpt = torch.load(safe_pt, map_location="cpu", weights_only=True)
+    size = ckpt["size"]
+    if size != 9:
+        return None
+    model = AZNet(size, ckpt.get("channels", 128), ckpt.get("blocks", 5))
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+    export_safetensors(model, safe_st)
+    return safe_st
 
 
 def export_safetensors(model, path):

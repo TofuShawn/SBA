@@ -89,26 +89,27 @@ def record_indices(dir_path):
     ]
 
 
-def _find_bin(explicit, name, env_var):
+def _find_bin(explicit, name, env_var, root=None):
     """Shared probe order behind find_exe / find_bench: explicit argument
     (final — a missing explicit path is NOT silently replaced by a probe
     hit) → env override → target/release|debug probe paths relative to the
-    repo root. None when nothing exists.
+    repo root (or `root` when provided). None when nothing exists.
     """
     if explicit:
         return explicit if os.path.isfile(explicit) else None
-    if env_var:
+    if env_var and root is None:
         env = os.environ.get(env_var)
         if env and os.path.isfile(env):
             return env
+    base = ROOT if root is None else root
     for rel in _probe_paths(name):
-        cand = os.path.normpath(os.path.join(ROOT, rel))
+        cand = os.path.normpath(os.path.join(base, rel))
         if os.path.isfile(cand):
             return cand
     return None
 
 
-def find_exe(explicit=None, name="sba_selfplay"):
+def find_exe(explicit=None, name="sba_selfplay", root=None):
     """Locate an sba-core binary (`name`: 'sba_selfplay' or 'sba_debug').
 
     Order: explicit argument (final — a missing explicit path is NOT silently
@@ -116,7 +117,7 @@ def find_exe(explicit=None, name="sba_selfplay"):
     that exe's override) → target/release|debug probe paths relative to the
     repo root. None when nothing exists.
     """
-    return _find_bin(explicit, name, "SBA_SELFPLAY_EXE" if name == "sba_selfplay" else None)
+    return _find_bin(explicit, name, "SBA_SELFPLAY_EXE" if name == "sba_selfplay" else None, root)
 
 
 def find_bench(explicit=None):

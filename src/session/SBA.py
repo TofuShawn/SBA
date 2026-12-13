@@ -42,7 +42,7 @@ from core.game import (  # noqa: E402
     NormalGame,
     apply_move,
 )
-from az import rustbridge  # noqa: E402
+from az import rustbridge, rustinfer  # noqa: E402
 from az.rustbridge import RustUltimateGame  # noqa: E402
 from engines import cengine  # noqa: E402
 from engines.ai import (  # noqa: E402
@@ -429,30 +429,47 @@ _AZ_MODEL_NAME = {"normal": "az_normal.pt", "ultimate": "az_ultimate.pt"}
 def alphazero_report(game_type):
     """Diagnose the AlphaZero engine for one board size. None when it can run.
 
-    Returns {'missing': [...], 'text': str, 'summary': str} like
-    native_report(). The torch probe is find_spec, not an import: torch takes
-    seconds to load, and this runs while the menu is being built.
+    Ultimate can run torch-free on the Rust inference binary whenever
+    `models/az_ultimate.safetensors` exists (Phase 1); otherwise torch +
+    `models/az_<key>.pt` are required. Uses `find_spec` so menus never pay
+    torch's multi-second import cost.
     """
     key = "normal" if game_type == "normal" else "ultimate"
     model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    st_model = os.path.join(ROOT, "models", f"az_{key}.safetensors")
     has_torch = importlib.util.find_spec("torch") is not None
     has_model = os.path.isfile(model)
-    if has_torch and has_model:
+    has_st = os.path.isfile(st_model)
+    has_rust_exe = key == "ultimate" and rustinfer.find_exe(root=ROOT) is not None
+
+    if (has_rust_exe and has_st) or (has_torch and has_model):
         return None
 
     missing, reasons = [], []
-    if not has_torch:
-        missing.append("torch")
-        reasons.append("  torch — AlphaZero's network needs it, and requirements.txt leaves it out")
-    if not has_model:
-        missing.append(_AZ_MODEL_NAME[key])
-        reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
+    if has_rust_exe:
+        if has_model and not has_torch:
+            missing.append("torch")
+            reasons.append(
+                "  torch — az_ultimate.pt exists, install torch (or export az_ultimate.safetensors)"
+            )
+        else:
+            missing.append("az_ultimate.safetensors")
+            reasons.append("  az_ultimate.safetensors — no trained checkpoint for ultimate yet")
+    else:
+        if not has_torch:
+            missing.append("torch")
+            reasons.append(
+                "  torch — AlphaZero's network needs it, and requirements.txt leaves it out"
+            )
+        if not has_model:
+            missing.append(_AZ_MODEL_NAME[key])
+            reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
 
     if _is_checkout():
         fix = ["From this source tree:"]
-        if not has_torch:
+        if not has_torch and not has_rust_exe:
             fix.append("  pip install torch --index-url https://download.pytorch.org/whl/cpu")
-        if not has_model:
+        if (has_rust_exe and not has_st) or (not has_rust_exe and not has_model):
             fix.append("  python sba.py --train-az      (writes models/%s)" % _AZ_MODEL_NAME[key])
     else:
         fix = [
@@ -462,7 +479,7 @@ def alphazero_report(game_type):
 
     lines = ["AlphaZero is not available on this install."]
     lines += reasons
-    lines += ["", "Looked for:"] + ["  " + model] + [""] + fix
+    lines += ["", "Looked for:"] + ["  " + (st_model if has_rust_exe else model)] + [""] + fix
     summary = "AlphaZero unavailable — %s." % " / ".join(missing)
     return {"missing": missing, "text": "\n".join(lines), "summary": summary}
 

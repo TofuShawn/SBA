@@ -604,7 +604,7 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c2">
-  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/ai.py</span> 第 147–167 行 — _mcts_move：家族派發與能力閘門</span><span>派發面</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/ai.py</span> 第 175–195 行 — _mcts_move：家族派發與能力閘門</span><span>派發面</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _mcts_move(game, ai_type, budget, on_progress=None, trace=None):
     """The MCTS-family dispatch — the native C tree search IS the engine.
 
@@ -976,11 +976,11 @@ p(a) \propto N(s,a)^{1/\tau}
 <h2><span class="no">5</span>核心程式碼深度拆解<span class="side both">雙側</span></h2>
 
 <h3>5.1 自對弈迴圈與訓練更新：(s, π, z) 的生成與共用步驟</h3>
-<p><span class="kbd">self_play_game()</span>（第 662–723 行）支援 D22 兩階段配方：第一階段呼叫 C 引擎 <span class="kbd">_ce.mcts_search</span>（第 684–690 行），第二階段呼叫神經引導 <span class="kbd">mcts_search()</span>（第 676–678 行），每步產生三元組 <span class="kbd">(s, π, z)</span>（第 698–722 行，價值目標支援 <span class="kbd">root_mean</span> 或終局勝負）。Replay 上限預設 <span class="kbd">replay_cap = 500</span> 局；單／多進程均共用 <span class="kbd">_optimize_step()</span>（第 807–858 行），依局數權重取樣固定 128 筆並套用 8 態 D4 增強與 KL／交叉熵損失。</p>
+<p><span class="kbd">self_play_game()</span>（第 682–743 行）支援 D22 兩階段配方：第一階段呼叫 C 引擎 <span class="kbd">_ce.mcts_search</span>（第 704–710 行），第二階段呼叫神經引導 <span class="kbd">mcts_search()</span>（第 696–698 行），每步產生三元組 <span class="kbd">(s, π, z)</span>（第 718–742 行，價值目標支援 <span class="kbd">root_mean</span> 或終局勝負）。Replay 上限預設 <span class="kbd">replay_cap = 500</span> 局；單／多進程均共用 <span class="kbd">_optimize_step()</span>（第 827–878 行），依局數權重取樣固定 128 筆並套用 8 態 D4 增強與 KL／交叉熵損失。</p>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 662–723 行 — self_play_game：兩階段 MCTS／C 引擎採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 682–743 行 — self_play_game：兩階段 MCTS／C 引擎採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def self_play_game(
     make_game_fn,
     model,
@@ -1047,7 +1047,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 807–858 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 827–878 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
     """One game's worth of SGD steps on a replay batch.
 
@@ -1112,7 +1112,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1479–1568 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1499–1588 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))

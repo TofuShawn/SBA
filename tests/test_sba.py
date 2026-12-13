@@ -467,6 +467,21 @@ def test_alphazero_report_is_none_when_torch_and_the_model_are_present(monkeypat
     assert SBA.alphazero_report("ultimate") is None
 
 
+def test_alphazero_report_is_none_with_rust_exe_and_safetensors_without_torch(
+    monkeypatch, tmp_path
+):
+    from session import SBA
+
+    monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "az_ultimate.safetensors").write_bytes(b"x")
+    exe = tmp_path / "target" / "release" / "sba_debug"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
+    assert SBA.alphazero_report("ultimate") is None
+
+
 def test_ai_options_annotated_marks_only_the_engine_this_install_cannot_run(monkeypatch):
     """The capability matrix says what an engine supports on a board size; it
     cannot say whether THIS install has torch and a checkpoint. The menu needs
