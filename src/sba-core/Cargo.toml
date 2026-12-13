@@ -33,7 +33,7 @@ wgpu = ["burn/wgpu"]
 cpu = ["burn/candle"]
 
 [dependencies]
-burn = { version = "0.16", default-features = false }
+burn = { version = "0.21", default-features = false }
 safetensors = "0.8"
 bytemuck = "1"
 # search.rs: StdRng seeding + uniform move sampling (rand), root-prior
