@@ -573,6 +573,7 @@ footer {
 
 /* ---- 14. 列印：一律走紙本淺色 ------------------------------------------- */
 @media print {
+  :root, html, body { --bg: #ffffff; background: #ffffff; color: #000000; }
   .theme-toggle, .theme-switch { display: none !important; }
   /* 列印時不留水平捲軸：公式已由 .math-svg{max-width:100%} 縮放進欄寬 */
   .eq, .formula, .math-display, .chart-wrap { overflow: visible !important; }
