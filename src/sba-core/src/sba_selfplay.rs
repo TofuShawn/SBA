@@ -92,7 +92,10 @@ fn main() {
             &format!("cannot read weights {}: {e}", args.weights.display()),
         ),
     };
-    let weights_sha = format!("{:x}", Sha256::digest(&weights_bytes));
+    let weights_sha: String = Sha256::digest(&weights_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let device = default_device();
     // capture the device string BEFORE worker::spawn moves the device into
     // the worker thread — the start event reports the real device
