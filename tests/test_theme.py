@@ -483,3 +483,77 @@ def test_ikb_pages_render_and_switch_back_live(_config_file):
     assert game.byo_tag.styleSheet() == qtui.GamePage._tag_sheet()
     assert menu.grab().toImage() != shots[id(menu)]
     assert settings.grab().toImage() != shots[id(settings)]
+
+
+def test_ikb_card_floats_above_archival_paper(_config_file):
+    """Under IKB, white #card sheets float over cool archival paper with
+    a solid Klein-blue top rule and page spine — never white-on-white."""
+    _qapp()
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QFrame
+
+    qtui.ACTIVE_THEME = "DARK"  # ensure set_theme applies QSS even if config starts IKB
+    assert qtui.set_theme("IKB") is True
+    menu = qtui.MenuPage()
+    menu.resize(1200, 800)
+    page_img = menu.grab().toImage()
+    assert page_img.pixelColor(2, 350) == QColor("#002FA7")  # gallery spine
+    paper = page_img.pixelColor(600, 740)
+    assert paper == QColor("#E9EFF9")  # archival paper outside corner washes
+    corner_wash = page_img.pixelColor(1160, 760)
+    assert corner_wash != paper and corner_wash.blue() > corner_wash.red()
+
+    card = menu.findChild(QFrame, "card")
+    assert card is not None
+    card_img = card.grab().toImage()
+    assert card_img.pixelColor(card_img.width() // 2, 1) == QColor("#002FA7")
+    assert card_img.pixelColor(20, 12) == QColor("#FFFFFF")
+
+
+def test_ikb_gallery_crosshairs_paint_only_in_ikb():
+    """Blueprint grid crosshairs inside _paint_rules appear only in IKB."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    page = qtui.MenuPage()
+    page.resize(900, 700)
+    pitch = page.RULE_STEP * 3
+    ikb = _rules_image(page, "IKB")
+    cross = ikb.pixelColor(pitch, pitch)
+    assert cross != QColor("#FFFFFF") and cross.blue() > cross.red()
+    for name in ("DARK", "LIGHT"):
+        blank = _rules_image(page, name)
+        assert blank.pixelColor(pitch, pitch) == QColor("#FFFFFF")
+
+
+def test_ikb_primary_button_carries_signal_anchor():
+    """An idle primary ChamferButton paints its left signal anchor bar."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    btn = qtui.ChamferButton("START", kind="primary")
+    btn.resize(160, 40)
+    qtui.PAL = qtui.PALETTE["IKB"]
+    img = btn.grab().toImage()
+    assert img.pixelColor(2, 20) == QColor("#002FA7")
+    assert img.pixelColor(20, 20) == QColor(qtui.PALETTE["IKB"]["btn_bg"])
+
+
+def test_ikb_board_plate_frames_with_klein_brackets():
+    """In IKB, BoardWidget frames its plate with Klein-blue corner brackets;
+    DARK leaves those outer corner pixels untouched."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    from core.game import NormalGame
+
+    board = qtui.BoardWidget()
+    board.resize(400, 400)
+    board.set_game(NormalGame())
+    _, _, ox, oy = board._grid()
+    corner = (int(ox - 11), int(oy - 11))
+
+    qtui.PAL = qtui.PALETTE["IKB"]
+    assert board.grab().toImage().pixelColor(*corner) == QColor("#002FA7")
+    qtui.PAL = qtui.PALETTE["DARK"]
+    assert board.grab().toImage().pixelColor(*corner) != QColor("#002FA7")

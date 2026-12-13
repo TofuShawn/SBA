@@ -1,16 +1,15 @@
 /* ============================================================================
- * SBA — IKB theme (International Klein Blue on white paper)
+ * SBA — IKB theme (International Klein Blue on archival gallery paper)
  *
- * Paper #FFFFFF · ink #0B0B0C · element #002FA7 · X #7EA6E0 (水洗藍) ·
- * O #D4A400 strokes / #FFD60A fills. Same rules as endfield.qss with the
- * accent swapped: IKB is the one accent — current position, clickable,
- * attention — used as a fill with white on it; thin lines, radius 0.
- * The ChamferButton paints itself from PALETTE["IKB"]; the QSS here covers
- * everything else.
+ * Gallery paper #E9EFF9 · elevated white sheet cards #FFFFFF · ink #0B0B0C ·
+ * accent #002FA7 (IKB) · X #7EA6E0 (水洗藍) · O #D4A400 strokes / #FFD60A fills.
+ * White cards float over cool archival paper with a 3px Klein-blue structural
+ * top/left rule so every panel carries real surface contrast and pigment weight;
+ * thin lines, radius 0 everywhere.
  * ========================================================================== */
 
 QWidget {
-    background: #FFFFFF;
+    background: #E9EFF9;
     color: #0B0B0C;
     font-family: "Inter", "HarmonyOS Sans TC", "HarmonyOS Sans SC",
                  "Noto Sans TC", "Noto Sans SC", "Source Han Sans CN",
@@ -20,13 +19,16 @@ QWidget {
     selection-color: #FFFFFF;
 }
 
-QMainWindow { background: #FFFFFF; }
+QMainWindow { background: #E9EFF9; }
 QStackedWidget { background: transparent; }
 QWidget#pageMenu, QWidget#pageGame, QWidget#pageSettings { background: transparent; }
+QWidget#fieldRow, QWidget#stripeBar { background: transparent; }
 
 QFrame#card {
     background: #FFFFFF;
-    border: 1px solid #D5DCEA;
+    border: 1px solid #8FA2CC;
+    border-top: 3px solid #002FA7;
+    border-left: 3px solid #002FA7;
     border-radius: 0;
 }
 
@@ -57,32 +59,35 @@ QPushButton#nativeBannerBtn:disabled {
 }
 
 QWidget#sidePanel {
-    background: #F6F8FC;
-    border-left: 1px solid #D5DCEA;
+    background: #DFE7F6;
+    border-left: 2px solid #002FA7;
 }
 
-/* command bar: the one Klein-blue field on the page; footer stays paper */
+/* command bar: the primary Klein-blue field; footer carries cool blueprint tone */
 QFrame#commandBar {
     background: #002FA7;
-    border-bottom: 1px solid #002FA7;
+    border-bottom: 2px solid #00237D;
 }
 QFrame#commandBar QLabel { color: #FFFFFF; }
 /* #BFCBE9 = white at 75% over the bar blue */
 QFrame#commandBar QLabel#deck { color: #BFCBE9; }
 QFrame#footerTechnical {
-    background: #F6F8FC;
-    border-top: 1px solid #D5DCEA;
+    background: #DCE5F5;
+    border-top: 1px solid #8FA2CC;
 }
 
 /* --- labels ------------------------------------------------------------- */
 
 QLabel { background: transparent; color: #0B0B0C; }
-QLabel#title { font-size: 26px; font-weight: 800; color: #0B0B0C; }
-QLabel#cardTitle { font-size: 18px; font-weight: 700; color: #0B0B0C; }
-QLabel#muted { color: #5A6273; font-size: 14px; }
-QLabel#deck { color: #5A6273; }
-QLabel#deckAccent { color: #002FA7; }
-QLabel#deckNum { color: #DCE3F2; font-weight: 800; }
+QLabel#title {
+    font-size: 26px; font-weight: 800; color: #002FA7;
+    border-left: 5px solid #002FA7; padding-left: 10px;
+}
+QLabel#cardTitle { font-size: 18px; font-weight: 700; color: #002FA7; }
+QLabel#muted { color: #4A5468; font-size: 14px; }
+QLabel#deck { color: #4A5468; }
+QLabel#deckAccent { color: #002FA7; font-weight: 700; }
+QLabel#deckNum { color: #7E94C4; font-weight: 800; }
 QLabel#pctReadout { color: #0B0B0C; font-weight: 700; }
 QLabel#tag {
     background: #002FA7; color: #FFFFFF;
@@ -90,8 +95,9 @@ QLabel#tag {
     font-size: 14px; font-weight: 700;
 }
 QLabel#tagDark {
-    background: #E9EEF8; color: #0B0B0C;
-    border: 1px solid #B9C6E0; padding: 2px 10px; font-size: 14px;
+    background: #DCE5F5; color: #002FA7;
+    border: 1px solid #8FA2CC; padding: 2px 10px; font-size: 14px;
+    font-weight: 700;
 }
 
 /* --- buttons ------------------------------------------------------------ */
@@ -171,16 +177,16 @@ QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off {
 
 /* --- sliders ------------------------------------------------------------ */
 
-QSlider::groove:horizontal { height: 2px; background: #D5DCEA; border: none; }
+QSlider::groove:horizontal { height: 3px; background: #B9C6E0; border: none; }
 QSlider::sub-page:horizontal { background: #002FA7; }
 QSlider::handle:horizontal {
-    background: #FFFFFF; width: 12px; height: 12px; margin: -6px 0;
-    border: 1px solid #B9C6E0; border-radius: 0;
+    background: #002FA7; width: 12px; height: 12px; margin: -5px 0;
+    border: 1px solid #002FA7; border-radius: 0;
 }
-QSlider::handle:horizontal:hover { background: #002FA7; border-color: #002FA7; }
-QSlider::handle:horizontal:focus { border-color: #002FA7; }
-QSlider::groove:horizontal:disabled { background: #E4E8F0; }
-QSlider::sub-page:horizontal:disabled { background: #C5CCD9; }
+QSlider::handle:horizontal:hover { background: #00237D; border-color: #00237D; }
+QSlider::handle:horizontal:focus { border-color: #FFD60A; }
+QSlider::groove:horizontal:disabled { background: #DCE3F2; }
+QSlider::sub-page:horizontal:disabled { background: #AEB8CC; }
 QSlider::handle:horizontal:disabled { background: #F1F3F7; border-color: #C5CCD9; }
 
 /* --- check / radio ------------------------------------------------------ */
@@ -216,16 +222,16 @@ QCheckBox:disabled, QRadioButton:disabled { color: #8A91A0; }
 /* selected = "current": the accent block with white text                   */
 
 QListWidget {
-    background: #F6F8FC; border: 1px solid #D5DCEA; padding: 2px;
+    background: #FFFFFF; border: 1px solid #8FA2CC; padding: 2px;
     color: #0B0B0C; border-radius: 0;
 }
-QListWidget::item { padding: 7px 8px; border-left: 2px solid transparent; }
-QListWidget::item:hover { background: #E9EEF8; }
+QListWidget::item { padding: 7px 8px; border-left: 3px solid transparent; }
+QListWidget::item:hover { background: #E9EFF9; }
 QListWidget:focus { border-color: #002FA7; }
 QListWidget:disabled { color: #8A91A0; background: #F1F3F7; border-color: #C5CCD9; }
 QListWidget::item:selected {
     background: #002FA7; color: #FFFFFF; font-weight: 700;
-    border-left: 2px solid #002FA7;
+    border-left: 3px solid #FFD60A;
 }
 QListWidget::item:selected:hover { background: #00237D; border-left-color: #FFD60A; }
 QListWidget::item:disabled { color: #8A91A0; }

@@ -319,6 +319,7 @@ def deck_num(text):
 def make_stripe():
     """Endfield magenta/green/yellow technical marker (one per screen)."""
     stripe = QWidget()
+    stripe.setObjectName("stripeBar")
     stripe.setFixedHeight(3)
     lay = QHBoxLayout(stripe)
     lay.setContentsMargins(0, 0, 0, 0)
@@ -771,7 +772,13 @@ class ChamferButton(QPushButton):
         p.drawPath(path)
 
         if self.kind == "primary":
-            p.setPen(QPen(QColor(PAL["btn_signal"]), 1))
+            # structural left anchor bar + crisp 2px signal frame so primary
+            # actions hold clear visual weight even before the hover wipe
+            p.save()
+            p.setClipPath(path)
+            p.fillRect(QRectF(0, 0, 5, h), QColor(PAL["btn_signal"]))
+            p.restore()
+            p.setPen(QPen(QColor(PAL["btn_signal"]), 2))
             p.setBrush(Qt.NoBrush)
             p.drawPath(path)
 
@@ -1102,6 +1109,16 @@ class BoardWidget(QWidget):
         painter.setPen(QPen(QColor(PAL["frame"]), 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(plate_rect.adjusted(0, 0, -1, -1))
+        if QColor(PAL["page_rule"]).alpha() > 0:
+            # IKB gallery plate: Klein-blue registration brackets around the
+            # board surface so the playfield sits framed on archival paper.
+            self._draw_brackets(
+                painter,
+                plate_rect.adjusted(-3.0, -3.0, 3.0, 3.0),
+                QColor(PAL["active_outline"]),
+                width=2.0,
+                tick=14.0,
+            )
         if isinstance(self.game, RustUltimateGame):
             self._paint_ultimate(painter)
         else:
@@ -1475,11 +1492,21 @@ class EndfieldPage(QWidget):
         if pix is not None:
             self._paint_backdrop(painter, pix)
         else:
+            if QColor(PAL["page_rule"]).alpha() > 0:
+                self._paint_ikb_ground(painter)
             self._paint_contours(painter)
             self._paint_rules(painter)
             if self.GIANT_TEXT:
                 self._paint_giant(painter)
         painter.end()
+
+    def _paint_ikb_ground(self, painter):
+        """Archival gallery paper wash and left Klein-blue exhibition spine
+        for IKB pages (when rendered without survey backdrops)."""
+        w, h = self.width(), self.height()
+        painter.fillRect(self.rect(), QColor("#E9EFF9"))
+        if w >= 200 and h >= 200:
+            painter.fillRect(QRectF(0, 0, 4, h), QColor("#002FA7"))
 
     def _backdrop_pixmap(self):
         """Class-cached, blurred backdrop; None when the file is missing.
@@ -1538,8 +1565,17 @@ class EndfieldPage(QWidget):
         if w < 200 or h < 200:
             return
         painter.setRenderHint(QPainter.Antialiasing, True)
+        gallery = QColor(PAL["page_rule"]).alpha() > 0
+        if gallery:
+            wash = QColor("#002FA7")
+            wash.setAlpha(14)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(wash)
+            for cx, cy, start in ((0, 0, 270 * 16), (w, h, 90 * 16)):
+                r = 172
+                painter.drawPie(QRectF(cx - r, cy - r, r * 2, r * 2), start, 90 * 16)
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(PAL["page_contour"]), 1))
+        painter.setPen(QPen(QColor(PAL["page_contour"]), 1.2 if gallery else 1))
         for cx, cy, start in ((0, 0, 0), (w, h, 1800)):
             for i in range(4):
                 r = 70 + i * 34
@@ -1551,9 +1587,8 @@ class EndfieldPage(QWidget):
 
     def _paint_rules(self, painter):
         """Architectural drawing layer for the plain (non-backdrop) ground:
-        a coordinate ruler on the left and bottom edges and crop marks in
-        the two free corners, in the page_rule ink. Hairlines in the page
-        margin only — nothing crosses the content. page_rule is fully
+        a coordinate ruler on the left and bottom edges, blueprint grid
+        crosshairs and crop marks in the page_rule ink. page_rule is fully
         transparent in DARK and LIGHT, so only IKB draws it."""
         ink = QColor(PAL["page_rule"])
         w, h = self.width(), self.height()
@@ -1561,22 +1596,40 @@ class EndfieldPage(QWidget):
             return
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, False)  # crisp 1px
+        grid_ink = QColor(ink.red(), ink.green(), ink.blue(), 28)
+        painter.setPen(QPen(grid_ink, 1))
+        pitch = self.RULE_STEP * 3
+        for gx in range(pitch, w - pitch // 2, pitch):
+            for gy in range(pitch, h - pitch // 2, pitch):
+                painter.drawLine(QPointF(gx - 3, gy), QPointF(gx + 3, gy))
+                painter.drawLine(QPointF(gx, gy - 3), QPointF(gx, gy + 3))
         painter.setPen(QPen(ink, 1))
         painter.setBrush(Qt.NoBrush)
         x0, y1 = self.RULE_INSET, h - 1 - self.RULE_INSET
+        painter.setFont(_mono_font(8))
         for k, y in enumerate(range(int(y1), 0, -self.RULE_STEP)):
-            painter.drawLine(QPointF(x0, y), QPointF(x0 + (9 if k % 5 == 0 else 4), y))
+            major = k % 5 == 0
+            painter.drawLine(QPointF(x0, y), QPointF(x0 + (10 if major else 4), y))
+            if major and k > 0 and y > 24:
+                painter.drawText(QPointF(x0 + 13, y + 3), f"{k:02d}")
         for k, x in enumerate(range(int(x0), w, self.RULE_STEP)):
-            painter.drawLine(QPointF(x, y1), QPointF(x, y1 - (9 if k % 5 == 0 else 4)))
+            major = k % 5 == 0
+            painter.drawLine(QPointF(x, y1), QPointF(x, y1 - (10 if major else 4)))
+            if major and k > 0 and x < w - 36:
+                painter.drawText(QPointF(x + 3, y1 - 4), f"{k:02d}")
         self._paint_crop_marks(painter, w, h)
         painter.restore()
 
     def _paint_crop_marks(self, painter, w, h):
-        """Printer's crop marks in the top-right and bottom-right corners
-        (the left and bottom edges carry the ruler)."""
+        """Printer's crop marks in the top-left, top-right and bottom-right
+        corners (the left and bottom edges carry the ruler)."""
         m, arm = self.RULE_INSET, 14.0
-        for cx, cy, dy in ((w - 1 - m, m, 1), (w - 1 - m, h - 1 - m, -1)):
-            painter.drawLine(QPointF(cx - arm, cy), QPointF(cx, cy))
+        for cx, cy, dx, dy in (
+            (m, m, 1, 1),
+            (w - 1 - m, m, -1, 1),
+            (w - 1 - m, h - 1 - m, -1, -1),
+        ):
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm, cy))
             painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
 
     def _paint_giant(self, painter):
@@ -1584,9 +1637,16 @@ class EndfieldPage(QWidget):
         font = _display_font(int(min(w, h) * 0.30))
         path = QPainterPath()
         path.addText(QPointF(w * 0.05, h * 0.62), font, self.GIANT_TEXT)
-        # a hollow watermark: page ink for DARK/LIGHT, Klein blue for IKB
-        painter.setPen(QPen(QColor(PAL["page_watermark"]), 1))
-        painter.setBrush(Qt.NoBrush)
+        # a hollow watermark in DARK/LIGHT; a soft Klein-blue pigment fill +
+        # crisp outline in IKB so gallery pages carry real color depth
+        gallery = QColor(PAL["page_rule"]).alpha() > 0
+        painter.setPen(QPen(QColor(PAL["page_watermark"]), 1.2 if gallery else 1))
+        if gallery:
+            fill = QColor(PAL["page_watermark"])
+            fill.setAlpha(18)
+            painter.setBrush(fill)
+        else:
+            painter.setBrush(Qt.NoBrush)
         painter.drawPath(path)
 
 
@@ -1608,6 +1668,7 @@ class MenuPage(EndfieldPage):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
+        root.addWidget(make_stripe())
         # endfield pairing — wide-cap eyebrow on top, bold CN title below
         root.addWidget(deck_label("// ULTIMATE TIC TAC TOE", size=11))
         title = QLabel("終極井字棋")
@@ -1629,6 +1690,7 @@ class MenuPage(EndfieldPage):
     def _field_row(self, label_text, widget):
         """One muted label (fixed width) + its control, endfield style."""
         row_widget = QWidget()
+        row_widget.setObjectName("fieldRow")
         row = QHBoxLayout(row_widget)
         row.setContentsMargins(0, 0, 0, 0)
         lab = QLabel(label_text)
@@ -1749,6 +1811,7 @@ class MenuPage(EndfieldPage):
 
     def _slider_row(self, slider):
         wrapper = QWidget()
+        wrapper.setObjectName("fieldRow")
         lay = QHBoxLayout(wrapper)
         lay.setContentsMargins(0, 0, 0, 0)
         lab = QLabel(str(slider.value()))
@@ -2120,6 +2183,7 @@ class GamePage(EndfieldPage):
         az_title.setObjectName("cardTitle")
         az_lay.addWidget(az_title)
         self.win_bar = QWidget()
+        self.win_bar.setObjectName("fieldRow")
         self.win_bar.setFixedHeight(14)
         self.win_bar_lay = QHBoxLayout(self.win_bar)
         self.win_bar_lay.setContentsMargins(0, 0, 0, 0)
@@ -3034,6 +3098,7 @@ class SettingsPage(EndfieldPage):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
+        root.addWidget(make_stripe())
         top = QHBoxLayout()
         title = QLabel("Settings — 設定")
         title.setObjectName("title")
