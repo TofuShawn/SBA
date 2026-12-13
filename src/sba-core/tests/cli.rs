@@ -503,7 +503,7 @@ fn write_weights(path: &std::path::Path, with_blocks: bool) {
             "synthetic LCG test weights (channels=8, blocks=1)".to_string(),
         ),
     ]);
-    let blob = safetensors::serialize(data, &Some(metadata)).expect("serialize weights");
+    let blob = safetensors::serialize(data, Some(metadata)).expect("serialize weights");
     std::fs::create_dir_all(path.parent().expect("weights parent")).expect("create dir");
     std::fs::write(path, blob).expect("write weights");
 }

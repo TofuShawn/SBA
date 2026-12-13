@@ -34,7 +34,7 @@ cpu = ["burn/candle"]
 
 [dependencies]
 burn = { version = "0.16", default-features = false }
-safetensors = "0.4"
+safetensors = "0.8"
 bytemuck = "1"
 # search.rs: StdRng seeding + uniform move sampling (rand), root-prior
 # Dirichlet noise (rand_distr) — 0.8/0.4 lines to match the sketch APIs
