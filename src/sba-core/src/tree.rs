@@ -65,6 +65,40 @@ pub(crate) fn softmax81(logits: &[f32]) -> [f32; 81] {
     out
 }
 
+/// Raw policy priors masked to the legal moves of `game` and renormalised
+/// (alphazero.policy_vector + ai.az_policy_priors). Returns `Ok(None)` when
+/// the game is over or no positive mass lands on legal moves.
+pub fn policy_priors(
+    game: &SbaGame,
+    eval: &mut dyn Evaluator,
+) -> Result<Option<Vec<(i32, f32)>>, String> {
+    if game.is_over() {
+        return Ok(None);
+    }
+    let (logits, _) = eval.evaluate(game.planes())?;
+    let probs = softmax81(&logits);
+    let legal = game.legal();
+    if legal.is_empty() {
+        return Ok(None);
+    }
+    let total: f32 = legal.iter().map(|&k| probs[k as usize]).sum();
+    if total <= 0.0 || !total.is_finite() {
+        return Ok(None);
+    }
+    let priors = legal
+        .into_iter()
+        .filter_map(|k| {
+            let p = probs[k as usize] / total;
+            (p > 0.0).then_some((k, p))
+        })
+        .collect::<Vec<_>>();
+    if priors.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(priors))
+    }
+}
+
 /// Move-selection distribution: n = counts + 1e-8; temp <= 0.01 -> one-hot argmax
 /// (ties to the first move, np.argmax); else max-normalized n^(1/temp) in f64
 /// so high visit counts with low temp never overflow f32 to +Inf/NaN.
@@ -361,5 +395,22 @@ mod tests {
             let want = if *k < 2 { 1.0 } else { 0.0 };
             assert_eq!(*v, want, "child {k} visits");
         }
+    }
+
+    #[test]
+    fn policy_priors_masks_to_legal_and_renormalises() {
+        let mut g = SbaGame::fresh();
+        g.apply(0, 0); // routed to macro 0 (cells 0..9 except 0 -> 1..=8)
+        let mut e = Scripted {
+            replies: RefCell::new(vec![(pol(&[1, 40]), 0.0)]),
+        };
+        let priors = policy_priors(&g, &mut e).unwrap().unwrap();
+        // k=40 is illegal here (macro 4); only macro 0 moves remain and sum to 1.0
+        assert_eq!(priors.len(), 8);
+        let sum: f32 = priors.iter().map(|&(_, p)| p).sum();
+        assert!((sum - 1.0).abs() < 1e-5, "sum {sum}");
+        let p1 = priors.iter().find(|&&(k, _)| k == 1).unwrap().1;
+        let p2 = priors.iter().find(|&&(k, _)| k == 2).unwrap().1;
+        assert!(p1 > p2);
     }
 }

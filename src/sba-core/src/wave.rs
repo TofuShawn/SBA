@@ -157,6 +157,49 @@ fn search_wave(
     Ok(())
 }
 
+/// Per-child search summary (move_code, visits, accumulated child wins).
+#[derive(Clone, Copy, Debug)]
+pub struct ChildStat {
+    pub move_code: i32,
+    pub visits: f32,
+    pub wins: f32,
+}
+
+/// Full root summary: child stats in legal order plus root visit-weighted Q.
+pub fn search_position_full(
+    start: SbaGame,
+    eval: &mut dyn Evaluator,
+    limits: &SearchLimits,
+    rng: &mut dyn RngCore,
+) -> Result<(Vec<ChildStat>, f32), String> {
+    let mut root = Node::leaf(start, -1, 0.0);
+    if limits.batch_size <= 1 {
+        for _ in 0..limits.sims {
+            search_once(&mut root, eval, limits, rng)?;
+        }
+    } else {
+        search_wave(&mut root, eval, limits, rng)?;
+    }
+    let stats: Vec<ChildStat> = root
+        .children
+        .iter()
+        .map(|c| ChildStat {
+            move_code: c.move_code,
+            visits: c.visits,
+            wins: c.wins,
+        })
+        .collect();
+    // z = _root_value: visit-weighted mean of root side-to-move Q (-child.wins / child.visits)
+    let (tot_v, tot) = stats.iter().fold((0.0f32, 0.0f32), |(v, n), c| {
+        if c.visits > 0.0 {
+            (v + c.visits * (-c.wins / c.visits), n + c.visits)
+        } else {
+            (v, n)
+        }
+    });
+    Ok((stats, if tot > 0.0 { tot_v / tot } else { 0.0 }))
+}
+
 /// Single-position root search: the search part of play_game without move sampling.
 /// Runs `limits.sims` simulations (serial for batch_size 0/1, wave otherwise), then
 /// returns the root counts in legal order and z = visit-weighted child Q (0.0 if none).
@@ -166,29 +209,44 @@ pub fn search_position(
     limits: &SearchLimits,
     rng: &mut dyn RngCore,
 ) -> Result<(Vec<(i32, f32)>, f32), String> {
-    let mut root = Node::leaf(start, -1, 0.0);
-    if limits.batch_size <= 1 {
-        for _ in 0..limits.sims {
-            search_once(&mut root, eval, limits, rng)?;
-        }
-    } else {
-        search_wave(&mut root, eval, limits, rng)?;
+    let (stats, z) = search_position_full(start, eval, limits, rng)?;
+    let counts = stats.into_iter().map(|c| (c.move_code, c.visits)).collect();
+    Ok((counts, z))
+}
+
+/// Deterministic move pick matching `alphazero.select_move(..., temp=0.0)`:
+/// keep children with visits >= max(floor, budget / divisor) (or all if none
+/// clear the bar), then choose the one with the highest root-perspective Q
+/// (-child.wins / child.visits). Ties keep the first move in `stats`.
+pub fn best_move_from_children(
+    stats: &[ChildStat],
+    budget: u32,
+    min_visit_floor: u32,
+    min_visit_divisor: u32,
+) -> Option<i32> {
+    if stats.is_empty() {
+        return None;
     }
-    // visit counts in legal order
-    let counts: Vec<(i32, f32)> = root
-        .children
-        .iter()
-        .map(|c| (c.move_code, c.visits))
-        .collect();
-    // z = _root_value: visit-weighted mean of root side-to-move Q (-child.wins / child.visits)
-    let (tot_v, tot) = root.children.iter().fold((0.0f32, 0.0f32), |(v, n), c| {
-        if c.visits > 0.0 {
-            (v + c.visits * (-c.wins / c.visits), n + c.visits)
-        } else {
-            (v, n)
+    let div = min_visit_divisor.max(1);
+    let threshold = (min_visit_floor.max(budget / div)) as f32;
+    let has_pool = stats.iter().any(|c| c.visits >= threshold);
+    let mut best_m = None;
+    let mut best_q = f32::NEG_INFINITY;
+    for c in stats {
+        if has_pool && c.visits < threshold {
+            continue;
         }
-    });
-    Ok((counts, if tot > 0.0 { tot_v / tot } else { 0.0 }))
+        let q = if c.visits > 0.0 {
+            -c.wins / c.visits
+        } else {
+            0.0
+        };
+        if best_m.is_none() || q > best_q {
+            best_q = q;
+            best_m = Some(c.move_code);
+        }
+    }
+    best_m
 }
 
 #[cfg(test)]
@@ -349,5 +407,27 @@ mod tests {
         assert!(counts.is_empty());
         assert_eq!(z, 0.0);
         assert!(probe2.waves.borrow().is_empty());
+    }
+
+    #[test]
+    fn best_move_applies_visit_floor_then_picks_highest_q() {
+        let stats = vec![
+            ChildStat {
+                move_code: 10,
+                visits: 4.0,
+                wins: -4.0, // Q = +1.0 but below threshold 8
+            },
+            ChildStat {
+                move_code: 20,
+                visits: 10.0,
+                wins: -2.0, // Q = +0.2
+            },
+            ChildStat {
+                move_code: 30,
+                visits: 12.0,
+                wins: -6.0, // Q = +0.5 -> winner in pool
+            },
+        ];
+        assert_eq!(best_move_from_children(&stats, 800, 5, 100), Some(30));
     }
 }

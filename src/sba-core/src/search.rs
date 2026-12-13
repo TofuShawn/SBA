@@ -7,5 +7,8 @@
 //! former `search::` path valid.
 
 pub use crate::runner::{play_game, GameOutcome};
-pub use crate::tree::{distribution, terminal_value, Evaluator};
-pub use crate::wave::{search_position, SearchLimits, DEFAULT_BATCH_SIZE, VIRTUAL_LOSS};
+pub use crate::tree::{distribution, policy_priors, terminal_value, Evaluator};
+pub use crate::wave::{
+    best_move_from_children, search_position, search_position_full, ChildStat, SearchLimits,
+    DEFAULT_BATCH_SIZE, VIRTUAL_LOSS,
+};

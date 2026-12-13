@@ -298,6 +298,41 @@ impl SbaGame {
         }
         planes
     }
+
+    /// Construct a validated game directly from bitboard parts (FFI/server boundary).
+    pub fn from_parts(
+        px: [u16; 9],
+        po: [u16; 9],
+        mx: u16,
+        mo: u16,
+        current: u8,
+        active: i32,
+    ) -> Result<SbaGame, String> {
+        if current > 1 {
+            return Err(format!("invalid current player: {current}"));
+        }
+        if !(-1..9).contains(&active) {
+            return Err(format!("invalid active macro: {active}"));
+        }
+        if (mx | mo) & !FULL9 != 0 || (mx & mo) != 0 {
+            return Err(String::from("invalid macro bitmasks"));
+        }
+        if px
+            .iter()
+            .zip(po.iter())
+            .any(|(&x, &o)| ((x | o) & !FULL9) != 0 || (x & o) != 0)
+        {
+            return Err(String::from("invalid micro bitmasks"));
+        }
+        Ok(SbaGame {
+            px,
+            po,
+            mx,
+            mo,
+            current,
+            active,
+        })
+    }
 }
 
 /// The canonical raw result: X_WINS / O_WINS / DRAW / ONGOING; the public
@@ -332,26 +367,10 @@ pub extern "C" fn sba_game_load(st: *const SbaState) -> *mut SbaGame {
         return std::ptr::null_mut();
     }
     let st = unsafe { &*st };
-    if st.current > 1
-        || !(-1..9).contains(&st.active)
-        || (st.mx | st.mo) & !FULL9 != 0
-        || (st.mx & st.mo) != 0
-        || st
-            .px
-            .iter()
-            .zip(st.po.iter())
-            .any(|(&x, &o)| ((x | o) & !FULL9) != 0 || (x & o) != 0)
-    {
+    let Ok(game) = SbaGame::from_parts(st.px, st.po, st.mx, st.mo, st.current, st.active) else {
         return std::ptr::null_mut();
-    }
-    let g = Box::into_raw(Box::new(SbaGame {
-        px: st.px,
-        po: st.po,
-        mx: st.mx,
-        mo: st.mo,
-        current: st.current,
-        active: st.active,
-    }));
+    };
+    let g = Box::into_raw(Box::new(game));
     handle_track(g);
     g
 }

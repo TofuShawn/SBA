@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand};
 use rand::{Rng, SeedableRng};
 use sba_core::net::{infer_arch, AzNet};
 use sba_core::{default_device, search, worker, DefaultBackend};
+use std::io::{BufRead, Write};
 
 #[derive(Parser)]
 struct Cli {
@@ -48,6 +49,31 @@ enum Cmd {
         #[arg(long, default_value_t = search::DEFAULT_BATCH_SIZE)]
         batch_size: usize,
     },
+    /// Persistent JSONL stdin/stdout server for inference & single-position search.
+    Serve {
+        #[arg(long)]
+        weights: std::path::PathBuf,
+    },
+}
+
+fn load_worker_model(
+    weights: &std::path::Path,
+) -> (
+    AzNet<DefaultBackend>,
+    <DefaultBackend as burn::tensor::backend::Backend>::Device,
+    usize,
+    usize,
+) {
+    let bytes = std::fs::read(weights)
+        .unwrap_or_else(|e| fail(&format!("cannot read weights {}: {e}", weights.display())));
+    let device = default_device();
+    let (channels, blocks) =
+        infer_arch(&bytes).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
+    let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
+    model
+        .try_load_safetensors(&bytes, &device)
+        .unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
+    (model, device, channels, blocks)
 }
 
 fn fail(message: &str) -> ! {
@@ -109,18 +135,7 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
         }
     }
 
-    let bytes = std::fs::read(weights)
-        .unwrap_or_else(|e| fail(&format!("cannot read weights {}: {e}", weights.display())));
-    let device = default_device();
-    let model = {
-        let (channels, blocks) =
-            infer_arch(&bytes).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
-        let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
-        model
-            .try_load_safetensors(&bytes, &device)
-            .unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
-        model
-    };
+    let (model, device, _channels, _blocks) = load_worker_model(weights);
 
     let (mut handle, _stats) = worker::spawn(model, device);
     let limits = search::SearchLimits {
@@ -142,6 +157,173 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
     );
 }
 
+fn parse_u16_9(val: Option<&serde_json::Value>, name: &str) -> Result<[u16; 9], String> {
+    let arr = val
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| format!("missing or non-array field '{name}'"))?;
+    if arr.len() != 9 {
+        return Err(format!("field '{name}' must have length 9"));
+    }
+    let mut out = [0u16; 9];
+    for (i, item) in arr.iter().enumerate() {
+        let n = item
+            .as_u64()
+            .ok_or_else(|| format!("non-integer element in '{name}[{i}]'"))?;
+        out[i] = u16::try_from(n).map_err(|_| format!("out-of-range u16 in '{name}[{i}]'"))?;
+    }
+    Ok(out)
+}
+
+fn game_from_json(v: &serde_json::Value) -> Result<sba_game::SbaGame, String> {
+    let px = parse_u16_9(v.get("px"), "px")?;
+    let po = parse_u16_9(v.get("po"), "po")?;
+    let mx = v
+        .get("mx")
+        .and_then(|x| x.as_u64())
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or_else(|| String::from("invalid 'mx'"))?;
+    let mo = v
+        .get("mo")
+        .and_then(|x| x.as_u64())
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or_else(|| String::from("invalid 'mo'"))?;
+    let current = v
+        .get("current")
+        .and_then(|x| x.as_u64())
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(|| String::from("invalid 'current'"))?;
+    let active = v
+        .get("active")
+        .and_then(|x| x.as_i64())
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or_else(|| String::from("invalid 'active'"))?;
+    sba_game::SbaGame::from_parts(px, po, mx, mo, current, active)
+}
+
+fn handle_serve_request(
+    req: &serde_json::Value,
+    handle: &mut worker::WorkerHandle,
+) -> Result<serde_json::Value, String> {
+    let op = req
+        .get("op")
+        .and_then(|x| x.as_str())
+        .ok_or_else(|| String::from("missing 'op'"))?;
+    match op {
+        "ping" => Ok(serde_json::json!({ "ok": true })),
+        "priors" => {
+            let game = game_from_json(req)?;
+            let priors = search::policy_priors(&game, handle)?;
+            let serialized = priors.map(|items| {
+                items
+                    .into_iter()
+                    .map(|(k, p)| serde_json::json!([k, p]))
+                    .collect::<Vec<_>>()
+            });
+            Ok(serde_json::json!({ "ok": true, "priors": serialized }))
+        }
+        "search" => {
+            let game = game_from_json(req)?;
+            if game.is_over() {
+                return Ok(serde_json::json!({
+                    "ok": true,
+                    "move": null,
+                    "value": 0.0,
+                    "counts": [],
+                }));
+            }
+            let sims = req
+                .get("sims")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(800);
+            let c_puct = req
+                .get("c_puct")
+                .and_then(|x| x.as_f64())
+                .map(|v| v as f32)
+                .unwrap_or(1.5);
+            let batch_size = req
+                .get("batch_size")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(search::DEFAULT_BATCH_SIZE);
+            let min_visit_floor = req
+                .get("min_visit_floor")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(5);
+            let min_visit_divisor = req
+                .get("min_visit_divisor")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(100);
+            if sims == 0 {
+                let mv = game.legal().into_iter().next();
+                return Ok(serde_json::json!({
+                    "ok": true,
+                    "move": mv,
+                    "value": 0.0,
+                    "counts": [],
+                }));
+            }
+            let limits = search::SearchLimits {
+                sims,
+                c_puct,
+                dirichlet_eps: 0.0,
+                batch_size,
+            };
+            let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+            let (stats, value) = search::search_position_full(game, handle, &limits, &mut rng)?;
+            let mv =
+                search::best_move_from_children(&stats, sims, min_visit_floor, min_visit_divisor)
+                    .or_else(|| game.legal().into_iter().next());
+            let counts = stats
+                .into_iter()
+                .map(|c| serde_json::json!([c.move_code, c.visits]))
+                .collect::<Vec<_>>();
+            Ok(serde_json::json!({
+                "ok": true,
+                "move": mv,
+                "value": value,
+                "counts": counts,
+            }))
+        }
+        other => Err(format!("unknown op '{other}'")),
+    }
+}
+
+fn cmd_serve(weights: &std::path::Path) {
+    let (model, device, channels, blocks) = load_worker_model(weights);
+    let (mut handle, _stats) = worker::spawn(model, device);
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let ready = serde_json::json!({
+        "type": "ready",
+        "channels": channels,
+        "blocks": blocks,
+    });
+    if writeln!(out, "{ready}").is_err() || out.flush().is_err() {
+        return;
+    }
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<serde_json::Value>(trimmed) {
+            Ok(req) => match handle_serve_request(&req, &mut handle) {
+                Ok(v) => v,
+                Err(msg) => serde_json::json!({ "ok": false, "error": msg }),
+            },
+            Err(e) => serde_json::json!({ "ok": false, "error": format!("bad json: {e}") }),
+        };
+        if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
+            break;
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     match cli.cmd {
@@ -157,5 +339,6 @@ fn main() {
             sims,
             batch_size,
         } => cmd_search(&weights, &moves, sims, batch_size),
+        Cmd::Serve { weights } => cmd_serve(&weights),
     }
 }
