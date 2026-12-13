@@ -66,6 +66,7 @@ _LIB_PATH = _LIB_PATHS[0]
 
 _LIB = None
 _TRIED = False
+_LOAD_LOCK = threading.Lock()
 
 # Module-local indirection, same reason as cengine._cdll: a test that fakes
 # the C engine's loader must not be able to reach this module through the
@@ -126,70 +127,71 @@ class SbaState(ctypes.Structure):
 
 def _load():
     global _LIB, _TRIED, _LIB_PATH
-    if _TRIED:
-        return _LIB
-    _TRIED = True
-    for path in _LIB_PATHS:
-        if os.path.isfile(path):
-            _LIB_PATH = path
-            break
-    else:
-        return None
-    try:
-        lib = _cdll(_LIB_PATH)
-        lib.sba_game_abi.argtypes = []
-        lib.sba_game_abi.restype = ctypes.c_int32
-        lib.sba_game_new.argtypes = []
-        lib.sba_game_new.restype = ctypes.c_void_p
-        lib.sba_game_load.argtypes = [ctypes.POINTER(SbaState)]
-        lib.sba_game_load.restype = ctypes.c_void_p
-        lib.sba_game_clone.argtypes = [ctypes.c_void_p]
-        lib.sba_game_clone.restype = ctypes.c_void_p
-        lib.sba_game_free.argtypes = [ctypes.c_void_p]
-        lib.sba_game_free.restype = None
-        lib.sba_game_apply.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
-        lib.sba_game_apply.restype = ctypes.c_int32
-        lib.sba_game_result.argtypes = [ctypes.c_void_p]
-        lib.sba_game_result.restype = ctypes.c_int32
-        lib.sba_game_macro_open.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-        lib.sba_game_macro_open.restype = ctypes.c_int32
-        lib.sba_game_legal.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.c_int32,
-        ]
-        lib.sba_game_legal.restype = ctypes.c_int32
-        lib.sba_game_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbaState)]
-        lib.sba_game_state.restype = None
-        lib.sba_game_serialize.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.POINTER(ctypes.c_int32),
-        ]
-        lib.sba_game_serialize.restype = ctypes.c_int32
-        lib.sba_game_planes.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]
-        lib.sba_game_planes.restype = ctypes.c_int32
-        lib.sba_game_clone_apply.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_int32,
-            ctypes.c_int32,
-            ctypes.POINTER(ctypes.c_int32),
-        ]
-        lib.sba_game_clone_apply.restype = ctypes.c_void_p
-        if lib.sba_game_abi() != ABI:
+    with _LOAD_LOCK:
+        if _TRIED:
+            return _LIB
+        _TRIED = True
+        for path in _LIB_PATHS:
+            if os.path.isfile(path):
+                _LIB_PATH = path
+                break
+        else:
             return None
-        _LIB = lib
-    except OSError:
-        _LIB = None
-    except AttributeError:
-        # a library that loads but does not export the ABI surface (a stub,
-        # an older build, or a test double) must land in the same "no engine"
-        # state as a missing file — otherwise the exception escapes while
-        # _TRIED is already True and the module is poisoned for the process.
-        _LIB = None
-    return _LIB
+        try:
+            lib = _cdll(_LIB_PATH)
+            lib.sba_game_abi.argtypes = []
+            lib.sba_game_abi.restype = ctypes.c_int32
+            lib.sba_game_new.argtypes = []
+            lib.sba_game_new.restype = ctypes.c_void_p
+            lib.sba_game_load.argtypes = [ctypes.POINTER(SbaState)]
+            lib.sba_game_load.restype = ctypes.c_void_p
+            lib.sba_game_clone.argtypes = [ctypes.c_void_p]
+            lib.sba_game_clone.restype = ctypes.c_void_p
+            lib.sba_game_free.argtypes = [ctypes.c_void_p]
+            lib.sba_game_free.restype = None
+            lib.sba_game_apply.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
+            lib.sba_game_apply.restype = ctypes.c_int32
+            lib.sba_game_result.argtypes = [ctypes.c_void_p]
+            lib.sba_game_result.restype = ctypes.c_int32
+            lib.sba_game_macro_open.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            lib.sba_game_macro_open.restype = ctypes.c_int32
+            lib.sba_game_legal.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.c_int32,
+            ]
+            lib.sba_game_legal.restype = ctypes.c_int32
+            lib.sba_game_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbaState)]
+            lib.sba_game_state.restype = None
+            lib.sba_game_serialize.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+            ]
+            lib.sba_game_serialize.restype = ctypes.c_int32
+            lib.sba_game_planes.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]
+            lib.sba_game_planes.restype = ctypes.c_int32
+            lib.sba_game_clone_apply.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_int32),
+            ]
+            lib.sba_game_clone_apply.restype = ctypes.c_void_p
+            if lib.sba_game_abi() != ABI:
+                return None
+            _LIB = lib
+        except OSError:
+            _LIB = None
+        except AttributeError:
+            # a library that loads but does not export the ABI surface (a stub,
+            # an older build, or a test double) must land in the same "no engine"
+            # state as a missing file — otherwise the exception escapes while
+            # _TRIED is already True and the module is poisoned for the process.
+            _LIB = None
+        return _LIB
 
 
 def available():
@@ -202,9 +204,11 @@ def reset_cache():
     the module keeps a one-shot `_TRIED` flag, so without this a test could
     only ever see whatever the process loaded first."""
     global _LIB, _TRIED, _LIB_PATH
-    _LIB = None
-    _TRIED = False
-    _LIB_PATH = _LIB_PATHS[0]
+    _flush_handles()
+    with _LOAD_LOCK:
+        _LIB = None
+        _TRIED = False
+        _LIB_PATH = _LIB_PATHS[0]
 
 
 class RustUltimateGame:
@@ -241,11 +245,14 @@ class RustUltimateGame:
         h = getattr(self, "_h", None)
         if not h:
             return
+        lock = globals().get("_FREE_LOCK")
         queue = globals().get("_DEAD_HANDLES")
-        if queue is None:  # interpreter teardown already dropped the module
+        if lock is None or queue is None:  # interpreter teardown already dropped the module
             return
-        queue.append(h)
-        if len(queue) >= _FREE_BATCH:
+        with lock:
+            queue.append(h)
+            flush = len(queue) >= _FREE_BATCH
+        if flush:
             _flush_handles()
 
     @classmethod

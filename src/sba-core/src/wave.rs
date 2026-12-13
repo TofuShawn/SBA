@@ -180,10 +180,10 @@ pub fn search_position(
         .iter()
         .map(|c| (c.move_code, c.visits))
         .collect();
-    // z = _root_value: visit-weighted mean of children Q (0.0 if none)
+    // z = _root_value: visit-weighted mean of root side-to-move Q (-child.wins / child.visits)
     let (tot_v, tot) = root.children.iter().fold((0.0f32, 0.0f32), |(v, n), c| {
         if c.visits > 0.0 {
-            (v + c.visits * (c.wins / c.visits), n + c.visits)
+            (v + c.visits * (-c.wins / c.visits), n + c.visits)
         } else {
             (v, n)
         }
@@ -232,8 +232,8 @@ mod tests {
             let want = if *k < 3 { 1.0 } else { 0.0 };
             assert_eq!(*v, want, "child {k} visits");
         }
-        // z = visit-weighted mean of children Q: (1.0 + -1.0 + 0.5) / 3
-        assert!((z - 0.5 / 3.0).abs() < 1e-6, "z {z}");
+        // z = visit-weighted mean of root-frame Q: -(1.0 + -1.0 + 0.5) / 3
+        assert!((z + 0.5 / 3.0).abs() < 1e-6, "z {z}");
     }
 
     /// Wave shape on the fresh 81-legal board (budget 200, batch 256) mirrors python:

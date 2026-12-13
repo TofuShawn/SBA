@@ -55,9 +55,21 @@ def test_root_value_weighted_mean():
         mover = None
 
         def __init__(self):
-            self.children = [FakeChild(10, 8.0), FakeChild(5, 2.0), FakeChild(0, 0.0)]
+            # SearchNode.wins is stored in the child's (opponent's) frame
+            self.children = [FakeChild(10, -8.0), FakeChild(5, -2.0), FakeChild(0, 0.0)]
 
     v = alphazero._root_value(FakeRoot())
     expected = (10 * 0.8 + 5 * 0.4) / 15
     assert abs(v - expected) < 1e-9
     assert alphazero._root_value(type("R", (), {"children": []})()) == 0.0
+
+    # End-to-end sanity: a side with an immediate winning move must get a
+    # positive root value (not inverted to negative).
+    from core.game import EMPTY, X, O, NormalGame
+
+    g = NormalGame()
+    g.board = [X, X, EMPTY, O, O, EMPTY, EMPTY, EMPTY, EMPTY]
+    g.current = X
+    net = alphazero.AZNet(3, channels=8, blocks=1).to(alphazero.DEVICE)
+    root, _ = alphazero.mcts_search(g, net, budget=32, batch_size=8)
+    assert alphazero._root_value(root) > 0.5

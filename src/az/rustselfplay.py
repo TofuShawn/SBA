@@ -69,7 +69,7 @@ def load_records(dir_path):
         z = d["z"].reshape(-1)
         games.append(
             (
-                [torch.as_tensor(np.ascontiguousarray(s)) for s in states],
+                [torch.as_tensor(s) for s in states],
                 [np.asarray(p, dtype=np.float32) for p in policy],
                 [float(v) for v in z],
             )
@@ -412,17 +412,26 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
     deadline = time.monotonic() + timeout
     abort = threading.Event()
     specs = [args] if procs <= 1 else _partition_round(args, procs)
-    watchers = [
-        _ProcWatch(
-            [exe, *build_round_cmd(spec)],
-            spec.games,
-            deadline,
-            abort,
-            popen,
-            first_game=spec.start_idx,
-        )
-        for spec in specs
-    ]
+    watchers = []
+    try:
+        for spec in specs:
+            watchers.append(  # noqa: PERF401 - preserve partial watchers for cleanup on error
+                _ProcWatch(
+                    [exe, *build_round_cmd(spec)],
+                    spec.games,
+                    deadline,
+                    abort,
+                    popen,
+                    first_game=spec.start_idx,
+                )
+            )
+    except Exception:
+        abort.set()
+        for w in watchers:
+            with contextlib.suppress(Exception):
+                w.proc.kill()
+                w.proc.wait()
+        raise
 
     results = [None] * len(watchers)
 
