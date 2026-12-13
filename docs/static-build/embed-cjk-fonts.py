@@ -27,6 +27,7 @@ import html as html_mod
 import io
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 try:
@@ -81,15 +82,21 @@ def used_characters(html_text: str) -> str:
 def static_instance(vf_path: Path, weight: int, tmpdir: Path) -> Path:
     """把 variable font 固定成指定字重的 static TTF。"""
     font = ttLib.TTFont(str(vf_path))
-    axes = {a.axisTag: a for a in font["fvar"].axes}
-    loc = {"wght": weight} if "wght" in axes else {}
+    inst = None
     try:
-        inst = instancer.instantiateVariableFont(font, loc, inplace=False, updateFontNames=True)
-    except TypeError:  # 舊版簽名
-        inst = instancer.instantiateVariableFont(font, loc, inplace=False)
-    out = tmpdir / f"{vf_path.stem}-w{weight}.ttf"
-    inst.save(str(out))
-    return out
+        axes = {a.axisTag: a for a in font["fvar"].axes}
+        loc = {"wght": weight} if "wght" in axes else {}
+        try:
+            inst = instancer.instantiateVariableFont(font, loc, inplace=False, updateFontNames=True)
+        except TypeError:  # 舊版簽名
+            inst = instancer.instantiateVariableFont(font, loc, inplace=False)
+        out = tmpdir / f"{vf_path.stem}-w{weight}.ttf"
+        inst.save(str(out))
+        return out
+    finally:
+        if inst is not None:
+            inst.close()
+        font.close()
 
 
 def subset_woff2(ttf_path: Path, text: str, tmpdir: Path) -> tuple[bytes, str]:
@@ -103,22 +110,25 @@ def subset_woff2(ttf_path: Path, text: str, tmpdir: Path) -> tuple[bytes, str]:
     opts.notdef_outline = True
     opts.drop_tables += ["DSIG"]
     font = subset.load_font(str(ttf_path), opts)
-    sub = subset.Subsetter(opts)
-    sub.populate(text=text)
-    sub.subset(font)
-    buf = io.BytesIO()
-    opts.flavor = "woff2"
-    font.flavor = "woff2"
-    font.save(buf)
-    family = ""
-    for rec in font["name"].names:
-        if rec.nameID == 1:
-            try:
-                family = rec.toUnicode()
-            except Exception:
-                pass
-            break
-    return buf.getvalue(), family
+    try:
+        sub = subset.Subsetter(opts)
+        sub.populate(text=text)
+        sub.subset(font)
+        buf = io.BytesIO()
+        opts.flavor = "woff2"
+        font.flavor = "woff2"
+        font.save(buf)
+        family = ""
+        for rec in font["name"].names:
+            if rec.nameID == 1:
+                try:
+                    family = rec.toUnicode()
+                except Exception:
+                    pass
+                break
+        return buf.getvalue(), family
+    finally:
+        font.close()
 
 
 def main() -> int:
@@ -133,60 +143,76 @@ def main() -> int:
     args = ap.parse_args()
 
     weights = [int(w) for w in args.weights.split(",") if w.strip()]
+    safe_label = re.sub(r"[^0-9A-Za-z_-]", "", args.label) or "SBA"
     html_text = args.src.read_text(encoding="utf-8")
     chars = used_characters(html_text)
     print(f"輸入 {args.src.name}｜擷取字元 {len(chars)} 個（含常用區段）")
 
-    tmpdir = Path(args.tmp) if args.tmp else args.dst.parent
-    tmpdir.mkdir(parents=True, exist_ok=True)
     faces: list[str] = []
     total = 0
-    for kind, path, css_name in (("serif", Path(args.serif), f"{args.label} Serif TC"),
-                                 ("sans", Path(args.sans), f"{args.label} Sans TC")):
-        if not path.exists():
-            print(f"  [SKIP] 找不到 {path}")
-            continue
-        for weight in weights:
-            ttf = static_instance(path, weight, tmpdir)
-            data, family = subset_woff2(ttf, chars, tmpdir)
-            b64 = base64.b64encode(data).decode("ascii")
-            total += len(b64)
-            print(f"  ✓ {kind:5s} w{weight}  {path.name} → {len(data)/1024:7.1f} KiB "
-                  f"(base64 {len(b64)/1024:7.1f} KiB)  內部名={family or '?'}")
-            faces.append(
-                "@font-face{font-family:'%s';font-style:normal;font-weight:%d;font-display:block;"
-                "src:url(data:font/woff2;base64,%s) format('woff2')}" % (css_name, weight, b64)
-            )
+    serif_path = Path(args.serif)
+    sans_path = Path(args.sans)
+    same_font = (
+        serif_path.exists() and sans_path.exists() and serif_path.resolve() == sans_path.resolve()
+    )
+    entries = (
+        (("cjk", serif_path, f"{safe_label} CJK"),)
+        if same_font
+        else (
+            ("serif", serif_path, f"{safe_label} Serif TC"),
+            ("sans", sans_path, f"{safe_label} Sans TC"),
+        )
+    )
+    serif_css = f"{safe_label} CJK" if same_font else f"{safe_label} Serif TC"
+    sans_css = f"{safe_label} CJK" if same_font else f"{safe_label} Sans TC"
 
-    css = "<style>\n/* 內嵌 CJK（實例化＋子集化）：%s */\n%s\n" % (args.label, "\n".join(faces))
+    with tempfile.TemporaryDirectory() as auto_tmp:
+        tmpdir = Path(args.tmp) if args.tmp else Path(auto_tmp)
+        tmpdir.mkdir(parents=True, exist_ok=True)
+        for kind, path, css_name in entries:
+            if not path.exists():
+                print(f"  [SKIP] 找不到 {path}")
+                continue
+            for weight in weights:
+                ttf = static_instance(path, weight, tmpdir)
+                data, family = subset_woff2(ttf, chars, tmpdir)
+                b64 = base64.b64encode(data).decode("ascii")
+                total += len(b64)
+                print(
+                    f"  ✓ {kind:5s} w{weight}  {path.name} → {len(data) / 1024:7.1f} KiB "
+                    f"(base64 {len(b64) / 1024:7.1f} KiB)  內部名={family or '?'}"
+                )
+                faces.append(
+                    "@font-face{font-family:'%s';font-style:normal;font-weight:%d;font-display:block;"
+                    "src:url(data:font/woff2;base64,%s) format('woff2')}" % (css_name, weight, b64)
+                )
+
+    css = "<style>\n/* 內嵌 CJK（實例化＋子集化）：%s */\n%s\n" % (safe_label, "\n".join(faces))
     css += """
 /* 正文：英文 Times New Roman＋中文宋體（內嵌） */
 body, .page, .page p, .page li, .page td, .page th, .page .sub, .page .small, .page .cap,
 .page .tbl-cap, .page .meta, .page .eq, .page .formula, .page blockquote {
-  font-family: "Times New Roman", "%(label)s Serif TC", "Source Han Serif TC", "Noto Serif TC", "PMingLiU", serif !important;
+  font-family: "Times New Roman", "%(serif_css)s", "Source Han Serif TC", "Noto Serif TC", "PMingLiU", serif !important;
 }
 /* 標題：英文 Times New Roman Bold＋中文黑體（內嵌） */
 .page h1, .page h2, .page h3, .page h4, .page h5, .page h6, .page .kicker, .page .toc h2,
 .page .callout .t, .page .chip {
-  font-family: "Times New Roman", "%(label)s Sans TC", "Source Han Sans TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif !important;
+  font-family: "Times New Roman", "%(sans_css)s", "Source Han Sans TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif !important;
   font-weight: 700;
 }
 code, pre, .kbd, .page code, .page pre {
   font-family: Consolas, "Cascadia Mono", "Courier New", monospace !important;
 }
 </style>
-""" % {"label": args.label}
+""" % {"serif_css": serif_css, "sans_css": sans_css}
 
     i = html_text.index("</head>")
     args.dst.parent.mkdir(parents=True, exist_ok=True)
     args.dst.write_text(html_text[:i] + css + html_text[i:], encoding="utf-8")
-    print(f"\n輸出 {args.dst}｜HTML {args.dst.stat().st_size/1024/1024:.2f} MiB"
-          f"（內嵌字型 base64 共 {total/1024/1024:.2f} MiB）")
-    for leftover in tmpdir.glob("*-w*.ttf"):
-        try:  # Windows 上檔案可能仍被 fontTools 握著，清不掉不影響輸出
-            leftover.unlink(missing_ok=True)
-        except OSError:
-            pass
+    print(
+        f"\n輸出 {args.dst}｜HTML {args.dst.stat().st_size / 1024 / 1024:.2f} MiB"
+        f"（內嵌字型 base64 共 {total / 1024 / 1024:.2f} MiB）"
+    )
     return 0
 
 

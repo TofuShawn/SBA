@@ -111,7 +111,6 @@ def page_count(pdf: Path) -> int:
 def stamp_footer(doc_pdf: Path, overlay_pdf: Path, out_pdf: Path) -> int:
     from pypdf import PdfReader, PdfWriter
 
-    doc = PdfReader(str(doc_pdf))
     overlay = PdfReader(str(overlay_pdf))
     # pypdf 7: merge into a writer-attached page — clone_from gives every
     # page a writer home, so merge_page never touches an orphan page
@@ -129,7 +128,7 @@ def stamp_footer(doc_pdf: Path, overlay_pdf: Path, out_pdf: Path) -> int:
 def doc_title(html_path: Path) -> str:
     text = html_path.read_text(encoding="utf-8", errors="ignore")
     m = re.search(r"<title>(.*?)</title>", text, flags=re.S | re.I)
-    title = re.sub(r"\s+", " ", m.group(1)).strip() if m else html_path.stem
+    title = html_mod.unescape(re.sub(r"\s+", " ", m.group(1)).strip()) if m else html_path.stem
     for sep in ("—", " - ", " · "):
         if sep in title:
             title = title.split(sep)[0].strip()
