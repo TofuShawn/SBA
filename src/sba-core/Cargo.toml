@@ -40,7 +40,7 @@ bytemuck = "1"
 # Dirichlet noise (rand_distr) — 0.8/0.4 lines to match the sketch APIs
 # (Rng::gen, Dirichlet::new(&[f64]) -> Vec<f64>).
 rand = "0.8"
-rand_distr = "0.4"
+rand_distr = "0.5"
 # sba_selfplay: clap derive for the exe contract, serde_json for the JSONL
 # event stream (and records.rs's deterministic metadata splice), sha2 for
 # the weights_sha fingerprint in the start event and record metadata.
