@@ -185,12 +185,8 @@ def az_engines_in(session):
     """
     mode = session.get("mode")
     if mode == "pvc":
-        # the computer sits on O unless it was given the first move
-        return (
-            [session.get("ai_x")]
-            if session.get("first_player") == "computer"
-            else [session.get("ai_o")]
-        )
+        # side_types() always reads the computer engine from ai_o regardless of first_player
+        return [session.get("ai_o")]
     if mode == "cvc":
         return [session.get("ai_x"), session.get("ai_o")]
     return []
@@ -515,7 +511,8 @@ def _flag_value(name, default, args):
     try:
         return int(raw)
     except ValueError:
-        print("invalid value for --%s: %r" % (name, raw), file=sys.stderr)
+        flag = name if name.startswith("--") else f"--{name}"
+        print("invalid value for %s: %r" % (flag, raw), file=sys.stderr)
         raise SystemExit(2) from None
 
 
@@ -654,7 +651,9 @@ def bench(
         print(f"{'A':<14}{'B':<14}{'A wins':>7}{'draws':>6}{'B wins':>7}{'A score%':>9}")
         print("-" * 57)
         for a, b, aw, dw, bw, pct_cell in rows:
-            print(f"{a:<14}{b:<14}{aw:7d}{dw:6d}{bw:7d}{float(pct_cell[0][:-1]):8.1f}%")
+            print(
+                f"{a:<14}{b:<14}{int(aw):7d}{int(dw):6d}{int(bw):7d}{float(pct_cell[0][:-1]):8.1f}%"
+            )
     return 0
 
 
@@ -757,7 +756,9 @@ def main(argv=None):
         # Ultimate needs both libraries before the first position exists; Normal
         # only needs the C engine for the Minimax/MCTS families, so Basic vs
         # Random must still run in a bare checkout.
-        if game_type == "ultimate" and (not rustbridge.available() or not cengine.available()):
+        if game_type == "ultimate" and (
+            not rustbridge.available() or not cengine.available(engine=True)
+        ):
             print(native_report()["text"], file=sys.stderr)
             return 2
         sys.exit(

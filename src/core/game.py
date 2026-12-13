@@ -88,6 +88,8 @@ class NormalGame:
         mover, so `current` is not meaningful once is_over().
         """
         _assert_playable(self)
+        if not isinstance(index, int) or isinstance(index, bool) or not (0 <= index < 9):
+            raise ValueError("cell out of range")
         if self.board[index] != EMPTY:
             raise ValueError("cell is occupied")
         self.board[index] = self.current

@@ -14,11 +14,11 @@ from engines.cbridge import _C_PREV, _TREE_REUSE_LOCK, _c_search_opts, _ce
 from analysis.tablebase import _board_key, build_tablebase
 
 
-def blocks_immediate_win(game, move):
+def blocks_immediate_win(game, move, _cells=None):
     opp = O if game.current == X else X
     if isinstance(move, tuple):  # ultimate moves are (macro, cell) — Normal moves are ints
         m, idx = move
-        cells = game.micro[m]
+        cells = _cells if _cells is not None else game.micro[m]
     else:
         idx = move
         cells = game.board
@@ -44,11 +44,12 @@ def reason_for_move(game, move):
     apply_move(g, move)
     if g.result() == player:
         return "Win"
-    if blocks_immediate_win(game, move):
+    micro_cells = game.micro[move[0]] if isinstance(move, tuple) else None
+    if blocks_immediate_win(game, move, _cells=micro_cells):
         return "Block"
     if isinstance(move, tuple):  # ultimate moves are (macro, cell) — Normal moves are ints
-        m, i = move
-        if i == 4 and game.micro[m][4] == EMPTY:
+        _m, i = move
+        if i == 4 and micro_cells[4] == EMPTY:
             return "Center"
         return "Search"
     if count_threats(g.board, player) >= 2:
