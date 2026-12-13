@@ -110,3 +110,38 @@ def test_pages_build_and_render_offscreen():
         "footer_lbl",
     ):
         assert getattr(page, attr) is not None, attr
+
+
+def test_ikb_board_layers_read_on_white_paper():
+    """Under IKB the plate, empty tiles and played tiles each paint their
+    own color — the board reads as a surface on the white page — and the
+    routed chunk carries its Klein-blue brackets."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    from ui import qtui
+
+    saved = qtui.PAL
+    qtui.PAL = qtui.PALETTE["IKB"]
+    try:
+        w = qtui.BoardWidget()
+        w.resize(450, 450)
+        _midgame_board(w)  # X at (0,0), O at (0,4), routed into macro 4
+        img = w.grab().toImage()
+        _, cell, ox, oy = w._grid()
+
+        def center(m, i):
+            mr, mc = divmod(m, 3)
+            r = w._cell_rect(mr * 3 + i // 3, mc * 3 + i % 3, cell, ox, oy)
+            return int(r.left()) + 2, int(r.top()) + 2  # corner: off the stroke
+
+        ikb = qtui.PAL
+        assert img.pixelColor(int(ox) - 4, int(oy) - 4) == QColor(ikb["plate"])
+        assert img.pixelColor(*center(8, 8)) == QColor(ikb["cell_empty"])
+        assert img.pixelColor(*center(0, 0)) == QColor(ikb["cell_filled"])
+        # the routed chunk is framed by Klein-blue targeting brackets
+        frame = w._macro_rect(4, cell, ox, oy).adjusted(-2.5, -2.5, 2.5, 2.5)
+        px = round(frame.left() - 0.5)  # the pixel column centered on the pen
+        assert img.pixelColor(px, int(frame.top()) + 5) == QColor(ikb["active_outline"])
+    finally:
+        qtui.PAL = saved

@@ -439,6 +439,12 @@ PALETTE = {
         "btn_disabled_pen": "#A8ADB4",
         "btn_disabled_bg": "#E4E6E9",
         "btn_disabled_text": "#8B9096",
+        "btn_wipe_edge": "#8A8400",
+        "x_ink": "#242424",
+        "o_ink": "#A29A00",
+        "page_contour": "#17111111",
+        "page_watermark": "#16111111",
+        "page_rule": "#00000000",
     },
     "DARK": {
         "backdrops": True,
@@ -490,31 +496,39 @@ PALETTE = {
         "btn_disabled_pen": "#2a2a2a",
         "btn_disabled_bg": "#1c1c1c",
         "btn_disabled_text": "#6a6a6a",
+        "btn_wipe_edge": "#FFFA00",
+        "x_ink": "#F7F7F7",
+        "o_ink": "#FFFA00",
+        "page_contour": "#17EDEDED",
+        "page_watermark": "#16EDEDED",
+        "page_rule": "#00000000",
     },
     # IKB: white paper, black ink, International Klein Blue for every
     # element, 水洗藍 for X and yellow for O. Pure yellow is 1.07:1 on
     # white, so the O strokes take a deep gold while the O fills keep the
-    # bright one.
+    # bright one. The board sits on a blue-grey plate so its white tiles
+    # read as a surface of their own against the white page and cards;
+    # played tiles take a faint tint, the macro rules a dark slate.
     "IKB": {
         "backdrops": False,
         "x": "#7EA6E0",
         "o": "#D4A400",
         "cell_empty": "#FFFFFF",
-        "cell_filled": "#EDF1F9",
-        "macro_active": "#0F002FA7",
+        "cell_filled": "#F1F4FB",
+        "macro_active": "#17002FA7",
         "active_outline": "#002FA7",
-        "macro_won_x": "#2E7EA6E0",
-        "macro_won_o": "#24D4A400",
-        "grid_line": "#D5DCEA",
-        "macro_line": "#8FA2CC",
+        "macro_won_x": "#387EA6E0",
+        "macro_won_o": "#30D4A400",
+        "grid_line": "#C9D3E6",
+        "macro_line": "#5E6E93",
         "flash": "#002FA7",
         "win_fill_x": "#7EA6E0",
         "win_fill_o": "#FFD60A",
         "win_mark": "#0B0B0C",
         "win_accent": "#002FA7",
         "win_accent_mark": "#FFFFFF",
-        "plate": "#EEF2FA",
-        "frame": "#9FB0D4",
+        "plate": "#DFE6F3",
+        "frame": "#8FA2CC",
         "deck_base": "#FFFFFF",
         "deck_ink": "#0B0B0C",
         "bar_bg": "#002FA7",
@@ -542,7 +556,19 @@ PALETTE = {
         "btn_hatch": "#AEB8CC",
         "btn_disabled_pen": "#C5CCD9",
         "btn_disabled_bg": "#F1F3F7",
-        "btn_disabled_text": "#8A91A0",
+        "btn_disabled_text": "#737B8C",
+        # a white keyline inside the Klein-blue wipe: a hovered button on
+        # the Klein-blue command bar would otherwise melt into the bar
+        "btn_wipe_edge": "#FFFFFF",
+        # text-weight side colors: 水洗藍 is 2.5:1 and the gold 2.1:1 on
+        # white, too faint for the status glyph and the win-rate readout
+        "x_ink": "#2F5FA8",
+        "o_ink": "#8A6A00",
+        # gallery ground (no survey images): Klein-blue contours, watermark
+        # and the architectural rule/tick layer; alpha 0 turns a layer off
+        "page_contour": "#2E002FA7",
+        "page_watermark": "#1F002FA7",
+        "page_rule": "#38002FA7",
     },
 }
 
@@ -689,6 +715,24 @@ class ChamferButton(QPushButton):
             x += 6
         p.restore()
 
+    @staticmethod
+    def _paint_wipe(p, path, clip):
+        """The signal wipe over `clip`, then a 1px keyline just inside the
+        outline (btn_wipe_edge, clipped to the path). In DARK/LIGHT the
+        keyline is the signal itself and vanishes; IKB draws it white so a
+        hovered button on the Klein-blue command bar keeps its edge."""
+        p.save()
+        p.setClipRect(clip)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(PAL["btn_signal"]))
+        p.drawPath(path)
+        if PAL["btn_wipe_edge"] != PAL["btn_signal"]:
+            p.setClipPath(path, Qt.IntersectClip)
+            p.setPen(QPen(QColor(PAL["btn_wipe_edge"]), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        p.restore()
+
     def paintEvent(self, e):
         p = QPainter(self)
         w, h = self.width(), self.height()
@@ -732,12 +776,7 @@ class ChamferButton(QPushButton):
             p.drawPath(path)
 
         if wipe > 0.0:
-            p.save()
-            p.setClipRect(QRectF(0, 0, w * wipe, h))
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(PAL["btn_signal"]))
-            p.drawPath(path)
-            p.restore()
+            self._paint_wipe(p, path, QRectF(0, 0, w * wipe, h))
 
         text_color = (
             PAL["btn_text_wipe"]
@@ -780,11 +819,15 @@ _QSS_FALLBACK = (
 
 
 def _load_qss(theme=None):
+    """The theme sheet as text. `url(@static/...)` in a sheet names an
+    asset under static/ (the IKB chevrons); QSS resolves relative urls
+    against the process cwd, so the token becomes an absolute path here."""
     name = _QSS_FILES.get(theme or ACTIVE_THEME, "endfield.qss")
     path = os.path.join(ROOT, "static", name)
     try:
         with open(path, encoding="utf-8") as fh:
-            return fh.read()
+            static = os.path.join(ROOT, "static").replace(os.sep, "/")
+            return fh.read().replace("@static/", static + "/")
     except OSError:
         if name != "endfield.qss":
             log.warning("%s not found at %s; falling back to endfield.qss", name, path)
@@ -1433,6 +1476,7 @@ class EndfieldPage(QWidget):
             self._paint_backdrop(painter, pix)
         else:
             self._paint_contours(painter)
+            self._paint_rules(painter)
             if self.GIANT_TEXT:
                 self._paint_giant(painter)
         painter.end()
@@ -1487,30 +1531,61 @@ class EndfieldPage(QWidget):
         painter.drawPixmap(0, 0, cached)
 
     def _paint_contours(self, painter):
-        """endfield contour: small open arcs in two corners only,
-        ink at 9% — never closed rings across the page."""
+        """endfield contour: small open arcs in two corners only, in the
+        page_contour ink (page ink at 9% for DARK/LIGHT, Klein blue for
+        IKB) — never closed rings across the page."""
         w, h = self.width(), self.height()
         if w < 200 or h < 200:
             return
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setBrush(Qt.NoBrush)
-        ink = QColor(PAL["deck_ink"])
-        ink.setAlpha(23)
-        painter.setPen(QPen(ink, 1))
+        painter.setPen(QPen(QColor(PAL["page_contour"]), 1))
         for cx, cy, start in ((0, 0, 0), (w, h, 1800)):
             for i in range(4):
                 r = 70 + i * 34
                 rect = QRectF(cx - r, cy - r, r * 2, r * 2)
                 painter.drawArc(rect, start, 95 * 16)  # open, never closed
 
+    RULE_INSET = 6.0  # the gallery rule's distance from the page edge
+    RULE_STEP = 24  # minor tick pitch; every fifth tick is a major one
+
+    def _paint_rules(self, painter):
+        """Architectural drawing layer for the plain (non-backdrop) ground:
+        a coordinate ruler on the left and bottom edges and crop marks in
+        the two free corners, in the page_rule ink. Hairlines in the page
+        margin only — nothing crosses the content. page_rule is fully
+        transparent in DARK and LIGHT, so only IKB draws it."""
+        ink = QColor(PAL["page_rule"])
+        w, h = self.width(), self.height()
+        if ink.alpha() == 0 or w < 200 or h < 200:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, False)  # crisp 1px
+        painter.setPen(QPen(ink, 1))
+        painter.setBrush(Qt.NoBrush)
+        x0, y1 = self.RULE_INSET, h - 1 - self.RULE_INSET
+        for k, y in enumerate(range(int(y1), 0, -self.RULE_STEP)):
+            painter.drawLine(QPointF(x0, y), QPointF(x0 + (9 if k % 5 == 0 else 4), y))
+        for k, x in enumerate(range(int(x0), w, self.RULE_STEP)):
+            painter.drawLine(QPointF(x, y1), QPointF(x, y1 - (9 if k % 5 == 0 else 4)))
+        self._paint_crop_marks(painter, w, h)
+        painter.restore()
+
+    def _paint_crop_marks(self, painter, w, h):
+        """Printer's crop marks in the top-right and bottom-right corners
+        (the left and bottom edges carry the ruler)."""
+        m, arm = self.RULE_INSET, 14.0
+        for cx, cy, dy in ((w - 1 - m, m, 1), (w - 1 - m, h - 1 - m, -1)):
+            painter.drawLine(QPointF(cx - arm, cy), QPointF(cx, cy))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
+
     def _paint_giant(self, painter):
         w, h = self.width(), self.height()
         font = _display_font(int(min(w, h) * 0.30))
         path = QPainterPath()
         path.addText(QPointF(w * 0.05, h * 0.62), font, self.GIANT_TEXT)
-        ink = QColor(PAL["deck_ink"])  # a hollow watermark in the page ink
-        ink.setAlpha(22)
-        painter.setPen(QPen(ink, 1))
+        # a hollow watermark: page ink for DARK/LIGHT, Klein blue for IKB
+        painter.setPen(QPen(QColor(PAL["page_watermark"]), 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawPath(path)
 
@@ -1814,8 +1889,13 @@ class GamePage(EndfieldPage):
 
     @staticmethod
     def _mark_sheet(player):
-        """The 20px side glyph beside the status text, in that side's color."""
-        return f"color: {PAL['x'] if player == X else PAL['o']}; font-size: 20px; font-weight: 700;"
+        """The 20px side glyph beside the status text, in that side's
+        text-weight color (x_ink / o_ink: the board strokes are too pale
+        for a glyph on IKB's white paper)."""
+        return (
+            f"color: {PAL['x_ink'] if player == X else PAL['o_ink']};"
+            " font-size: 20px; font-weight: 700;"
+        )
 
     def _build_command_bar(self):
         """the command bar — brand block, transport, step field, dual clock,
@@ -2843,7 +2923,7 @@ class GamePage(EndfieldPage):
         segs = [f'<span style="color:{PAL["deck_ink"]};">✕ {rx:.0%}</span>']
         if rd >= 0.005:
             segs.append(f'<span style="color:{PAL["hatch_text"]};">= {rd:.0%}</span>')
-        segs.append(f'<span style="color:{PAL["o"]};">○ {ro:.0%}</span>')
+        segs.append(f'<span style="color:{PAL["o_ink"]};">○ {ro:.0%}</span>')
         self.analysis_pct.setText(" · ".join(segs))
         if not items:
             self.analysis_list.addItem(t("No moves to analyze", "沒有可分析的棋步"))

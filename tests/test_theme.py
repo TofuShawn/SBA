@@ -258,3 +258,228 @@ def test_board_reads_the_theme_at_paint_time():
     assert plate() == QColor(qtui.PALETTE["DARK"]["plate"])
     qtui.PAL = qtui.PALETTE["IKB"]
     assert plate() == QColor(qtui.PALETTE["IKB"]["plate"])
+
+
+# -- IKB polish: tokens, sheet coverage, gallery ground ----------------------
+
+
+def _luminance(hex_color):
+    """WCAG relative luminance of a #RRGGBB literal."""
+    rgb = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast(a, b):
+    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_ikb_board_surfaces_are_layered():
+    """On white paper the board needs its own ground: the plate is not the
+    page, empty tiles are not the plate, played tiles are not empty ones,
+    and the macro rules out-weigh the micro grid."""
+    ikb = qtui.PALETTE["IKB"]
+    surfaces = {ikb[k] for k in ("deck_base", "plate", "cell_filled")}
+    assert len(surfaces) == 3
+    assert ikb["cell_empty"] != ikb["plate"]
+    assert ikb["cell_filled"] != ikb["cell_empty"]
+    assert _contrast(ikb["macro_line"], ikb["plate"]) >= 3.0
+    assert _contrast(ikb["macro_line"], ikb["plate"]) > _contrast(ikb["grid_line"], ikb["plate"])
+    # the draw segment of the win bar (macro_line) separates from X
+    assert _contrast(ikb["macro_line"], ikb["x"]) >= 2.0
+
+
+def test_ikb_text_colors_read_on_paper():
+    """Status glyph and win-rate readout use the text-weight side colors —
+    the board strokes (水洗藍 2.5:1, gold 2.1:1) are too faint for text."""
+    ikb = qtui.PALETTE["IKB"]
+    for key in ("x_ink", "o_ink", "deck_ink", "hatch_text"):
+        assert _contrast(ikb[key], ikb["deck_base"]) >= 4.5, key
+    # command bar: white labels, the clock digits (signal / muted) and the
+    # clock's side glyphs on Klein blue (glyphs: the 3:1 non-text floor)
+    for key in ("bar_ink", "bar_signal", "bar_muted"):
+        assert _contrast(ikb[key], ikb["bar_bg"]) >= 4.5, key
+    for key in ("x", "o"):
+        assert _contrast(ikb[key], ikb["bar_bg"]) >= 3.0, key
+    assert _contrast(ikb["btn_signal"], ikb["btn_bg"]) >= 4.5  # primary text
+    assert _contrast(ikb["btn_text_wipe"], ikb["btn_signal"]) >= 4.5  # hover
+    assert _contrast(ikb["badge_ink"], ikb["badge_bg"]) >= 4.5  # byo_tag
+
+
+@pytest.mark.parametrize("name", ["DARK", "LIGHT"])
+def test_polish_tokens_leave_dark_and_light_untouched(name):
+    """The tokens IKB introduced resolve, in DARK and LIGHT, to exactly what
+    those skins painted before: the side colors, an invisible wipe keyline,
+    the page ink at 23/22 alpha, and no rule layer."""
+    from PySide6.QtGui import QColor
+
+    _qapp()
+    pal = qtui.PALETTE[name]
+    assert (pal["x_ink"], pal["o_ink"]) == (pal["x"], pal["o"])
+    assert pal["btn_wipe_edge"] == pal["btn_signal"]
+    contour, watermark = QColor(pal["deck_ink"]), QColor(pal["deck_ink"])
+    contour.setAlpha(23)
+    watermark.setAlpha(22)
+    assert QColor(pal["page_contour"]) == contour
+    assert QColor(pal["page_watermark"]) == watermark
+    assert QColor(pal["page_rule"]).alpha() == 0
+
+
+def test_ikb_sheet_covers_every_settings_widget():
+    """No IKB widget falls back to OS chrome: spin boxes with their buttons
+    and arrows, the scroll viewport, the combo arrow and the checked
+    indicators all carry rules — and every corner stays square."""
+    qss = qtui._load_qss("IKB")
+    for selector in (
+        "QSpinBox {",
+        "QSpinBox:focus",
+        "QSpinBox:disabled",
+        "QSpinBox::up-button",
+        "QSpinBox::down-button",
+        "QSpinBox::up-arrow",
+        "QSpinBox::down-arrow",
+        "QScrollArea {",
+        "qt_scrollarea_viewport",
+        "QComboBox::down-arrow",
+        "QCheckBox::indicator:checked",
+        "QRadioButton::indicator:checked",
+        "QCheckBox::indicator:checked:disabled",
+        "QSlider::handle:horizontal:focus",
+        "QListWidget:focus",
+    ):
+        assert selector in qss, selector
+    radii = re.findall(r"border-radius:\s*([^;]+);", qss)
+    assert radii and all(r.strip() in ("0", "0px") for r in radii)
+    # @static/ resolves to an absolute path, and every chevron it names exists
+    assert "@static/" not in qss
+    urls = re.findall(r"url\(([^)]+)\)", qss)
+    assert urls
+    for url in urls:
+        assert os.path.isfile(url), url
+
+
+def test_ikb_settings_page_renders_its_controls(_config_file):
+    """Offscreen under IKB: the spin box draws its rule and its button
+    column inside it, a checked switch draws the blue core with a paper
+    gap — and a live switch back to DARK takes all of it away."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    assert qtui.set_theme("IKB") is True
+    settings = qtui.SettingsPage()
+    settings.resize(1000, 760)
+    settings.grab()  # lays the page out and polishes every child
+    spin = settings.workers_spin
+    img = spin.grab().toImage()
+    w, h = img.width(), img.height()
+    assert img.pixelColor(0, h // 2) == QColor("#B9C6E0")  # the rule
+    assert img.pixelColor(w - 1, 2) == QColor("#B9C6E0")  # buttons sit inside
+    assert img.pixelColor(w - 4, 3) == QColor("#F6F8FC")  # up-button ground
+
+    cb = next(iter(settings._checks.values()))
+    cb.setChecked(True)
+    core = _blue_box(cb.grab().toImage())
+    assert core is not None, "no Klein-blue indicator drawn"
+    left, top, right, bottom = core
+    cimg = cb.grab().toImage()
+    mid = (top + bottom) // 2
+    assert cimg.pixelColor(left + 1, mid) != QColor("#002FA7")  # the paper gap
+    assert cimg.pixelColor((left + right) // 2, mid) == QColor("#002FA7")
+    cb.setChecked(False)
+    assert _blue_box(cb.grab().toImage()) is None
+
+    assert qtui.set_theme("DARK") is True
+    assert spin.grab().toImage().pixelColor(0, h // 2) != QColor("#B9C6E0")
+
+
+def _blue_box(img):
+    """Bounding box of the pure #002FA7 pixels, or None."""
+    from PySide6.QtGui import QColor
+
+    blue = QColor("#002FA7")
+    hits = [
+        (x, y)
+        for y in range(img.height())
+        for x in range(min(img.width(), 40))  # the indicator leads the row
+        if img.pixelColor(x, y) == blue
+    ]
+    if not hits:
+        return None
+    xs, ys = [p[0] for p in hits], [p[1] for p in hits]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _rules_image(page, name):
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    qtui.PAL = qtui.PALETTE[name]
+    img = QImage(page.width(), page.height(), QImage.Format_ARGB32)
+    img.fill(QColor("#FFFFFF"))
+    p = QPainter(img)
+    page._paint_rules(p)
+    p.end()
+    return img
+
+
+def test_ikb_gallery_rules_paint_only_in_ikb():
+    """The ruler ticks and crop marks are an IKB layer: Klein blue in the
+    page margin under IKB, nothing at all under DARK or LIGHT."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    page = qtui.MenuPage()
+    page.resize(900, 700)
+    inset = int(page.RULE_INSET)
+    ikb = _rules_image(page, "IKB")
+    tick = ikb.pixelColor(inset, page.height() - 1 - inset)  # ruler origin
+    assert tick != QColor("#FFFFFF") and tick.blue() > tick.red()
+    crop = ikb.pixelColor(page.width() - 1 - inset, inset)  # top-right mark
+    assert crop != QColor("#FFFFFF")
+    for name in ("DARK", "LIGHT"):
+        blank = _rules_image(page, name)
+        assert blank.pixelColor(inset, page.height() - 1 - inset) == QColor("#FFFFFF")
+        assert blank.pixelColor(page.width() - 1 - inset, inset) == QColor("#FFFFFF")
+
+
+def test_ikb_chamfer_wipe_keeps_its_edge():
+    """A hovered button is a Klein-blue block; IKB draws a white keyline
+    inside its outline so it does not melt into the Klein-blue command bar.
+    DARK's keyline is the signal itself — the yellow wipe is unchanged."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    btn = qtui.ChamferButton("GO")
+    btn.resize(120, 40)
+    btn._wipe = 1.0
+    for name, edge in (("IKB", "#FFFFFF"), ("DARK", "#FFFA00")):
+        qtui.PAL = qtui.PALETTE[name]
+        img = btn.grab().toImage()
+        assert img.pixelColor(0, 20) == QColor(edge), name  # the edge pixel
+        assert img.pixelColor(30, 20) == QColor(qtui.PAL["btn_signal"]), name
+
+
+def test_ikb_pages_render_and_switch_back_live(_config_file):
+    """Menu, Settings and an open game render under IKB with the IKB text
+    colors baked in, and a live switch back to DARK re-bakes them."""
+    _qapp()
+    from session.SBA import new_session
+
+    assert qtui.set_theme("IKB") is True
+    menu, settings, game = qtui.MenuPage(), qtui.SettingsPage(), qtui.GamePage()
+    for page, size in ((menu, (900, 700)), (settings, (900, 700)), (game, (1200, 800))):
+        page.resize(*size)
+    game.start_session(new_session())
+    shots = {id(p): p.grab().toImage() for p in (menu, settings, game)}
+    assert all(not img.isNull() for img in shots.values())
+    ikb = qtui.PALETTE["IKB"]
+    assert ikb["x_ink"] in game.status_mark.styleSheet()
+    game.render_analysis([], (0.4, 0.2, 0.4))
+    assert ikb["o_ink"] in game.analysis_pct.text()
+
+    assert qtui.set_theme("DARK") is True
+    dark = qtui.PALETTE["DARK"]
+    assert dark["x_ink"] in game.status_mark.styleSheet()
+    assert game.byo_tag.styleSheet() == qtui.GamePage._tag_sheet()
+    assert menu.grab().toImage() != shots[id(menu)]
+    assert settings.grab().toImage() != shots[id(settings)]
