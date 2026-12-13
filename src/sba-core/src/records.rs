@@ -83,7 +83,12 @@ impl GameRecord {
         out.extend_from_slice(&blob[8 + header_len..]);
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("g{game_idx:05}.safetensors"));
-        fs::write(&path, &out).map_err(|e| e.to_string())?;
+        let tmp = dir.join(format!(".g{game_idx:05}.{}.tmp", std::process::id()));
+        fs::write(&tmp, &out).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            e.to_string()
+        })?;
         Ok(path)
     }
 }
@@ -101,8 +106,25 @@ pub fn read_record(path: &Path) -> Result<GameRecord, String> {
         .unwrap_or_default();
     let f32s = |name: &str| -> Result<Vec<f32>, String> {
         let v = st.tensor(name).map_err(|e| e.to_string())?;
-        assert_eq!(v.dtype(), safetensors::Dtype::F32, "{name}");
-        Ok(bytemuck::cast_slice(v.data()).to_vec())
+        if v.dtype() != safetensors::Dtype::F32 {
+            return Err(format!(
+                "tensor {name} has dtype {:?}, expected F32",
+                v.dtype()
+            ));
+        }
+        let data = v.data();
+        if !data.len().is_multiple_of(4) {
+            return Err(format!(
+                "tensor {name} byte length {} not divisible by 4",
+                data.len()
+            ));
+        }
+        Ok(data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect())
     };
     Ok(GameRecord {
         meta: RecordMeta {

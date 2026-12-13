@@ -92,12 +92,14 @@ fn search_wave(
     rng: &mut dyn RngCore,
 ) -> Result<(), String> {
     let mut iterations: u32 = 0;
+    let mut batch: Vec<Vec<usize>> = Vec::with_capacity(limits.batch_size);
+    let mut queued: HashSet<Vec<usize>> = HashSet::with_capacity(limits.batch_size);
     while iterations < limits.sims {
         // ---- selection: up to batch_size leaves under virtual loss -------
         // A child-index path identifies a node here: the tree shape is frozen until
         // the batch's expansion, so path equality is id equality.
-        let mut batch: Vec<Vec<usize>> = Vec::new();
-        let mut queued: HashSet<Vec<usize>> = HashSet::new();
+        batch.clear();
+        queued.clear();
         while iterations < limits.sims && batch.len() < limits.batch_size {
             // descend read-only, recording the path and terminality
             let (path, terminal) = {
@@ -118,13 +120,13 @@ fn search_wave(
             if !terminal && queued.contains(&path) {
                 break; // every reachable leaf is already queued: evaluate now
             }
-            queued.insert(path.clone());
-            add_virtual_loss(root, &path);
             iterations += 1;
             if terminal {
                 let value = terminal_value(node_at(root, &path).state.result());
-                backprop_wave(root, &path, value);
+                backprop(root, &path, value);
             } else {
+                queued.insert(path.clone());
+                add_virtual_loss(root, &path);
                 batch.push(path);
             }
         }
@@ -142,7 +144,7 @@ fn search_wave(
                     batch.len()
                 ));
             }
-            for (path, (logits, value)) in batch.into_iter().zip(replies) {
+            for (path, (logits, value)) in batch.drain(..).zip(replies) {
                 let probs = softmax81(&logits);
                 // virtual stats OFF (:350-353) before the real stats
                 // accumulate (:354-359) — then expand in full (:416-439)

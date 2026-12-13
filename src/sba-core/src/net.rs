@@ -93,7 +93,7 @@ impl<B: Backend> AzNet<B> {
         }
         let p = relu(self.pol_bn.forward(self.pol_conv.forward(x.clone())));
         let p = self.pol_fc.forward(p.flatten(1, 3));
-        let v = relu(self.val_bn.forward(self.val_conv.forward(x.clone())));
+        let v = relu(self.val_bn.forward(self.val_conv.forward(x)));
         let flat = v.flatten(1, 3);
         // Two N=32 matmuls instead of one N=64: the wgpu cmma matmul loses ~1e-2 on
         // N in {64, 128, 256}, breaking the 1e-5 parity; N=32 is exact.
@@ -110,92 +110,141 @@ impl<B: Backend> AzNet<B> {
     /// Torch names map 1:1 onto the fields above; BN `running_*` stats ride
     /// through `RunningState::from_record` (eval mode uses them, exactly
     /// like torch `.eval()`).
-    pub fn load_safetensors(&mut self, bytes: &[u8], device: &B::Device) {
-        let st = SafeTensors::deserialize(bytes).expect("safetensors parse");
-        let get = |name: &str| -> (Vec<f32>, Vec<usize>) {
+    pub fn try_load_safetensors(&mut self, bytes: &[u8], device: &B::Device) -> Result<(), String> {
+        let st = SafeTensors::deserialize(bytes).map_err(|e| format!("safetensors parse: {e}"))?;
+        let get = |name: &str| -> Result<(Vec<f32>, Vec<usize>), String> {
             let view = st
                 .tensor(name)
-                .unwrap_or_else(|_| panic!("missing weight: {name}"));
-            assert_eq!(view.dtype(), safetensors::Dtype::F32, "{}", name);
-            let f32s: &[f32] = bytemuck::cast_slice(view.data());
-            (f32s.to_vec(), view.shape().to_vec())
+                .map_err(|_| format!("missing weight: {name}"))?;
+            if view.dtype() != safetensors::Dtype::F32 {
+                return Err(format!(
+                    "weight {name} has dtype {:?}, expected F32",
+                    view.dtype()
+                ));
+            }
+            let data = view.data();
+            if !data.len().is_multiple_of(4) {
+                return Err(format!(
+                    "weight {name} byte length {} not divisible by 4",
+                    data.len()
+                ));
+            }
+            let f32s = data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect();
+            Ok((f32s, view.shape().to_vec()))
         };
-        let t4 = |name: &str, device: &B::Device| -> Tensor<B, 4> {
-            let (v, s) = get(name);
-            Tensor::from_data(TensorData::new(v, shape(&s)), device)
+        let t4 = |name: &str, device: &B::Device| -> Result<Tensor<B, 4>, String> {
+            let (v, s) = get(name)?;
+            if s.len() != 4 {
+                return Err(format!("weight {name} rank {} != 4", s.len()));
+            }
+            Ok(Tensor::from_data(TensorData::new(v, shape(&s)), device))
         };
-        let t2 = |name: &str, device: &B::Device| -> Tensor<B, 2> {
-            let (v, s) = get(name);
-            Tensor::from_data(TensorData::new(v, shape(&s)), device)
+        let t2 = |name: &str, device: &B::Device| -> Result<Tensor<B, 2>, String> {
+            let (v, s) = get(name)?;
+            if s.len() != 2 {
+                return Err(format!("weight {name} rank {} != 2", s.len()));
+            }
+            Ok(Tensor::from_data(TensorData::new(v, shape(&s)), device))
         };
-        let t1 = |name: &str, device: &B::Device| -> Tensor<B, 1> {
-            let (v, s) = get(name);
-            Tensor::from_data(TensorData::new(v, shape(&s)), device)
+        let t1 = |name: &str, device: &B::Device| -> Result<Tensor<B, 1>, String> {
+            let (v, s) = get(name)?;
+            if s.len() != 1 {
+                return Err(format!("weight {name} rank {} != 1", s.len()));
+            }
+            Ok(Tensor::from_data(TensorData::new(v, shape(&s)), device))
         };
-        let lin_bias = |name: &str, device: &B::Device| -> Option<Param<Tensor<B, 1>>> {
-            Some(Param::from_tensor(t1(name, device)))
-        };
-        let bn = |m: &mut BatchNorm<B, 2>, p: &str, device: &B::Device| {
-            m.gamma = Param::from_tensor(t1(&format!("{p}.weight"), device));
-            m.beta = Param::from_tensor(t1(&format!("{p}.bias"), device));
+        let lin_bias =
+            |name: &str, device: &B::Device| -> Result<Option<Param<Tensor<B, 1>>>, String> {
+                Ok(Some(Param::from_tensor(t1(name, device)?)))
+            };
+        let bn = |m: &mut BatchNorm<B, 2>, p: &str, device: &B::Device| -> Result<(), String> {
+            m.gamma = Param::from_tensor(t1(&format!("{p}.weight"), device)?);
+            m.beta = Param::from_tensor(t1(&format!("{p}.bias"), device)?);
             m.running_mean = RunningState::from_record(Param::from_tensor(t1(
                 &format!("{p}.running_mean"),
                 device,
-            )));
+            )?));
             m.running_var = RunningState::from_record(Param::from_tensor(t1(
                 &format!("{p}.running_var"),
                 device,
-            )));
+            )?));
+            Ok(())
         };
 
-        self.conv_in.weight = Param::from_tensor(t4("conv_in.weight", device));
-        self.conv_in.bias = Some(Param::from_tensor(t1("conv_in.bias", device)));
-        bn(&mut self.bn_in, "bn_in", device);
+        self.conv_in.weight = Param::from_tensor(t4("conv_in.weight", device)?);
+        self.conv_in.bias = Some(Param::from_tensor(t1("conv_in.bias", device)?));
+        bn(&mut self.bn_in, "bn_in", device)?;
         for (i, block) in self.blocks.iter_mut().enumerate() {
             let p = format!("blocks.{i}");
-            block.conv1.weight = Param::from_tensor(t4(&format!("{p}.conv1.weight"), device));
-            block.conv1.bias = Some(Param::from_tensor(t1(&format!("{p}.conv1.bias"), device)));
-            bn(&mut block.bn1, &format!("{p}.bn1"), device);
-            block.conv2.weight = Param::from_tensor(t4(&format!("{p}.conv2.weight"), device));
-            block.conv2.bias = Some(Param::from_tensor(t1(&format!("{p}.conv2.bias"), device)));
-            bn(&mut block.bn2, &format!("{p}.bn2"), device);
+            block.conv1.weight = Param::from_tensor(t4(&format!("{p}.conv1.weight"), device)?);
+            block.conv1.bias = Some(Param::from_tensor(t1(&format!("{p}.conv1.bias"), device)?));
+            bn(&mut block.bn1, &format!("{p}.bn1"), device)?;
+            block.conv2.weight = Param::from_tensor(t4(&format!("{p}.conv2.weight"), device)?);
+            block.conv2.bias = Some(Param::from_tensor(t1(&format!("{p}.conv2.bias"), device)?));
+            bn(&mut block.bn2, &format!("{p}.bn2"), device)?;
         }
-        self.pol_conv.weight = Param::from_tensor(t4("pol_conv.weight", device));
-        self.pol_conv.bias = Some(Param::from_tensor(t1("pol_conv.bias", device)));
-        bn(&mut self.pol_bn, "pol_bn", device);
-        self.pol_fc.weight = Param::from_tensor(t2("pol_fc.weight", device).transpose());
-        self.pol_fc.bias = lin_bias("pol_fc.bias", device);
-        self.val_conv.weight = Param::from_tensor(t4("val_conv.weight", device));
-        self.val_conv.bias = Some(Param::from_tensor(t1("val_conv.bias", device)));
-        bn(&mut self.val_bn, "val_bn", device);
-        self.val_fc1.weight = Param::from_tensor(t2("val_fc1.weight", device).transpose());
-        self.val_fc1.bias = lin_bias("val_fc1.bias", device);
-        self.val_fc2.weight = Param::from_tensor(t2("val_fc2.weight", device).transpose());
-        self.val_fc2.bias = lin_bias("val_fc2.bias", device);
+        self.pol_conv.weight = Param::from_tensor(t4("pol_conv.weight", device)?);
+        self.pol_conv.bias = Some(Param::from_tensor(t1("pol_conv.bias", device)?));
+        bn(&mut self.pol_bn, "pol_bn", device)?;
+        self.pol_fc.weight = Param::from_tensor(t2("pol_fc.weight", device)?.transpose());
+        self.pol_fc.bias = lin_bias("pol_fc.bias", device)?;
+        self.val_conv.weight = Param::from_tensor(t4("val_conv.weight", device)?);
+        self.val_conv.bias = Some(Param::from_tensor(t1("val_conv.bias", device)?));
+        bn(&mut self.val_bn, "val_bn", device)?;
+        self.val_fc1.weight = Param::from_tensor(t2("val_fc1.weight", device)?.transpose());
+        self.val_fc1.bias = lin_bias("val_fc1.bias", device)?;
+        self.val_fc2.weight = Param::from_tensor(t2("val_fc2.weight", device)?.transpose());
+        self.val_fc2.bias = lin_bias("val_fc2.bias", device)?;
+        Ok(())
+    }
+
+    pub fn load_safetensors(&mut self, bytes: &[u8], device: &B::Device) {
+        self.try_load_safetensors(bytes, device)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// Load the safetensors blob. On a plain (non-autodiff) backend the BN
     /// layers run in inference mode automatically — no toggle required.
     pub fn from_safetensors(bytes: &[u8], device: &B::Device) -> Self {
-        let mut model = Self::new(device, 128, 5);
+        let (channels, blocks) = infer_arch(bytes).unwrap_or((128, 5));
+        let mut model = Self::new(device, channels, blocks);
         model.load_safetensors(bytes, device);
         model
     }
 }
 
-/// Raw f32 helper for the parity checks (shape verified by the caller).
+/// Raw f32 helper for the parity checks (alignment-safe LE decoding).
 pub fn read_f32s(bytes: &[u8]) -> Vec<f32> {
-    bytemuck::cast_slice(bytes).to_vec()
+    assert!(
+        bytes.len().is_multiple_of(4),
+        "f32 byte slice length {} not divisible by 4",
+        bytes.len()
+    );
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
 }
 
 /// Architecture read off the safetensors header (conv_in.weight channels, one
 /// `blocks.{i}.conv1.weight` each); self-play blobs may be smaller than 128/5.
 pub fn infer_arch(bytes: &[u8]) -> Result<(usize, usize), String> {
     let st = SafeTensors::deserialize(bytes).map_err(|e| e.to_string())?;
-    let channels = st
+    let conv_in = st
         .tensor("conv_in.weight")
-        .map_err(|_| String::from("missing tensor: conv_in.weight"))?
-        .shape()[0];
+        .map_err(|_| String::from("missing tensor: conv_in.weight"))?;
+    let conv_shape = conv_in.shape();
+    if conv_shape.len() != 4 || conv_shape[0] == 0 {
+        return Err(format!("invalid conv_in.weight shape: {conv_shape:?}"));
+    }
+    let channels = conv_shape[0];
     let blocks = st
         .names()
         .iter()
@@ -208,6 +257,12 @@ pub fn infer_arch(bytes: &[u8]) -> Result<(usize, usize), String> {
         return Err(String::from(
             "blob looks like it has no residual blocks (no blocks.*.conv1.weight names)",
         ));
+    }
+    for i in 0..blocks {
+        let name = format!("blocks.{i}.conv1.weight");
+        if st.tensor(&name).is_err() {
+            return Err(format!("missing residual block tensor: {name}"));
+        }
     }
     Ok((channels, blocks))
 }

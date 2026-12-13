@@ -112,15 +112,15 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
     let bytes = std::fs::read(weights)
         .unwrap_or_else(|e| fail(&format!("cannot read weights {}: {e}", weights.display())));
     let device = default_device();
-    let model =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> AzNet<DefaultBackend> {
-            let (channels, blocks) =
-                infer_arch(&bytes).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
-            let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
-            model.load_safetensors(&bytes, &device);
-            model
-        }))
-        .unwrap_or_else(|_| fail("weights load failed (shape/name mismatch?)"));
+    let model = {
+        let (channels, blocks) =
+            infer_arch(&bytes).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
+        let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
+        model
+            .try_load_safetensors(&bytes, &device)
+            .unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
+        model
+    };
 
     let (mut handle, _stats) = worker::spawn(model, device);
     let limits = search::SearchLimits {
