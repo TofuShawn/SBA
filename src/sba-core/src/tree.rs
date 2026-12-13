@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The PUCT tree and the leaf-evaluation contract. Mirrors `src/alphazero.py`:
 //! the same PUCT formula (Q stored from the node's side to move, parent takes the
 //! negation), full expansion on first visit, per-ply backprop sign flips, root-only
@@ -34,36 +37,73 @@ pub fn terminal_value(result: i32) -> f32 {
 }
 
 /// Softmax over the 81 logits with max subtraction (numerically stable,
-/// matching torch's F.softmax path in the reference).
-pub(crate) fn softmax81(logits: &[f32]) -> Vec<f32> {
-    let m = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-    let e: Vec<f32> = logits.iter().map(|l| (l - m).exp()).collect();
-    let s: f32 = e.iter().sum();
-    e.iter().map(|v| v / s).collect()
+/// matching torch's F.softmax path in the reference). Sanitizes non-finite
+/// logits to uniform priors so NaN/+Inf cannot poison PUCT selection.
+pub(crate) fn softmax81(logits: &[f32]) -> [f32; 81] {
+    let mut out = [0.0f32; 81];
+    if logits.len() < 81 || logits[..81].iter().any(|l| !l.is_finite()) {
+        out.fill(1.0 / 81.0);
+        return out;
+    }
+    let m = logits[..81]
+        .iter()
+        .cloned()
+        .fold(f32::NEG_INFINITY, f32::max);
+    let mut s = 0.0f32;
+    for (dst, &l) in out.iter_mut().zip(&logits[..81]) {
+        let e = (l - m).exp();
+        *dst = e;
+        s += e;
+    }
+    if s > 0.0 && s.is_finite() {
+        for v in &mut out {
+            *v /= s;
+        }
+    } else {
+        out.fill(1.0 / 81.0);
+    }
+    out
 }
 
 /// Move-selection distribution: n = counts + 1e-8; temp <= 0.01 -> one-hot argmax
-/// (ties to the first move, np.argmax); else n^(1/temp) normalized. 81 entries
-/// indexed by move code, so it doubles as the record's policy plane.
+/// (ties to the first move, np.argmax); else max-normalized n^(1/temp) in f64
+/// so high visit counts with low temp never overflow f32 to +Inf/NaN.
 pub fn distribution(counts: &[(i32, f32)], temp: f32) -> Vec<f32> {
-    let n: Vec<f32> = counts.iter().map(|(_, v)| v + 1e-8).collect();
     let mut p = vec![0.0f32; 81];
+    if counts.is_empty() {
+        return p;
+    }
     if temp <= 0.01 {
         let (mut bi, mut bv) = (0usize, f32::NEG_INFINITY);
-        for (i, &v) in n.iter().enumerate() {
-            if v > bv {
-                bv = v;
+        for (i, &(_, v)) in counts.iter().enumerate() {
+            let nv = v + 1e-8;
+            if nv > bv {
+                bv = nv;
                 bi = i;
             }
         }
         p[counts[bi].0 as usize] = 1.0;
     } else {
-        for (i, &v) in n.iter().enumerate() {
-            p[counts[i].0 as usize] = v.powf(1.0 / temp);
+        let max_v = counts
+            .iter()
+            .map(|&(_, v)| (v as f64) + 1e-8)
+            .fold(0.0f64, f64::max)
+            .max(1e-12);
+        let inv_t = 1.0 / temp as f64;
+        let mut s = 0.0f64;
+        let mut weights = Vec::with_capacity(counts.len());
+        for &(_, v) in counts {
+            let w = (((v as f64) + 1e-8) / max_v).powf(inv_t);
+            s += w;
+            weights.push(w);
         }
-        let s: f32 = p.iter().sum();
-        for v in &mut p {
-            *v /= s;
+        let inv_s = if s > 0.0 && s.is_finite() {
+            1.0 / s
+        } else {
+            0.0
+        };
+        for (&(k, _), w) in counts.iter().zip(weights) {
+            p[k as usize] = (w * inv_s) as f32;
         }
     }
     p
@@ -128,7 +168,8 @@ pub(crate) fn expand_with_priors(
 ) -> Result<(), String> {
     let moves = node.state.legal();
     let n = moves.len();
-    let eta: Vec<f64> = if at_root {
+    let use_dirichlet = at_root && limits.dirichlet_eps > 0.0 && n > 0;
+    let eta: Vec<f64> = if use_dirichlet {
         if n == 1 {
             vec![1.0]
         } else {
@@ -145,7 +186,7 @@ pub(crate) fn expand_with_priors(
         .enumerate()
         .map(|(j, &k)| {
             let p = probs[k as usize];
-            let prior = if at_root {
+            let prior = if use_dirichlet {
                 (1.0 - limits.dirichlet_eps) * p + limits.dirichlet_eps * eta[j] as f32
             } else {
                 p
@@ -257,6 +298,10 @@ mod tests {
         assert!((d.iter().sum::<f32>() - 1.0).abs() < 1e-5);
         let d2 = distribution(&[(40, 5.0), (13, 3.0)], 1.0);
         assert!(d2[40] > d2[13]); // temp 1 keeps ordering, no explosion
+        let d_hi = distribution(&[(40, 800.0), (13, 100.0)], 0.05);
+        assert!(d_hi.iter().all(|v| v.is_finite()));
+        assert!((d_hi.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(distribution(&[], 1.0).iter().all(|&v| v == 0.0));
     }
 
     #[test]

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """把 docs/static 的 HTML 報告印成正式 A4 PDF，並蓋上頁腳「文件名稱 · 第 X / Y 頁」。
 
 原理（不需 JavaScript、不需 reportlab）：
@@ -108,7 +111,6 @@ def page_count(pdf: Path) -> int:
 def stamp_footer(doc_pdf: Path, overlay_pdf: Path, out_pdf: Path) -> int:
     from pypdf import PdfReader, PdfWriter
 
-    doc = PdfReader(str(doc_pdf))
     overlay = PdfReader(str(overlay_pdf))
     # pypdf 7: merge into a writer-attached page — clone_from gives every
     # page a writer home, so merge_page never touches an orphan page
@@ -126,7 +128,7 @@ def stamp_footer(doc_pdf: Path, overlay_pdf: Path, out_pdf: Path) -> int:
 def doc_title(html_path: Path) -> str:
     text = html_path.read_text(encoding="utf-8", errors="ignore")
     m = re.search(r"<title>(.*?)</title>", text, flags=re.S | re.I)
-    title = re.sub(r"\s+", " ", m.group(1)).strip() if m else html_path.stem
+    title = html_mod.unescape(re.sub(r"\s+", " ", m.group(1)).strip()) if m else html_path.stem
     for sep in ("—", " - ", " · "):
         if sep in title:
             title = title.split(sep)[0].strip()

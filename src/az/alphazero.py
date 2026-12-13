@@ -25,13 +25,15 @@ Maintenance notes:
 """
 
 import argparse
-import atexit
+from collections import deque
 import csv
 import math
 import os
 import queue
 import random
+import shutil
 import sys
+import tempfile
 import time
 
 # Pin MIOpen caches to the project disk: a slow TEMP drive makes the first
@@ -244,14 +246,20 @@ class SearchNode:
 
 class _CRootView:
     """Minimal root-like view over C MCTS stats so _root_value() consumes
-    the native search output unchanged (child.visits / child.wins)."""
+    the native search output unchanged (child.visits / child.wins).
+
+    C MCTS stores wins in [0, visits] from the mover's (root side-to-move)
+    perspective, whereas SearchNode stores wins in [-visits, visits] from
+    the child's (opponent) perspective. Convert to child-frame [-v, v]."""
 
     __slots__ = ("children",)
 
     def __init__(self, stats):
         from types import SimpleNamespace
 
-        self.children = [SimpleNamespace(visits=v, wins=w) for _m, v, w, _mo, _d in stats]
+        self.children = [
+            SimpleNamespace(visits=v, wins=-(2.0 * w - v)) for _m, v, w, _mo, _d in stats
+        ]
 
 
 @torch.no_grad()
@@ -328,9 +336,13 @@ def mcts_search(
                 states = states.repeat((reps,) + (1,) * (states.dim() - 1))
                 states = states[:batch_size]
             policies, values = model(states)
-            joined = torch.cat((F.softmax(policies, dim=1), values), dim=1).cpu().numpy()
-            probs_batch = joined[:n_real, :-1]
-            values_batch = joined[:n_real, -1]
+            joined = (
+                torch.cat((F.softmax(policies[:n_real], dim=1), values[:n_real]), dim=1)
+                .cpu()
+                .numpy()
+            )
+            probs_batch = joined[:, :-1]
+            values_batch = joined[:, -1]
             for (path, node), probs, value in zip(leaves, probs_batch, values_batch, strict=False):
                 backprop(path, float(value))
                 if node.untried:
@@ -413,7 +425,8 @@ def select_move(game, model, budget=800, temp=0.0, c_puct=1.5, batch_size=BATCH_
     model = model.to(DEVICE)  # callers may pass a CPU model
     root, counts = mcts_search(game, model, budget, c_puct, batch_size=batch_size)
     if not counts:
-        return random.choice(game.legal_moves())
+        legal = game.legal_moves()
+        return random.choice(legal) if legal else None
     moves = list(counts.keys())
     n = np.array([counts[m] for m in moves], dtype=np.float64)
     if temp <= 0.01:
@@ -468,10 +481,11 @@ def make_game(game_type):
 
 
 def _save_model(model, size, channels, blocks, path):
-    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    safe = writable_path(path)
+    os.makedirs(os.path.dirname(safe) or ".", exist_ok=True)
     torch.save(
         {"state_dict": model.state_dict(), "size": size, "channels": channels, "blocks": blocks},
-        path,
+        safe,
     )
 
 
@@ -633,14 +647,14 @@ def _augment_sample(state, target, t, size):
 def _root_value(root):
     """Mean value for the side to move, weighted by root children visits.
 
-    root.mover is None (its own wins only ever count draws), so the value is
-    derived from the children; each child's wins are recorded from the
-    perspective of the player who moved into it (= the side to move).
+    Each child's wins are recorded in the child's own side-to-move frame
+    (backprop flips sign per ply), so the root side-to-move's value for a
+    child is -child.wins / child.visits (same sign as SearchNode.best_child).
     """
     tot_v = tot = 0.0
     for child in root.children:
         if child.visits:
-            tot_v += child.visits * (child.wins / child.visits)
+            tot_v += child.visits * (-child.wins / child.visits)
             tot += child.visits
     return tot_v / tot if tot else 0.0
 
@@ -681,7 +695,6 @@ def self_play_game(
                     "stage-1 pure-MCTS self-play requires the native engine"
                     " (build it with `python dev.py build`)"
                 )
-                counts = {c.move: c.visits for c in root.children}
         value = _root_value(root)
         n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
         n = n + 1e-8
@@ -730,7 +743,6 @@ def _mp_worker_init(results_q):
         sink = open(safe_log, "w", buffering=1)  # noqa: SIM115
         sys.stdout = sink
         sys.stderr = sink
-        atexit.register(sink.close)
     except OSError as exc:
         # the sink is the only thing that keeps 8 workers from tearing
         # apart a fullscreen TUI; when it cannot be created say so on the
@@ -801,24 +813,36 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
     """
     model.train()
     total_loss = 0.0
+    weights = np.array([len(g[0]) for g in replay], dtype=np.float64)
+    w_sum = weights.sum()
+    if w_sum <= 0:
+        model.eval()
+        return 0.0
+    probs = weights / w_sum
+    n_games = len(replay)
     for _ in range(steps_per_game):
-        g_states, g_targets, g_zs = random.choice(replay)
-        n_pos = len(g_states)
-        # Fixed batch size (with replacement when a game is short) keeps one
+        # Fixed batch size (with replacement when replay is small) keeps one
         # tensor shape per process: MIOpen only looks up kernels once.
-        batch_idx = np.random.choice(n_pos, 128, replace=True)
-        states_batch = [g_states[i] for i in batch_idx]
-        targets_batch = [g_targets[i] for i in batch_idx]
-        if augment:
-            for j in range(len(batch_idx)):
+        # Weight game choice by position count so short games are not overweighted.
+        g_choices = np.random.choice(n_games, 128, replace=True, p=probs)
+        states_batch = []
+        targets_batch = []
+        zs_batch = []
+        for gi in g_choices:
+            g_states, g_targets, g_zs = replay[int(gi)]
+            pi = random.randrange(len(g_states))
+            st_i = g_states[pi]
+            tg_i = g_targets[pi]
+            if augment:
                 t = random.randrange(8)
                 if t:
-                    states_batch[j], targets_batch[j] = _augment_sample(
-                        states_batch[j], targets_batch[j], t, size
-                    )
+                    st_i, tg_i = _augment_sample(st_i, tg_i, t, size)
+            states_batch.append(st_i)
+            targets_batch.append(tg_i)
+            zs_batch.append(g_zs[pi])
         batch = torch.stack(states_batch).to(DEVICE)
         target = torch.stack([torch.as_tensor(tg) for tg in targets_batch]).to(DEVICE)
-        z = torch.tensor([g_zs[i] for i in batch_idx], dtype=torch.float32).to(DEVICE)
+        z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
         optimizer.zero_grad()
         pred_p, pred_v = model(batch)
         logp = F.log_softmax(pred_p, dim=1)
@@ -1025,7 +1049,7 @@ def train(cfg, ctx=None, hooks=None):
                     losses += 1
         return wins, draws, losses
 
-    replay = []
+    replay = deque(maxlen=replay_cap)
     # Self-play engine arbitration (Phase A): the rust exe when available
     # (or forced), the python paths otherwise. Announced once so the UI can
     # label the run; `workers` is the TUI's field value for BOTH engines
@@ -1179,91 +1203,98 @@ def train(cfg, ctx=None, hooks=None):
                 # first run_round call, reused by the retry so both calls of
                 # this round interpolate to the same end temperature)
                 temp_end = max(TEMP_MIN, 1.0 - (r_end - 1) / games)
-                out_dir = writable_path(os.path.join(logs_dir, "selfplay-%d" % time.time_ns()))
-                weights_path = writable_path(
-                    os.path.join(logs_dir, "selfplay-%d.safetensors" % time.time_ns())
-                )
-                export_safetensors(model, weights_path)
-                round_args = rustselfplay.RoundArgs(
-                    weights_path=weights_path,
-                    out_dir=out_dir,
-                    games=round_games_n,
-                    sims=sims,
-                    threads=workers,
-                    # spec §3.4: seed = --seed-base + game index. The exe adds
-                    # the round-local idx (sba_selfplay.rs), so each round
-                    # starts one past the previous round's last absolute game
-                    # index — no seed stream is ever replayed across rounds
-                    seed_base=(seed or 0) + (it - 1),
-                    temp_start=max(TEMP_MIN, 1.0 - (it - 1) / games),
-                    temp_end=temp_end,
-                    temp_min=TEMP_MIN,
-                    dirichlet_eps=dirichlet_eps,
-                )
-                res = rustselfplay.run_round(
-                    round_args,
-                    exe=exe,
-                    on_event=on_event,
-                    # round deadline, not a per-line gap: a legitimate large
-                    # round (games x 2min floor) is never falsely killed
-                    timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
-                    # K exe processes share the round (disjoint seed
-                    # ranges + record indices, merged watchdog) — the merged
-                    # round stays ONE round for the retry below, which
-                    # re-dispatches the missing games single-process
-                    procs=selfplay_procs,
-                )
-                # B4 temp truth: the exe's game_done events report each
-                # game's ACTUAL sampling temp; the CSV/event temp is that
-                # report (keyed by the round-game index the record names
-                # carry), never a Python recomputation of the schedule
-                round_temps = res.get("temps") or {}
-                if res["crashed"]:
-                    if on_event:
-                        on_event({"type": "worker_lost", "game": it})
-                    # one re-dispatch for the missing games (spec §5.4): a
-                    # fresh round dir, advanced seed base; records land
-                    # beside the first attempt's
-                    missing = round_games_n - res["games_done"]
-                    round_args = replace(
-                        round_args,
-                        out_dir=out_dir + "-retry",
-                        games=missing,
-                        seed_base=(seed or 0) + (it - 1) + res["games_done"],
-                        # Retry base is absolute: this round's completed games
-                        # already advanced, so the schedule point matches temp.
-                        temp_start=max(TEMP_MIN, 1.0 - (it - 1 + res["games_done"]) / games),
+                out_dir = writable_path(tempfile.mkdtemp(prefix=f"selfplay-r{it}-", dir=logs_dir))
+                weights_path = writable_path(os.path.join(out_dir, "weights.safetensors"))
+                retry_dir = out_dir + "-retry"
+                try:
+                    export_safetensors(model, weights_path)
+                    round_args = rustselfplay.RoundArgs(
+                        weights_path=weights_path,
+                        out_dir=out_dir,
+                        games=round_games_n,
+                        sims=sims,
+                        threads=workers,
+                        # spec §3.4: seed = --seed-base + game index. The exe adds
+                        # the round-local idx (sba_selfplay.rs), so each round
+                        # starts one past the previous round's last absolute game
+                        # index — no seed stream is ever replayed across rounds
+                        seed_base=(seed or 0) + (it - 1),
+                        temp_start=max(TEMP_MIN, 1.0 - (it - 1) / games),
+                        temp_end=temp_end,
+                        temp_min=TEMP_MIN,
+                        dirichlet_eps=dirichlet_eps,
                     )
                     res = rustselfplay.run_round(
                         round_args,
                         exe=exe,
                         on_event=on_event,
+                        # round deadline, not a per-line gap: a legitimate large
+                        # round (games x 2min floor) is never falsely killed
                         timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
+                        # K exe processes share the round (disjoint seed
+                        # ranges + record indices, merged watchdog) — the merged
+                        # round stays ONE round for the retry below, which
+                        # re-dispatches the missing games single-process
+                        procs=selfplay_procs,
                     )
-                    if res["crashed"]:
-                        raise RuntimeError("rust self-play died twice: %s" % res["stderr_tail"])
-                    retry_temps = res.get("temps") or {}
-                else:
+                    # B4 temp truth: the exe's game_done events report each
+                    # game's ACTUAL sampling temp; the CSV/event temp is that
+                    # report (keyed by the round-game index the record names
+                    # carry), never a Python recomputation of the schedule
+                    round_temps = res.get("temps") or {}
+                    first_idx = rustselfplay.record_indices(out_dir)
+                    retry_idx = []
                     retry_temps = {}
-                # record_indices pairs position-for-position with
-                # load_records, so each record finds its exe-reported temp
-                records = rustselfplay.load_records(out_dir) + rustselfplay.load_records(
-                    out_dir + "-retry"
-                )
-                first_idx = rustselfplay.record_indices(out_dir)
-                retry_idx = rustselfplay.record_indices(out_dir + "-retry")
-                for pos, (g_states, g_targets, g_zs) in enumerate(records):
-                    if pos < len(first_idx):
-                        temp = round_temps.get(first_idx[pos])
-                    else:
-                        temp = retry_temps.get(retry_idx[pos - len(first_idx)])
-                    if temp is None:
-                        # no exe-reported temp for this record (an exe older
-                        # than the game_done temp field): keep the historical
-                        # round-schedule estimate for exactly that game
-                        temp = max(TEMP_MIN, 1.0 - (it - 1) / games)
-                    _absorb_game([(g_states, g_targets, g_zs)], it, temp)
-                    it += 1
+                    if res["crashed"]:
+                        if on_event:
+                            on_event({"type": "worker_lost", "game": it})
+                        # one re-dispatch for the missing games (spec §5.4): a
+                        # fresh round dir, advanced seed base; records land
+                        # beside the first attempt's
+                        done_n = len(first_idx) if first_idx else res["games_done"]
+                        missing = max(0, round_games_n - done_n)
+                        if missing > 0:
+                            round_args = replace(
+                                round_args,
+                                out_dir=retry_dir,
+                                games=missing,
+                                seed_base=(seed or 0) + (it - 1) + done_n,
+                                # Retry base is absolute: this round's completed games
+                                # already advanced, so the schedule point matches temp.
+                                temp_start=max(TEMP_MIN, 1.0 - (it - 1 + done_n) / games),
+                            )
+                            res = rustselfplay.run_round(
+                                round_args,
+                                exe=exe,
+                                on_event=on_event,
+                                timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
+                            )
+                            if res["crashed"]:
+                                raise RuntimeError(
+                                    "rust self-play died twice: %s" % res["stderr_tail"]
+                                )
+                            retry_temps = res.get("temps") or {}
+                            retry_idx = rustselfplay.record_indices(retry_dir)
+                    # record_indices pairs position-for-position with
+                    # load_records, so each record finds its exe-reported temp
+                    records = rustselfplay.load_records(out_dir) + (
+                        rustselfplay.load_records(retry_dir) if retry_idx else []
+                    )
+                    for pos, (g_states, g_targets, g_zs) in enumerate(records):
+                        if pos < len(first_idx):
+                            temp = round_temps.get(first_idx[pos])
+                        else:
+                            temp = retry_temps.get(retry_idx[pos - len(first_idx)])
+                        if temp is None:
+                            # no exe-reported temp for this record (an exe older
+                            # than the game_done temp field): keep the historical
+                            # round-schedule estimate for exactly that game
+                            temp = max(TEMP_MIN, 1.0 - (it - 1) / games)
+                        _absorb_game([(g_states, g_targets, g_zs)], it, temp)
+                        it += 1
+                finally:
+                    shutil.rmtree(out_dir, ignore_errors=True)
+                    shutil.rmtree(retry_dir, ignore_errors=True)
         elif workers > 1:
             # the handoff keeps one config shape: the caller's cfg plus the
             # fields train() derives (size / use_network / save_path), the
@@ -1527,7 +1558,10 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                 pos_total += len(states)
                 replay.append((states, targets, zs))
                 if len(replay) > replay_cap:
-                    replay.pop(0)
+                    if isinstance(replay, deque):
+                        replay.popleft()
+                    else:
+                        replay.pop(0)
                 optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - done / games)
                 total_loss = _optimize_step(
                     model, optimizer, replay, steps_per_game, augment, size, policy_loss
@@ -1615,10 +1649,16 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                 submit(next_idx)
                 next_idx += 1
 
-    finally:
-        # a crash inside the loop must still reap the pool
+    except Exception:
+        pool.terminate()
+        pool.join()
+        raise
+    else:
         pool.close()
         pool.join()
+    finally:
+        results_q.close()
+        results_q.join_thread()
     if save:
         _save_model(model, size, channels, blocks, save_path)
         if on_event:
@@ -1833,7 +1873,7 @@ def main(argv=None):
     else:
         model = load_model("ultimate")
         if model is None:
-            print("no trained model; run: python alphazero.py train")
+            print("no trained model; run: python alphazero.py train", file=sys.stderr)
             return 1
         wins = draws = losses = 0
         for _ in range(args.games):

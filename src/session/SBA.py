@@ -20,6 +20,7 @@ Maintenance notes:
   ui/qtui.py and ui/tui.py reuse it instead of importing a second copy.
 """
 
+import importlib.util
 import logging
 import os
 import random
@@ -31,13 +32,19 @@ _SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
+# repo root, three levels above src/session/SBA.py — used by native_report to
+# tell a source checkout (rebuildable) from an unpacked release package
+ROOT = os.path.dirname(_SRC)
+
 from core.game import (  # noqa: E402
     X,
     O,
     NormalGame,
     apply_move,
 )
+from az import rustbridge  # noqa: E402
 from az.rustbridge import RustUltimateGame  # noqa: E402
+from engines import cengine  # noqa: E402
 from engines.ai import (  # noqa: E402
     get_ai_move,
     cfg_session,
@@ -45,9 +52,23 @@ from engines.ai import (  # noqa: E402
 )
 
 log = logging.getLogger("SBA")
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"
-)
+
+
+def _configure_logging(debug=False):
+    """Set up the console handler for a real CLI run.
+
+    Deliberately NOT done at import time: qtui.py, tui.py and every test
+    import this module, and `logging.basicConfig` on import would take over
+    the root logger for the whole process — the desktop app would get
+    timestamped INFO lines on stderr it never asked for, and a test that
+    installs caplog would find the root handler already occupied.
+    """
+    logging.basicConfig(
+        level=logging.DEBUG if debug else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
 
 # Session state helpers (shared with the UI front ends and self-tests)
 
@@ -155,8 +176,295 @@ def ai_options_for(game_type):
     return {k: v for k, v in AI_OPTIONS.items() if k not in _NORMAL_EXCLUDED}
 
 
+def az_engines_in(session):
+    """Every engine seat a session would actually use.
+
+    CvC has two computers, so both sides count — checking only one lets the
+    other fail in a worker after the board exists, which is the whole failure
+    this pre-flight exists to prevent. PvP has no engine seats at all.
+    """
+    mode = session.get("mode")
+    if mode == "pvc":
+        # the computer sits on O unless it was given the first move
+        return (
+            [session.get("ai_x")]
+            if session.get("first_player") == "computer"
+            else [session.get("ai_o")]
+        )
+    if mode == "cvc":
+        return [session.get("ai_x"), session.get("ai_o")]
+    return []
+
+
+def _az_engine_unavailable(session):
+    """The alphazero_report() for a seat that cannot run, or None.
+
+    None also covers pvp and every session where no seat is AlphaZero.
+    """
+    if "AlphaZero" not in az_engines_in(session):
+        return None
+    return alphazero_report(session.get("game_type"))
+
+
+def ai_options_annotated(game_type):
+    """ai_options_for() with a suffix on engines this install cannot run.
+
+    Kept separate from the capability matrix because the two are different
+    questions: ai_options_for() says what the ENGINE supports on this board
+    size, this says what THIS INSTALL can actually execute. AlphaZero is the
+    only engine in the second category today — it is offered by the matrix on
+    Ultimate but needs torch and a trained checkpoint, neither of which ships.
+    Marking the label is the difference between a choice and a trap: without
+    it the menu looks like it will work until the first AI move raises.
+    """
+    opts = ai_options_for(game_type)
+    if alphazero_report(game_type) is None:
+        return opts
+    key = "AlphaZero"
+    if key in opts:
+        # Append a parenthesised tag rather than another t() pair: the label
+        # is already "EN — ZH", so t()'s em-dash join would read as a third
+        # language slot.
+        opts[key] = opts[key] + " (unavailable / 不可用)"
+    return opts
+
+
+# Engines that cannot run without the C engine. Kept as a set rather than
+# derived from ai.py's guards because the menu has to answer this before any
+# search runs — the guard text lives at the raise sites, not in a table.
+_ENGINE_DEPENDENT = frozenset(
+    {"Minimax", "Minimax Pro", "Solver", "MCTS", "MCTS+GRAVE", "Flat MCTS"}
+)
+
+
+def engines_needing_native(session):
+    """The seats whose engine raises without sba_engine.
+
+    Normal's Solver is the exception on that board: it reads the persisted
+    tablebase (or rebuilds it in-process in milliseconds) and never touches C,
+    so refusing it would be wrong.
+    """
+    game_type = session.get("game_type")
+    return [
+        name
+        for name in az_engines_in(session)
+        if name in _ENGINE_DEPENDENT and not (game_type == "normal" and name == "Solver")
+    ]
+
+
+def board_report(game_type):
+    """Diagnose what the BOARD needs, ignoring the engines. None when fine.
+
+    Separate from native_report() because the two libraries gate different
+    things: Ultimate cannot be created without sba_game, but it plays fine
+    with Random or Basic when only sba_engine is missing. The whole-mode
+    native_report() conflated them, so an Ultimate game with no search engine
+    was refused even though it could be played — the same over-blocking the
+    engine check exists to avoid on the Normal side.
+    """
+    if game_type == "normal" or rustbridge.available():
+        return None
+    suffix = ".dll" if os.name == "nt" else ".so"
+    lines = ["Ultimate needs the native game layer, and it did not load."]
+    lines += ["  sba_game%s — without it the board cannot be created" % suffix]
+    lines += ["", "Looked for:"] + ["  " + p for p in rustbridge._LIB_PATHS]
+    lines += [""]
+    if _is_checkout():
+        lines += ["From this source tree:   python dev.py build", "  (needs cargo)"]
+    else:
+        lines += [
+            "This install is missing a binary that should have shipped with it.",
+            "Re-download the release package and unpack it whole.",
+        ]
+    return {
+        "missing": ["sba_game"],
+        "text": "\n".join(lines),
+        "summary": "Ultimate mode unavailable — sba_game.",
+    }
+
+
+def engine_dependency_report(session):
+    """Diagnose the seats that need sba_engine. None when every seat is fine.
+
+    The third diagnosis, and the one the whole-mode check used to miss: on
+    Normal the board builds without any native library, so a session using
+    Minimax looked startable and then raised on the first move. Same dict
+    shape as native_report() so the UIs share one dialog path.
+    """
+    stuck = engines_needing_native(session)
+    if not stuck:
+        return None
+    missing = ["sba_engine"]
+    suffix = ".dll" if os.name == "nt" else ".so"
+    lines = ["The engine you picked needs the native C core, and it did not load."]
+    lines += ["  sba_engine%s — %s cannot run without it" % (suffix, " and ".join(stuck))]
+    lines += ["", "Looked for:", "  " + cengine._ENGINE_LIB, "  " + cengine._LEGACY_LIB]
+    lines += [""]
+    if _is_checkout():
+        lines += [
+            "From this source tree:   python dev.py build",
+            "  (the C engine needs gcc — see docs/development.md)",
+        ]
+    else:
+        lines += [
+            "This install is missing a binary that should have shipped with it.",
+            "Re-download the release package and unpack it whole.",
+        ]
+    lines += ["", "Random and Basic work without it; so does Solver on Normal."]
+    return {
+        "missing": missing,
+        "text": "\n".join(lines),
+        "summary": "%s unavailable — sba_engine." % " / ".join(stuck),
+    }
+
+
 def t(en: str, zh: str) -> str:
     return f"{en} — {zh}"
+
+
+# ---------------------------------------------------------------- native layer
+# Both native libraries are load-bearing since D65: the C engine IS the search
+# backend and sba_game IS the only Ultimate implementation, so a package that
+# ships without them can start the menu and then fail on the first move. The
+# failure used to surface as a bare RuntimeError whose advice ("build it with
+# python dev.py build") only applies to a source checkout — a user of the
+# release zip has no compiler, no cargo, and no way to follow it. Everything
+# that can hit this now goes through native_report() so the message names the
+# file, why it is missing, and what THIS user can actually do.
+
+
+def _is_checkout():
+    """True when this tree can be rebuilt locally (.git present + dev.py)."""
+    return os.path.isdir(os.path.join(ROOT, ".git")) and os.path.isfile(
+        os.path.join(ROOT, "dev.py")
+    )
+
+
+def native_report():
+    """Diagnose the native layer. None when both libraries load.
+
+    Returns {'missing': [...], 'text': str, 'summary': str} where text is a
+    complete, ready to show message: what is missing, why it matters, and the
+    two ways out — rebuilt locally for a source checkout, re-download for a
+    release package. summary is the same diagnosis squeezed to one line, for
+    a persistent banner where the paragraphs would crowd the menu.
+    """
+    have_game = rustbridge.available()
+    have_engine = cengine.available(engine=True)
+    if have_game and have_engine:
+        return None
+
+    missing, reasons = [], []
+    if not have_game:
+        missing.append("sba_game")
+        reasons.append(
+            "  sba_game%s — Ultimate needs it; without it the board cannot be created"
+            % (".dll" if os.name == "nt" else ".so")
+        )
+    if not have_engine:
+        missing.append("sba_engine")
+        reasons.append(
+            "  sba_engine%s — every engine beyond Random/Basic needs it"
+            % (".dll" if os.name == "nt" else ".so")
+        )
+
+    # Distinguish "not built" from "built but unusable": the second one is the
+    # confusing case, and it is invisible if the message only says "missing".
+    probed = []
+    if not have_game:
+        probed += list(rustbridge._LIB_PATHS)
+    if not have_engine:
+        probed += [cengine._ENGINE_LIB, cengine._LEGACY_LIB]
+    hints = []
+    if any(os.path.isfile(p) for p in probed):
+        hints.append("The file exists but did not load — it is probably built for another")
+        hints.append("architecture, or by an older toolchain that predates the current ABI.")
+
+    if _is_checkout():
+        fix = [
+            "From this source tree:   python dev.py build",
+            "  (needs cargo for sba_game; the C engine needs gcc — see docs/development.md)",
+        ]
+    else:
+        fix = [
+            "This install is missing a binary that should have shipped with it.",
+            "Re-download the release package from the releases page and unpack it whole —",
+            "do not copy the .py files out of the zip on their own.",
+        ]
+
+    lines = ["The native layer is incomplete."]
+    lines += reasons
+    if hints:
+        lines += [""] + hints
+    if probed:
+        lines += ["", "Looked for:"] + ["  " + p for p in probed]
+    lines += [""] + fix
+
+    # A one-line form for a persistent banner: the full text is several
+    # paragraphs, which is right for a dialog and wrong for a strip that must
+    # not push the menu down. Both UIs show this and offer the full text
+    # behind the same button/binding, so the two never drift apart. It carries
+    # no headline of its own — each UI supplies its own bilingual one.
+    lost = []
+    if not have_game:
+        lost.append("Ultimate mode")
+    if not have_engine:
+        lost.append("every engine beyond Random/Basic")
+    summary = "%s unavailable — %s." % (" and ".join(lost), " / ".join(missing))
+    return {"missing": missing, "text": "\n".join(lines), "summary": summary}
+
+
+# --------------------------------------------------------------- AlphaZero
+# The native report above covers the two libraries every game needs. AlphaZero
+# needs a third and fourth thing on top — the optional torch stack and a
+# trained checkpoint for THIS board size — and neither ships with the default
+# install: requirements.txt leaves torch out on purpose, and models/ is
+# gitignored, so a fresh clone has no az_ultimate.pt. The menu used to offer
+# AlphaZero anyway and say nothing, which meant the choice looked free until
+# the first AI move raised inside a worker thread.
+
+_AZ_MODEL_NAME = {"normal": "az_normal.pt", "ultimate": "az_ultimate.pt"}
+
+
+def alphazero_report(game_type):
+    """Diagnose the AlphaZero engine for one board size. None when it can run.
+
+    Returns {'missing': [...], 'text': str, 'summary': str} like
+    native_report(). The torch probe is find_spec, not an import: torch takes
+    seconds to load, and this runs while the menu is being built.
+    """
+    key = "normal" if game_type == "normal" else "ultimate"
+    model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    has_torch = importlib.util.find_spec("torch") is not None
+    has_model = os.path.isfile(model)
+    if has_torch and has_model:
+        return None
+
+    missing, reasons = [], []
+    if not has_torch:
+        missing.append("torch")
+        reasons.append("  torch — AlphaZero's network needs it, and requirements.txt leaves it out")
+    if not has_model:
+        missing.append(_AZ_MODEL_NAME[key])
+        reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
+
+    if _is_checkout():
+        fix = ["From this source tree:"]
+        if not has_torch:
+            fix.append("  pip install torch --index-url https://download.pytorch.org/whl/cpu")
+        if not has_model:
+            fix.append("  python sba.py --train-az      (writes models/%s)" % _AZ_MODEL_NAME[key])
+    else:
+        fix = [
+            "This install cannot run AlphaZero as shipped.",
+            "The other engines are unaffected — pick one of those.",
+        ]
+
+    lines = ["AlphaZero is not available on this install."]
+    lines += reasons
+    lines += ["", "Looked for:"] + ["  " + model] + [""] + fix
+    summary = "AlphaZero unavailable — %s." % " / ".join(missing)
+    return {"missing": missing, "text": "\n".join(lines), "summary": summary}
 
 
 def side_label(kind):
@@ -207,7 +515,8 @@ def _flag_value(name, default, args):
     try:
         return int(raw)
     except ValueError:
-        print("invalid value for --%s: %r" % (name, raw), file=sys.stderr)
+        flag = name if name.startswith("--") else f"--{name}"
+        print("invalid value for %s: %r" % (flag, raw), file=sys.stderr)
         raise SystemExit(2) from None
 
 
@@ -260,21 +569,25 @@ def bench(
     """
     random.seed(seed)
     if (ai_a is None) != (ai_b is None):
-        print("--ai-a and --ai-b must be given together")
+        print("--ai-a and --ai-b must be given together", file=sys.stderr)
         return 2
     if games < 1:
-        print("--games must be at least 1")
+        print("--games must be at least 1", file=sys.stderr)
         return 2
     if ai_a is not None:
         for name in (ai_a, ai_b):
             if name not in BENCH_AI_NAMES:
-                print(f"Unknown AI: {name!r}. Choose from: {', '.join(BENCH_AI_NAMES)}")
+                print(
+                    f"Unknown AI: {name!r}. Choose from: {', '.join(BENCH_AI_NAMES)}",
+                    file=sys.stderr,
+                )
                 return 2
             if game_type == "normal" and name in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE", "Flat MCTS"):
                 print(
                     f"{name!r} has no Normal backend (the C kernels serialize"
                     " Ultimate layouts only) — pick Minimax/Minimax Pro/Solver/"
-                    "Basic/Random, or --game-type ultimate"
+                    "Basic/Random, or --game-type ultimate",
+                    file=sys.stderr,
                 )
                 return 2
         matchups = [(ai_a, ai_b)]
@@ -342,7 +655,9 @@ def bench(
         print(f"{'A':<14}{'B':<14}{'A wins':>7}{'draws':>6}{'B wins':>7}{'A score%':>9}")
         print("-" * 57)
         for a, b, aw, dw, bw, pct_cell in rows:
-            print(f"{a:<14}{b:<14}{aw:7d}{dw:6d}{bw:7d}{float(pct_cell[0][:-1]):8.1f}%")
+            print(
+                f"{a:<14}{b:<14}{int(aw):7d}{int(dw):6d}{int(bw):7d}{float(pct_cell[0][:-1]):8.1f}%"
+            )
     return 0
 
 
@@ -401,13 +716,17 @@ def main(argv=None):
     PySide6 desktop app.
     """
     args = list(sys.argv[1:] if argv is None else argv)
+    _configure_logging("--debug" in args)
     if "--build-tables" in args:
         return _build_tables()
     if "--self-test" in args:
         try:
             import pytest
         except ImportError:
-            print("pytest is required for --self-test:  python -m pip install pytest")
+            print(
+                "pytest is required for --self-test:  python -m pip install pytest",
+                file=sys.stderr,
+            )
             return 1
         # this file lives in src/session/: three dirnames up to the
         # repo root, where tests/ lives
@@ -437,11 +756,20 @@ def main(argv=None):
 
         sys.exit(tui_tools.run_train(args))
     if "--bench" in args:
+        game_type = "normal" if "--normal" in args else "ultimate"
+        # Ultimate needs both libraries before the first position exists; Normal
+        # only needs the C engine for the Minimax/MCTS families, so Basic vs
+        # Random must still run in a bare checkout.
+        if game_type == "ultimate" and (
+            not rustbridge.available() or not cengine.available(engine=True)
+        ):
+            print(native_report()["text"], file=sys.stderr)
+            return 2
         sys.exit(
             bench(
                 games=_flag_value("--games", 20, args),
                 iterations=_flag_value("--iters", 1600, args),
-                game_type="normal" if "--normal" in args else "ultimate",
+                game_type=game_type,
                 ai_a=_flag_arg("--ai-a", args),
                 ai_b=_flag_arg("--ai-b", args),
                 depth=_flag_value("--depth", 4, args),

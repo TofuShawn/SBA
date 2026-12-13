@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Phase-A spike: burn/wgpu inference parity + timing vs the torch baselines
 //! (DML 1.92 ms, HIP 2.84 ms, CPU 27 ms per batch-256 forward).
 //! Usage: bench_burn <aznet.safetensors> <spike_input.bin> [<spike_policy.bin>
@@ -91,6 +94,8 @@ fn main() {
         let got_v = v.into_data().to_vec::<f32>().unwrap();
         let want_p = read_f32s(&std::fs::read(policy_ref).unwrap());
         let want_v = read_f32s(&std::fs::read(value_ref).unwrap());
+        assert_eq!(got_p.len(), want_p.len(), "policy ref length mismatch");
+        assert_eq!(got_v.len(), want_v.len(), "value ref length mismatch");
         let err_p = got_p
             .iter()
             .zip(&want_p)

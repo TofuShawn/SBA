@@ -5,7 +5,7 @@
 
 [English](README.md) | 繁體中文
 
-**SBA**（即 *"SBA, Basically Awful"* 的簡稱）是一個**井字棋**與**終極井字棋**應用，提供 PySide6 **Qt 桌面版**（預設）與 Textual **終端機版**兩種介面，Arknights: Endfield 風格的工業 console 主題。內建 **8 種 AI 對手**（引擎熱路徑全部下沉 C，見下方「原生 C 引擎」），AI 分析面板，三種對戰模式。
+**SBA**（即 *"SBA, Basically Awful"* 的簡稱）是一個**井字棋**與**終極井字棋**應用，提供 PySide6 **Qt 桌面版**（預設）與 Textual **終端機版**兩種介面。內建 **8 種 AI 對手**（使用 C 引擎加速），AI 分析面板，三種對戰模式。
 
 > The name is a joke. The game is actually (mostly) fine.
 > 名字是開玩笑的，遊戲其實（大致上）還不錯。
@@ -33,6 +33,7 @@
 - **電腦對戰控制**：速度（0.1-2.0s）、自動播放、手動「下一步」
 - **先手選擇**：人機模式可選玩家（X）或電腦先手
 - **終末地工業 console 主題**：訊號黃 × 炭灰、deck 標籤、瞄準括號、落子蓋章與勝利線動畫（可「減少動態」）
+- **雙桌面皮膚、即時切換**：終末地 console 主題與 **IKB**（白紙、黑字、克萊因藍元件、X 水洗藍、O 黃）——在設定頁選擇，開著的視窗立即套用並存回 `config.toml`（`[session] theme`）
 - **設定頁**：引擎開關全數圖形化，保存寫回 `config.toml`
 - **歷史卡**：點擊任一步直接回放該局面
 - **無頭 pytest 測試**（規則、引擎、UI smoke、ABI 契約；數量以 `pytest tests --collect-only -q` 為準）
@@ -41,16 +42,20 @@
 
 ## 環境需求
 
-- Python **3.12+**（於 3.13 開發）
-- 核心依賴：`pyside6>=6.12,<7`（桌面版）、`textual>=8.2,<9`（終端機版）、`rich>=15,<16`、`numpy>=2.0,<3`、`safetensors>=0.4,<2`（AlphaZero 權重／自對弈記錄格式）
+- Python **3.12** —— CI 建置與測試使用的版本，也是依賴本身的下限
+  （`numpy>=2.5.5` 宣告 `requires-python >=3.12`）。
+- 核心依賴：`pyside6>=6.12,<7`（桌面版）、`textual>=8.2.8,<9`（終端機版）、`rich>=15,<16`、`numpy>=2.5.5,<3`、`safetensors>=0.8.0,<2`（AlphaZero 權重／自對弈記錄格式）
 
 ```bash
 pip install -r requirements.txt
 ```
 
-原生 C 引擎核心以 `python src/tools/build.py` 編譯至 `src/engines/sba_engine.dll`
-（Windows 本機 gcc 或 WSL mingw 交叉編譯；CI 自動構建）。DLL 缺失時引擎
-自動回退純 Python 實作，功能不受影響、僅速度下降。
+原生 C 引擎核心以 `python src/tools/build.py` 編譯至
+`bin/sba_engine.dll`（Windows）或 `bin/sba_engine.so`（其他平台）
+——本機 gcc，或 WSL mingw 交叉編譯出 Windows 產物；CI 自動構建。`bin/` 只放
+編譯產物並整目錄忽略，所以產物不會落回原始碼旁邊。檔名跟著編譯主機走，
+`dlopen`／`LoadLibrary` 只認它是共享庫，不看副檔名。缺失時只剩 Random
+與 Basic 可用：其餘引擎都需要原生後端（D65 起）。
 
 **選用 — AlphaZero**：神經網路引擎需要 `torch`（CPU 版即可，模型很小；
 `numpy` 已列入 `requirements.txt`）。只有要使用或訓練 AlphaZero 才需要安裝：
@@ -64,11 +69,11 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 [`docs/rocm-wsl2.md`](docs/rocm-wsl2.md)。訓練方法與效能分析見
 [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html)。
 
-新手依下方「架構地圖」的閱讀順序（1 → 5）；從零教學見
+可以依下方「架構地圖」作爲參考（1 → 5）；從零教學見
 [`docs/tutorial-zh.md`](docs/tutorial-zh.md)（簡體）／
 [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md)（繁體）。
 
-要動這個 repo？`python dev.py` 是任務入口（build / test / test-rust /
+python dev.py` 是任務入口（build / test / test-rust /
 lint / format / clippy / clippy-core / cgate / bench-selfplay / self-test）；
 分支模型與環境需求見 [`docs/development.md`](docs/development.md)。
 
@@ -87,8 +92,8 @@ python src/session/SBA.py
 python src/session/SBA.py --qt
 ```
 
-桌面版使用 Endfield 工業 console 主題（`static/endfield.qss` + 原生繪製棋盤），
-選單頁可進 Settings 調整引擎開關。
+桌面版使用 Endfield 工業 console 主題（`static/endfield.qss` + 原生繪製棋盤）或 IKB 皮膚
+（`static/ikb.qss`）；選單頁可進 Settings 切換佈景主題與調整引擎開關。
 
 ### 2. 終端機版（TUI）
 
@@ -177,7 +182,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 ```
       UI 層（二選一——兩個前端、同一後端）
   +----------------------+  +----------------------+
-  | src/ui/qtui.py  [5a] |  | src/ui/tui.py  [5b] |
+  | src/ui/qtui.py  [5a] |  | src/ui/tui.py  [5b]  |
   | PySide6 桌面版        |  | rich 終端機版        |
   +----------+-----------+  +----------+-----------+
              |                         |
@@ -186,18 +191,18 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
       黏合層               v
   +------------------------------------------------------+
   | src/session/SBA.py  [4]                              |
-  | CLI 入口 · 會話狀態 · 雙語字串                        |
-  | --tui / --bench-tui / --train-tui / --train-az        |
+  | CLI 入口 · 會話狀態 · 雙語字串                         |
+  | --tui / --bench-tui / --train-tui / --train-az       |
   +---------------------------+--------------------------+
                               |
       引擎層                   v
   +------------------------------------------------------+
-  | src/engines/ai.py  [2]  門面（D47）：get_ai_move      |
-  |   派發、AlphaZero 橋、快取重置                        |
-  |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）： |
-  |   src/config.py            ROOT、config.toml、路徑防護|
-  |   src/engines/cbridge.py   ctypes 邊界（即 DLL）      |
-  |   src/analysis/books.py    Basic 啟發式 + 開局書      |
+  | src/engines/ai.py  [2]  門面（D47）：get_ai_move       |
+  |   派發、AlphaZero 橋、快取重置                         |
+  |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）：     |
+  |   src/config.py            ROOT、config.toml、路徑防護 |
+  |   src/engines/cbridge.py   ctypes 邊界（即 DLL）       |
+  |   src/analysis/books.py    Basic 啟發式 + 開局書       |
   |   src/analysis/tablebase.py  Normal 求解 + Solver     |
   |   src/analysis/analysis.py  助手 + 勝率               |
   +---------+--------------------------------------------+
@@ -207,7 +212,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
   | 神經引導 MCTS：AZNet policy+value 頭、                |
-  | 自對弈 worker、replay buffer、LR/temp 退火           |
+  | 自對弈 worker、replay buffer、LR/temp 退火            |
   | 僅終極模式（D4）                                      |
   +---------------------------+--------------------------+
                               |
@@ -215,7 +220,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
   | NormalGame / UltimateGame / BitUltimateGame          |
-  | 唯一的事實來源：legal_moves() make_move()            |
+  | 唯一的事實來源：legal_moves() make_move()             |
   | result() clone()                                     |
   +------------------------------------------------------+
 
@@ -223,14 +228,15 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
     config.toml -------------- > src/config.py  全部引擎開關 + session 預設（D11）
     src/engines/cengine.py + dll > src/engines/cbridge.py  C 後端（D25-D30, D37）：
                                               完整 MCTS 樹、rollout、minimax 家族
-                                              都在 sba_engine.dll（約 37 倍；由
-                                              src/tools/build.py 構建，缺失自動回退 Python）
+                                              都在 bin/sba_engine 原生庫（約 37 倍；由
+                                              src/tools/build.py 構建；缺失則只剩
+                                              Random/Basic 可用）
     src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：
                                               wave 搜尋 + 批次 burn 推論，
                                               safetensors 記錄、K 進程分攤
     src/sba-game (Rust) --- > src/az/rustbridge.py  狀態層（D48）：
                                               clone/apply/legal/result 打包位元板，
-                                              產物 az/sba_game.dll|so
+                                              產物 bin/sba_game.dll|so
     static/ (qss·字體·背景) --- > src/ui/qtui.py  樣式表、內嵌 OFL 字體、背景
     tests/ -------------------                無頭 pytest：規則、AI 正確性、
                                               C 引擎、AZ 配方、Rust parity、golden 向量
@@ -267,9 +273,10 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 ## 原生 C 引擎
 
 全部引擎熱路徑自 D25–D51 下沉 C（`python src/tools/build.py` 編譯
-`src/engines/sba_engine.dll`；WSL mingw 交叉編譯或任意本機 gcc；CI 自動構建），
-遊戲狀態層自 D48/D50 下沉 Rust（`src/az/sba_game.dll`，cargo；Python 版保留作
-參考與 fallback）。本機實測：
+`bin/sba_engine.dll`（Windows）或 `.so`（其他平台）；WSL mingw 交叉編譯
+或任意本機 gcc；CI 自動構建），遊戲狀態層自 D48/D50 下沉 Rust
+（`bin/sba_game.dll`，cargo；D65 起這是唯一的 Ultimate 實作，沒有它
+Ultimate 模式跑不起來）。本機實測：
 
 | 指標 | Python | C（單線程） | C（多線程，D30） |
 |---|---|---|---|
@@ -367,7 +374,7 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 - [Rich](https://github.com/Textualize/rich) — CLI 表格、進度條與量測儀表
 - [PyTorch](https://github.com/pytorch/pytorch) — AlphaZero 的神經網路
 - [NumPy](https://github.com/numpy/numpy) — AlphaZero 訓練用的陣列工具
-- [safetensors](https://github.com/huggingface/safetensors) — 權重與自對弈記錄格式
+- [safetensors](https://github.com/huggingface/safetensors) — 自對弈記錄格式，以及交給 Rust exe 的權重交接格式
 - [burn + cubecl](https://github.com/tracel-ai/burn) — 自對弈 exe 背後的純 Rust 推論引擎（wgpu/Vulkan 後端）
 - 以及讓 exe 保持精簡的 Rust crate：[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
 
@@ -386,19 +393,33 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 
 ## 授權
 
-**程式碼**（`src/`、`tests/`、C 引擎與兩個 Rust crate）以 **GNU GPL v3（GPLv3）**
-授權釋出，詳細條款請見 [LICENSE](LICENSE)。
+著作權所有 © 2026 TofuShawn。以下分工同時記錄於 [NOTICE](NOTICE)；
+授權條文本身皆為出版方的未修改原文：
+[LICENSE](LICENSE)（GPL-3.0）、
+[LICENSE.docs](LICENSE.docs)（CC BY-NC 4.0）與
+[LICENSE.models](LICENSE.models)（Apache-2.0）。
 
-**文件——作者創作**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
-及其發佈的 HTML/PDF 版本）與教程（`docs/tutorial-zh*.md`）以
-**創作共用姓名標示－非商業性 4.0**（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
-授權；法律全文見 [LICENSE.docs](LICENSE.docs)。內嵌元件各自保有授權：
-Noto Sans TC（SIL OFL 1.1）、highlight.js 主題（BSD-3-Clause）、MathJax 3
-（Apache-2.0，建置期 SVG）。
+**程式碼**——`src/`、`tests/`、C 引擎與兩個 Rust crate，加上倉庫根目錄的
+建置與發佈腳本（`dev.py`、`sba.py`、`Cargo.toml`、`pyproject.toml`、
+`config.toml`、`.github/workflows/`）——皆以 **GNU GPL 第 3 版或任何更後版本
+（GPL-3.0-or-later）** 授權釋出，詳細條款請見 [LICENSE](LICENSE)。
+
+**文件與原創圖像**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
+及其發佈的 HTML/PDF 版本）、教程（`docs/tutorial-zh*.md`）與 UI 背景
+圖檔（`static/backgrounds/*.svg`）以（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
+授權。
+內嵌元件授權：
+Noto Sans TC（SIL OFL 1.1）
+highlight.js 主題（BSD-3-Clause）
+MathJax 3（Apache-2.0，建置期 SVG）
 
 **工程記錄**——`docs/decisions.md`（決策記錄）、`docs/development.md`、
-`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是 GPL 專案的技術記錄，
+`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是專案的技術記錄，
 隨程式碼以 **GPL-3.0-or-later** 授權。
+
+**訓練出的模型權重**——`.pt` 與 `.safetensors` 格式的權重檔，發佈
+以 **Apache License 2.0** 授權。
+
 
 ### 第三方授權
 

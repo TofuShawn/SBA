@@ -140,21 +140,29 @@ def set_engine_config(overrides=None):
 
 
 def cfg_engine(name, default=None):
-    return CONFIG.get("engine", {}).get(name, _CFG_DEFAULTS["engine"].get(name, default))
+    sec = CONFIG.get("engine")
+    if not isinstance(sec, dict):
+        sec = {}
+    return sec.get(name, _CFG_DEFAULTS["engine"].get(name, default))
 
 
 def cfg_session(name, default=None):
-    return CONFIG.get("session", {}).get(name, _CFG_DEFAULTS["session"].get(name, default))
+    sec = CONFIG.get("session")
+    if not isinstance(sec, dict):
+        sec = {}
+    return sec.get(name, _CFG_DEFAULTS["session"].get(name, default))
 
 
 # TOML persistence: a narrow regex rewrite, verified by re-parsing before write.
-_SECTION_RE = re.compile(r"^\[([^\]]+)\]\s*$")
+_SECTION_RE = re.compile(r"^\[([^\]]+)\]\s*(?:#.*)?$")
 
-# one legal TOML scalar: bool, int (with separators / radix prefixes) or
-# float (incl. exponent). Used only to consume the value we are replacing.
+# one legal TOML scalar: bool, string (basic or literal), int (with separators /
+# radix prefixes), or float (incl. exponent / inf / nan).
 _SCALAR_RE = (
     r"(?:true|false"
     r"|\"(?:[^\"\\\n]|\\.)*\""  # basic string (the theme key; escapes honored)
+    r"|'[^'\n]*'"  # literal single-quoted string
+    r"|[+-]?(?:inf|nan)"
     r"|[+-]?(?:0[xX][0-9A-Fa-f_]+|0[oO][0-7_]+|0[bB][01_]+"
     r"|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?"
     r"|\.\d[\d_]*(?:[eE][+-]?\d+)?))"
@@ -215,13 +223,16 @@ def _rewrite_text(text, overrides):
         if section not in wanted:
             continue
         pending = dict(wanted[section])
+        patterns = {
+            key: re.compile(
+                r"^(\s*" + re.escape(key) + r"\s*=\s*)(" + _SCALAR_RE + r")(\s*(?:#.*)?)$"
+            )
+            for key in pending
+        }
         body = seg["lines"][1:]  # lines[0] is the [section] header
         for idx, line in enumerate(body):
             for key, literal in list(pending.items()):
-                pattern = re.compile(
-                    r"^(\s*" + re.escape(key) + r"\s*=\s*)(" + _SCALAR_RE + r")(\s*(?:#.*)?)$"
-                )
-                match = pattern.match(line)
+                match = patterns[key].match(line)
                 if match:
                     body[idx] = match.group(1) + literal + match.group(3)
                     del pending[key]
@@ -315,26 +326,28 @@ def save_engine_config(overrides=None):
             "session": dict(_CFG_DEFAULTS["session"]),
         }
 
-    # defaults <- file <- overrides. Keeping the file in the chain is what
-    # stops a save from silently discarding values the UI never touched.
-    global CONFIG
-    CONFIG = {
-        "engine": {
-            **_CFG_DEFAULTS["engine"],
-            **on_disk.get("engine", {}),
-            **overrides.get("engine", {}),
-        },
-        "session": {
-            **_CFG_DEFAULTS["session"],
-            **on_disk.get("session", {}),
-            **overrides.get("session", {}),
-        },
-    }
-
     new_text = _rewrite_text(text, overrides)
     problem = _verify_text(new_text, overrides)
     if problem:
         log.error("save_engine_config: refusing to write %s (%s)", path, problem)
         return
     _atomic_write(path, new_text)
+
+    # defaults <- file <- overrides. Keeping the file in the chain is what
+    # stops a save from silently discarding values the UI never touched.
+    global CONFIG
+    on_eng = on_disk.get("engine") if isinstance(on_disk.get("engine"), dict) else {}
+    on_ses = on_disk.get("session") if isinstance(on_disk.get("session"), dict) else {}
+    CONFIG = {
+        "engine": {
+            **_CFG_DEFAULTS["engine"],
+            **on_eng,
+            **overrides.get("engine", {}),
+        },
+        "session": {
+            **_CFG_DEFAULTS["session"],
+            **on_ses,
+            **overrides.get("session", {}),
+        },
+    }
     log.info("save_engine_config: written to %s", path)

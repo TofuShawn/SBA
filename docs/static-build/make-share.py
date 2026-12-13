@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """從自足版（docs/static）產生「對外分享／列印版」HTML。
 
 做的是**機械式刪減＋一致性修補**，不改寫任何語句內容：

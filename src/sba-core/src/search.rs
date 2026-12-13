@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Compatibility shim: search.rs was split (pure move, zero behavior change) into
 //! `tree` (Node + PUCT + backprop + expansion + Evaluator), `wave` (search engine,
 //! SearchLimits, virtual loss) and `runner` (play_game). These re-exports keep every

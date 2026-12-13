@@ -1,0 +1,43 @@
+SBA — Basically Awful
+Copyright (C) 2026 TofuShawn
+
+This file records the copyright holder and the license split for this
+repository. The license TEXTS are the unmodified ones from their
+publishers: LICENSE (GNU GPL v3), LICENSE.docs (CC BY-NC 4.0) and
+LICENSE.models (Apache License 2.0).
+
+  Code — src/, tests/, the C engines and both Rust crates (src/sba-core,
+  src/sba-game), plus the build and release scripts at the repository
+  root (dev.py, sba.py, Cargo.toml, pyproject.toml, config.toml,
+  .github/workflows/).
+      GNU General Public License, version 3 or later
+      (GPL-3.0-or-later). Full text: LICENSE.
+
+  Authored works — the technical report
+  (docs/AlphaZero_UTTT_Technical_Report.html and its released HTML/PDF
+  renditions, stylesheets included), the tutorials
+  (docs/tutorial-zh.md, docs/tutorial-zh-Hant.md), and the UI
+  background artwork (static/backgrounds/*.svg).
+      Creative Commons Attribution-NonCommercial 4.0 International
+      (CC BY-NC 4.0). Full text: LICENSE.docs.
+      Attribution: TofuShawn, "SBA — Basically Awful",
+      https://github.com/TofuShawn/SBA
+
+  Engineering records — docs/decisions.md, docs/development.md,
+  docs/releases/*.md and docs/rocm-wsl2.md are technical records of a GPL
+  project and are distributed under GPL-3.0-or-later with the code.
+
+  Trained model weights — .pt and .safetensors weight files, if published.
+  Apache License 2.0, full text in LICENSE.models. GPLv3 section 2 covers a
+  program's output only when that output itself constitutes a covered work,
+  and a weight file is a state_dict of numbers, not a copy of the trainer,
+  so the weights are licensed apart from the code that produced them.
+  None is shipped today; models/ is gitignored.
+
+Third-party components keep their own licenses; the bundled fonts are
+under the SIL Open Font License 1.1 (texts in static/fonts/), and the
+report embeds Noto Sans TC (SIL OFL 1.1), a highlight.js theme
+(BSD-3-Clause) and MathJax 3 output (Apache-2.0). See README.md,
+"Third-party licenses".
+
+SPDX-License-Identifier: GPL-3.0-or-later AND CC-BY-NC-4.0 AND Apache-2.0

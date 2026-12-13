@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Search engine: the two modes behind `SearchLimits::batch_size`, dispatched by
 //! [`search_position`]. `batch_size` 0/1 runs the serial loop (`tree::search_once`);
 //! any value above 1 runs the leaf-parallel WAVE loop (`search_wave`) that python's default
@@ -89,12 +92,14 @@ fn search_wave(
     rng: &mut dyn RngCore,
 ) -> Result<(), String> {
     let mut iterations: u32 = 0;
+    let mut batch: Vec<Vec<usize>> = Vec::with_capacity(limits.batch_size);
+    let mut queued: HashSet<Vec<usize>> = HashSet::with_capacity(limits.batch_size);
     while iterations < limits.sims {
         // ---- selection: up to batch_size leaves under virtual loss -------
         // A child-index path identifies a node here: the tree shape is frozen until
         // the batch's expansion, so path equality is id equality.
-        let mut batch: Vec<Vec<usize>> = Vec::new();
-        let mut queued: HashSet<Vec<usize>> = HashSet::new();
+        batch.clear();
+        queued.clear();
         while iterations < limits.sims && batch.len() < limits.batch_size {
             // descend read-only, recording the path and terminality
             let (path, terminal) = {
@@ -115,13 +120,13 @@ fn search_wave(
             if !terminal && queued.contains(&path) {
                 break; // every reachable leaf is already queued: evaluate now
             }
-            queued.insert(path.clone());
-            add_virtual_loss(root, &path);
             iterations += 1;
             if terminal {
                 let value = terminal_value(node_at(root, &path).state.result());
-                backprop_wave(root, &path, value);
+                backprop(root, &path, value);
             } else {
+                queued.insert(path.clone());
+                add_virtual_loss(root, &path);
                 batch.push(path);
             }
         }
@@ -139,7 +144,7 @@ fn search_wave(
                     batch.len()
                 ));
             }
-            for (path, (logits, value)) in batch.into_iter().zip(replies) {
+            for (path, (logits, value)) in batch.drain(..).zip(replies) {
                 let probs = softmax81(&logits);
                 // virtual stats OFF (:350-353) before the real stats
                 // accumulate (:354-359) — then expand in full (:416-439)
@@ -175,10 +180,10 @@ pub fn search_position(
         .iter()
         .map(|c| (c.move_code, c.visits))
         .collect();
-    // z = _root_value: visit-weighted mean of children Q (0.0 if none)
+    // z = _root_value: visit-weighted mean of root side-to-move Q (-child.wins / child.visits)
     let (tot_v, tot) = root.children.iter().fold((0.0f32, 0.0f32), |(v, n), c| {
         if c.visits > 0.0 {
-            (v + c.visits * (c.wins / c.visits), n + c.visits)
+            (v + c.visits * (-c.wins / c.visits), n + c.visits)
         } else {
             (v, n)
         }
@@ -227,8 +232,8 @@ mod tests {
             let want = if *k < 3 { 1.0 } else { 0.0 };
             assert_eq!(*v, want, "child {k} visits");
         }
-        // z = visit-weighted mean of children Q: (1.0 + -1.0 + 0.5) / 3
-        assert!((z - 0.5 / 3.0).abs() < 1e-6, "z {z}");
+        // z = visit-weighted mean of root-frame Q: -(1.0 + -1.0 + 0.5) / 3
+        assert!((z + 0.5 / 3.0).abs() < 1e-6, "z {z}");
     }
 
     /// Wave shape on the fresh 81-legal board (budget 200, batch 256) mirrors python:

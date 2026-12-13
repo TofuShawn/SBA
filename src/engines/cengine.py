@@ -1,12 +1,15 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""ctypes interop with sba_engine.dll (built to src/engines/ by
-src/tools/build.py)
-— the single boundary between the Python AI layer and the C backends
-.
+"""ctypes interop with the native engine (built to bin/ by
+src/tools/build.py) — the single boundary between the Python AI layer and the
+C backends.
 
-Owns: DLL discovery/loading, the ABI signatures, state serialization
+The artifact is `sba_engine.dll` on Windows and `sba_engine.so` elsewhere; both
+are dlopen-able, so the extension only has to be honest about where it was
+built — see _ENGINE_LIB.
+
+Owns: library discovery/loading, the ABI signatures, state serialization
 (the Rust state layer -> the flat C encoding, via sba_ffi) and thin
 wrappers: rollout, full MCTS (with root stats), minimax (normal/ultimate),
 flat MCTS. The C engine IS the search backend (the pure-Python engines
@@ -27,8 +30,24 @@ import weakref
 
 # this file lives in src/engines/, so three dirnames up to the repo root
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_ENGINE_DLL = os.path.join(_ROOT, "src", "engines", "sba_engine.dll")
-_LEGACY_DLL = os.path.join(_ROOT, "src", "engines", "sba_rollout.dll")
+# Build artifacts live in bin/ at the repo root, never beside the sources.
+# The artifact is named after the BUILD host, so the suffix has to match it:
+# dlopen does not care about extensions, but a ".dll" that is really an ELF
+# object makes `file` and every packaging script lie about what they hold.
+_LIB_SUFFIX = ".dll" if os.name == "nt" else ".so"
+_ENGINE_LIB = os.path.join(_ROOT, "bin", "sba_engine" + _LIB_SUFFIX)
+_LEGACY_LIB = os.path.join(_ROOT, "bin", "sba_rollout" + _LIB_SUFFIX)
+
+# The full-engine test keys off the stem: a legacy rollout-only library must
+# not be mistaken for the full engine whatever suffix it carries.
+_ENGINE_STEM = "sba_engine"
+
+# Module-local indirection: a test that swaps the loader must not reach
+# through the shared `ctypes` module, or every other ctypes user in the
+# process (rustbridge loads the Rust state layer the same way) inherits the
+# fake library. Patching `ctypes.CDLL` globally is what made test_c_legacy
+# pass only when a later test had already cached the real library.
+_cdll = ctypes.CDLL
 
 _lib = None
 _has_engine = False
@@ -91,12 +110,12 @@ def make_opts(values=None, **overrides):
     )
 
 
-def _free_tree(handle):
-    lib = _lib
-    if lib is None or not handle:
+def _free_tree(handle, lib=None):
+    target = lib if lib is not None else _lib
+    if target is None or not handle:
         return
     with contextlib.suppress(AttributeError, OSError):
-        lib.sba_tree_free(ctypes.c_void_p(handle))
+        target.sba_tree_free(ctypes.c_void_p(handle))
 
 
 class _CTree:
@@ -108,10 +127,11 @@ class _CTree:
 
     def __init__(self, handle):
         self._handle = ctypes.c_void_p(handle)
-        self._finalizer = weakref.finalize(self, _free_tree, handle)
+        self._finalizer = weakref.finalize(self, _free_tree, handle, _lib)
 
     def close(self):
         self._finalizer()
+        self._handle = ctypes.c_void_p(0)
 
 
 def _bind(lib, name, restype, argtypes):
@@ -122,7 +142,7 @@ def _bind(lib, name, restype, argtypes):
 
 
 def _load():
-    """Load sba_engine.dll (or the legacy rollout-only DLL); idempotent and
+    """Load the engine library (or the legacy rollout-only DLL); idempotent and
     thread-safe (the UI runs the assistant and the AI move search in two
     threads that can reach here simultaneously)."""
     global _lib, _has_engine
@@ -134,14 +154,14 @@ def _load():
         # load AND bind under the lock: a second thread entering mid-bind
         # would otherwise call symbols whose argtypes are not declared yet
         path = (
-            _ENGINE_DLL
-            if os.path.isfile(_ENGINE_DLL)
-            else (_LEGACY_DLL if os.path.isfile(_LEGACY_DLL) else None)
+            _ENGINE_LIB
+            if os.path.isfile(_ENGINE_LIB)
+            else (_LEGACY_LIB if os.path.isfile(_LEGACY_LIB) else None)
         )
         if path is None:
             return None
         try:
-            lib = ctypes.CDLL(path)
+            lib = _cdll(path)
             ptr = ctypes.POINTER(ctypes.c_int32)
             dbl = ctypes.POINTER(ctypes.c_double)
             void = ctypes.c_void_p
@@ -149,7 +169,7 @@ def _load():
             rollout_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64]
             state_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32]
             _bind(lib, "sba_rollout", ctypes.c_int32, rollout_args)
-            if os.path.basename(path) == "sba_engine.dll":
+            if os.path.splitext(os.path.basename(path))[0] == _ENGINE_STEM:
                 # the pattern / random / trace kernels only exist in the full
                 # engine. Binding them unconditionally made the documented
                 # legacy-DLL fallback die on the very first _bind with an
@@ -272,7 +292,7 @@ def _load():
 
 def available(engine=False):
     """True when a DLL is loaded; engine=True additionally requires the full
-    sba_engine.dll (not just the legacy rollout DLL)."""
+    sba_engine library (not just the legacy rollout DLL)."""
     _load()
     return _lib is not None and (_has_engine or not engine)
 
@@ -402,7 +422,7 @@ def mcts_search(state, iterations, use_pattern=False, rng_seed=None, prev=None, 
     mover = (ctypes.c_int32 * 81)()
     draws = (ctypes.c_int32 * 81)()
     out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if prev is not None else None
+    prev_handle = prev._handle if (prev is not None and prev._handle) else None
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
     r = lib.sba_mcts_search(
         ca,
@@ -455,7 +475,7 @@ def _rave_grave_search(
     mover = (ctypes.c_int32 * 81)()
     draws = (ctypes.c_int32 * 81)()
     out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if prev is not None else None
+    prev_handle = prev._handle if (prev is not None and prev._handle) else None
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
     fn = lib.sba_grave_search if grave else lib.sba_rave_search
     r = fn(

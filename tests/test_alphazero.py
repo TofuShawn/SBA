@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """AlphaZero smoke tests (tiny nets / few sims)."""
 
 import pytest

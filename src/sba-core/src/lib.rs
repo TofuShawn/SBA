@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! sba-core — the Rust core: net.rs (AZNet/weights), records.rs (record format),
 //! tree.rs (PUCT tree), wave.rs (search engine), runner.rs (self-play), worker.rs
 //! (batched inference), search.rs (re-export shim). Bins: bench_burn, sba_selfplay,

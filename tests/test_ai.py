@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """AI engine correctness, sanity, and termination tests.
 
 The pure-Python search stack (mcts.py / minimax.py) retired with the

@@ -102,11 +102,22 @@ def opening_book_move(game):
             xm = next(i for i, c in enumerate(game.board) if c == X)
             return 4 if xm != 4 else random.choice((0, 2, 6, 8))
         return None
-    filled = sum(1 for row in game.micro for c in row if c != EMPTY)
+    micro = game.micro
+    filled = 0
+    x_move = None
+    for m in range(9):
+        row = micro[m]
+        for i in range(9):
+            c = row[i]
+            if c != EMPTY:
+                filled += 1
+                if c == X:
+                    x_move = (m, i)
+                if filled >= 2:
+                    return None
     if filled == 0 and game.current == X:
         return random.choice(((4, 4), (0, 0), (2, 2), (6, 6), (8, 8), (4, 0)))
-    if filled == 1 and game.current == O:
-        x_move = next((m, i) for m in range(9) for i in range(9) if game.micro[m][i] == X)
+    if filled == 1 and game.current == O and x_move is not None:
         legal = set(game.legal_moves())
         picks = [r for r in _ultimate_book().get(x_move, ()) if r in legal]
         if picks:

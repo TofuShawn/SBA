@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """技術報告一致性檢查（v1.2）。
 
 三項檢查：
@@ -65,6 +68,8 @@ def check_citations(text: str) -> list[str]:
     if ref_start < 0:
         return ["找不到 A.4 參考文獻"]
     ref_end = text.find("</table>", ref_start)
+    if ref_end < 0:
+        return ["找不到 A.4 參考文獻結尾 </table>"]
     ref_block = text[ref_start:ref_end]
     refs = {int(n) for n in re.findall(r"<tr><td>(\d+)</td>", ref_block)}
 

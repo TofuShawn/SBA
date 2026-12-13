@@ -9,6 +9,9 @@
 name = "sba_game"
 version = "0.1.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["TofuShawn"]
+repository = "https://github.com/TofuShawn/SBA"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

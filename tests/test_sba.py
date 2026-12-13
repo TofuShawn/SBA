@@ -1,3 +1,6 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Session helpers, CLI plumbing and config persistence."""
 
 import logging
@@ -362,3 +365,123 @@ def test_bench_progress_fires_every_game():
         == 2
     )
     assert calls == []
+
+
+def test_native_report_names_the_missing_library_and_the_way_out(monkeypatch):
+    """A release-package user has no gcc and no cargo, so the diagnosis must
+    name the file, list where it was looked for, and offer an exit that does
+    not require a compiler. Before this, a missing sba_game surfaced as a
+    RuntimeError inside a Qt slot: stderr only, menu left looking frozen."""
+    from az import rustbridge
+    from session import SBA
+
+    monkeypatch.setattr(rustbridge, "_LIB_PATHS", ("Z:/nope/sba_game.dll",))
+    monkeypatch.setattr(rustbridge, "_TRIED", False)
+    monkeypatch.setattr(rustbridge, "_LIB", None)
+
+    # source checkout: point at dev.py
+    monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
+    report = SBA.native_report()
+    assert report is not None
+    assert report["missing"] == ["sba_game"]
+    text = report["text"]
+    assert "sba_game" in text
+    assert "Z:/nope/sba_game.dll" in text  # where it looked
+    assert "dev.py build" in text
+    # the one-line form drives the persistent banner in both UIs; it must name
+    # the consequence, not just the filename, or the strip reads like a file
+    # listing and users assume the app still works
+    assert report["summary"].startswith("Ultimate mode unavailable")
+    assert "sba_game" in report["summary"]
+    assert "\n" not in report["summary"]
+
+    # release package: no compiler exists there, so the only honest exit is a
+    # re-download. Both branches are asserted because _is_checkout() is True in
+    # this repo and the packaged path would otherwise never be exercised.
+    monkeypatch.setattr(SBA, "_is_checkout", lambda: False)
+    packaged = SBA.native_report()["text"]
+    assert "Re-download" in packaged
+    assert "dev.py build" not in packaged
+
+
+def test_native_report_is_none_when_both_libraries_load(monkeypatch):
+    from az import rustbridge
+    from engines import cengine
+    from session import SBA
+
+    monkeypatch.setattr(rustbridge, "available", lambda: True)
+    monkeypatch.setattr(cengine, "available", lambda engine=False: True)
+    assert SBA.native_report() is None
+
+
+def test_bench_refuses_ultimate_without_the_native_layer(monkeypatch, capsys):
+    """--bench defaults to Ultimate. Refuse with rc=2 and the diagnosis on
+    stderr instead of dying on the first RustUltimateGame()."""
+    from az import rustbridge
+    from session import SBA
+
+    monkeypatch.setattr(rustbridge, "available", lambda: False)
+    rc = SBA.main(["--bench", "--games", "1", "--iters", "8"])
+    assert rc == 2
+    assert "sba_game" in capsys.readouterr().err
+
+
+def test_alphazero_report_names_torch_and_the_checkpoint(monkeypatch, tmp_path):
+    """AlphaZero needs two things the default install does not have: torch
+    (deliberately absent from requirements.txt) and a trained checkpoint
+    (models/ is gitignored). Both must be named, and the way out has to be
+    one this install can actually follow."""
+    from session import SBA
+
+    monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
+    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
+    # tmp_path has no .git and no dev.py, so _is_checkout() would answer False
+    # on its own; pin both branches explicitly rather than relying on cwd.
+    monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
+
+    report = SBA.alphazero_report("ultimate")
+    assert report is not None
+    assert report["missing"] == ["torch", "az_ultimate.pt"]
+    text = report["text"]
+    assert "torch" in text
+    assert "az_ultimate.pt" in text
+    assert "pip install torch" in text  # checkout branch
+    assert "train-az" in text
+    assert report["summary"].startswith("AlphaZero unavailable")
+
+    # a packaged install has no compiler and no trainer, so it must not be
+    # told to run either — the honest advice is to pick another engine
+    monkeypatch.setattr(SBA, "_is_checkout", lambda: False)
+    packaged = SBA.alphazero_report("ultimate")["text"]
+    assert "pip install torch" not in packaged
+    assert "other engines are unaffected" in packaged
+
+
+def test_alphazero_report_is_none_when_torch_and_the_model_are_present(monkeypatch, tmp_path):
+    from session import SBA
+
+    monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "az_ultimate.pt").write_bytes(b"x")
+    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: object())
+    assert SBA.alphazero_report("ultimate") is None
+
+
+def test_ai_options_annotated_marks_only_the_engine_this_install_cannot_run(monkeypatch):
+    """The capability matrix says what an engine supports on a board size; it
+    cannot say whether THIS install has torch and a checkpoint. The menu needs
+    both answers, so the label carries the second one — keys must stay
+    untouched because the session stores the key."""
+    from session import SBA
+
+    monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: {"missing": ["torch"]})
+    marked = SBA.ai_options_annotated("ultimate")
+    assert "unavailable" in marked["AlphaZero"]
+    assert marked["Minimax"] == SBA.AI_OPTIONS["Minimax"]
+    assert list(marked) == list(SBA.ai_options_for("ultimate"))  # keys unchanged
+
+    # Normal never offers AlphaZero at all, so nothing is marked there
+    assert SBA.ai_options_annotated("normal") == SBA.ai_options_for("normal")
+
+    monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: None)
+    assert SBA.ai_options_annotated("ultimate") == SBA.ai_options_for("ultimate")

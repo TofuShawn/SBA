@@ -12,13 +12,11 @@ import pytest
 
 from engines import ai
 from engines.ai import get_ai_move, set_engine_config
+from engines.cengine import _ENGINE_LIB as DLL
 from az.rustbridge import RustUltimateGame
 from core.game import NormalGame, apply_move
 
-DLL = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "engines", "sba_engine.dll"
-)
-pytestmark = pytest.mark.skipif(not os.path.isfile(DLL), reason="native engine DLL not built")
+pytestmark = pytest.mark.skipif(not os.path.isfile(DLL), reason="native engine not built")
 
 
 def _forced_win():

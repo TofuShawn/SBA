@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! sba_selfplay — root-parallel self-play orchestration: clap args -> AzNet load ->
 //! batched inference worker -> N game threads -> one JSONL event per stdout line and
 //! one record per game (g%05d.safetensors); diagnostics go to stderr only.
@@ -75,6 +78,13 @@ fn main() {
         );
         std::process::exit(2);
     }
+    if args.sims == 0 || args.threads == 0 || !(0.0..=1.0).contains(&args.dirichlet_eps) {
+        eprintln!(
+            "invalid arguments: sims={}, threads={}, dirichlet_eps={}",
+            args.sims, args.threads, args.dirichlet_eps
+        );
+        std::process::exit(2);
+    }
     let weights_bytes = match std::fs::read(&args.weights) {
         Ok(b) => b,
         Err(e) => fail(
@@ -87,17 +97,16 @@ fn main() {
     // capture the device string BEFORE worker::spawn moves the device into
     // the worker thread — the start event reports the real device
     let dev_name = format!("{device:?}");
-    let model = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-        || -> Result<AzNet<DefaultBackend>, String> {
-            let (channels, blocks) = infer_arch(&weights_bytes)?;
-            let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
-            model.load_safetensors(&weights_bytes, &device);
-            Ok(model)
-        },
-    )) {
-        Ok(Ok(m)) => m,
-        Ok(Err(e)) => fail(3, &format!("weights load failed: {e}")),
-        Err(_) => fail(3, "weights load failed (shape/name mismatch?)"),
+    let model = {
+        let (channels, blocks) = match infer_arch(&weights_bytes) {
+            Ok(dims) => dims,
+            Err(e) => fail(3, &format!("weights load failed: {e}")),
+        };
+        let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
+        if let Err(e) = model.try_load_safetensors(&weights_bytes, &device) {
+            fail(3, &format!("weights load failed: {e}"));
+        }
+        model
     };
     let (handle, stats) = worker::spawn(model, device);
     event(serde_json::json!({
@@ -132,7 +141,7 @@ fn main() {
                 if idx >= args.games {
                     break;
                 }
-                let seed = args.seed_base + idx as u64;
+                let seed = args.seed_base.wrapping_add(idx as u64);
                 // temp: linear start->end across the round, clamped at
                 // temp_min (games == 1 -> frac 0 -> temp_start)
                 let denom = (args.games as f32 - 1.0).max(1.0);
@@ -152,7 +161,11 @@ fn main() {
                 rec.meta.seed = seed;
                 rec.meta.result = game.result.clone();
                 rec.meta.weights_sha = weights_sha.clone();
-                rec.write(out, args.start_idx + idx)
+                let rec_idx = args
+                    .start_idx
+                    .checked_add(idx)
+                    .unwrap_or_else(|| fail(4, "record index overflow"));
+                rec.write(out, rec_idx)
                     .unwrap_or_else(|e| fail(4, &format!("record write failed: {e}")));
                 total_moves.fetch_add(rec.moves(), std::sync::atomic::Ordering::SeqCst);
                 let d = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;

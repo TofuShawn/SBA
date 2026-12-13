@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The one-game self-play runner: `play_game`, the `self_play_game` mirror. Until the
 //! game ends it runs [`crate::wave::search_position`] for `limits.sims` simulations,
 //! records (planes, target, z = _root_value), samples the move from the target
@@ -96,6 +99,11 @@ pub fn play_game(
     let mut z = Vec::new();
     while !st.is_over() {
         let (counts, zt) = search_position(st, eval, limits, rng)?;
+        if counts.is_empty() {
+            return Err(String::from(
+                "search_position returned empty counts for non-terminal state",
+            ));
+        }
         let target = distribution(&counts, temp);
         states.extend_from_slice(&st.planes());
         policy.extend_from_slice(&target);

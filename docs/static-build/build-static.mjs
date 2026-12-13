@@ -299,7 +299,7 @@ for (const [id, spec] of Object.entries(CHARTS)) {
   const re = new RegExp(`<canvas\\b[^>]*id="${id}"[^>]*>\\s*</canvas>`, 'i');
   if (!re.test(html)) continue; // 這份文件沒有這張圖表，正常
   const built = spec.type === 'bar' ? barChartSvg(spec, id) : lineChartSvg(spec, id);
-  html = html.replace(re, built.svg);
+  html = html.replace(re, () => built.svg);
   stats.charts++;
 }
 for (const m of html.matchAll(/<canvas\b[^>]*id="([^"]+)"[^>]*>/gi)) {
@@ -308,17 +308,24 @@ for (const m of html.matchAll(/<canvas\b[^>]*id="([^"]+)"[^>]*>/gi)) {
 
 /* 5a. 相對路徑樣式表（assets/endfield-report.css 等）→ 內嵌，維持零外部依賴 */
 const inputDir = path.dirname(path.resolve(input));
+const safeCssBody = (css) => css.replace(/<\/style/gi, '<\\/style');
 html = html.replace(/<link\b[^>]*>/gi, (tag) => {
   if (!/\brel\s*=\s*"stylesheet"/i.test(tag)) return tag;
   const href = (tag.match(/\bhref\s*=\s*"([^"]+)"/i) || [])[1];
   if (!href || /^https?:/i.test(href)) return tag; // 外部連結交由下一步處理
   const abs = path.resolve(inputDir, href);
+  const rel = path.relative(inputDir, abs);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    stats.warnings.push(`略過越界樣式表路徑：${href}`);
+    return tag;
+  }
   if (!fs.existsSync(abs)) {
     stats.warnings.push(`找不到相對樣式表：${href}`);
     return tag;
   }
   stats.linksInlined++;
-  return `<style>\n/* ${href}（建置時內嵌） */\n${fs.readFileSync(abs, 'utf8')}\n</style>`;
+  const safeHref = href.replace(/\*\//g, '* /').replace(/<\/style/gi, '<\\/style');
+  return `<style>\n/* ${safeHref}（建置時內嵌） */\n${safeCssBody(fs.readFileSync(abs, 'utf8'))}\n</style>`;
 });
 
 /* 5. 外部 CSS → 內嵌 */
@@ -335,7 +342,7 @@ html = html.replace(/<link\b[^>]*href="https?:\/\/[^"]*highlight[^"]*"[^>]*>/gi,
 
 /* 6. 移除全部外部 script 與已失效的初始化 script；非預期的 inline script 保留並警告 */
 html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (m, attrs, body) => {
-  const isExternal = /src\s*=\s*"https?:/i.test(attrs);
+  const isExternal = /\bsrc\s*=\s*(?:"(?:https?:)?\/\/|'(?:https?:)?\/\/|(?:https?:)?\/\/)/i.test(attrs);
   const known = /window\.MathJax|hljs\.highlightAll|new Chart\(|Chart\.defaults/.test(body);
   if (isExternal || !body.trim() || known) { stats.scriptsRemoved++; return ''; }
   stats.warnings.push(`保留了一個未預期的 inline script（${body.trim().slice(0, 60)}…）`);

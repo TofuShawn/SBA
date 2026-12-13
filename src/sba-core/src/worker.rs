@@ -1,3 +1,6 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Batched inference worker: game threads send leaf requests over mpsc; one thread
 //! owns the model, packs requests into buckets {16, 64, 256} (or a multiple of 256)
 //! and flushes when a bucket fills or the 2 ms deadline expires. Padded rows are
@@ -11,7 +14,7 @@ use burn::tensor::backend::Backend;
 use burn::tensor::{Tensor, TensorData};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Bucket sizes for padded batched inference (spec §3).
@@ -42,7 +45,7 @@ struct Request {
 /// waits on a per-request rendezvous channel for the reply.
 #[derive(Clone)]
 pub struct WorkerHandle {
-    tx: Arc<Mutex<Sender<Request>>>,
+    tx: Sender<Request>,
 }
 
 impl search::Evaluator for WorkerHandle {
@@ -64,10 +67,11 @@ impl search::Evaluator for WorkerHandle {
     /// reply split back per row in input order. RAW LOGITS contract as in
     /// evaluate — search applies softmax.
     fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<Vec<(Vec<f32>, f32)>, String> {
+        if planes.is_empty() {
+            return Ok(Vec::new());
+        }
         let (rtx, rrx) = sync_channel(0); // rendezvous: the reply send IS the hand-off
         self.tx
-            .lock()
-            .map_err(|_| "worker tx poisoned")?
             .send(Request { planes, reply: rtx })
             .map_err(|_| "worker gone")?;
         rrx.recv().map_err(|_| String::from("worker dropped reply"))
@@ -88,12 +92,7 @@ pub fn spawn<B: Backend>(model: AzNet<B>, device: B::Device) -> (WorkerHandle, A
         .name("sba-inference".into())
         .spawn(move || worker_loop(model, device, rx, st2))
         .expect("spawn inference worker");
-    (
-        WorkerHandle {
-            tx: Arc::new(Mutex::new(tx)),
-        },
-        stats,
-    )
+    (WorkerHandle { tx }, stats)
 }
 
 /// Smallest bucket >= n; beyond the buckets, round up to a multiple of 256.

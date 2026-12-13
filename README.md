@@ -7,9 +7,10 @@ English | [繁體中文](README.zh-Hant.md)
 
 **SBA** (*"SBA, Basically Awful"*) is a Tic Tac Toe and Ultimate Tic Tac Toe
 application with a PySide6 **desktop app** (default) and a Textual **terminal
-app**, styled after the Arknights: Endfield industrial console theme. Ships
-with **8 selectable AI opponents** (engine hot paths sunk into C — see
-Native C engine), an AI analysis panel, and three play modes.
+app**, styled after the Arknights: Endfield industrial console theme, with
+an IKB (white × Klein blue) skin beside it. Ships with **8 selectable AI
+opponents** (engine hot paths sunk into C — see Native C engine), an AI
+analysis panel, and three play modes.
 
 > The name is a joke. The game is actually (mostly) fine.
 
@@ -44,6 +45,10 @@ Native C engine), an AI analysis panel, and three play modes.
 - **Arknights: Endfield field-console theme**: signal yellow × charcoal,
   deck labels, targeting brackets, stamp placement and win-line animation
   ("reduce motion" available)
+- **Two desktop skins, switched live**: the Endfield console theme and
+  **IKB** (white paper, black ink, Klein-blue elements, X in 水洗藍, O in
+  yellow) — picked on the Settings page, applied to the open window at
+  once and saved to `config.toml` (`[session] theme`)
 - **Settings page**: every engine switch graphical, saved back to `config.toml`
 - **History card**: click any move to replay that position
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
@@ -53,9 +58,10 @@ Native C engine), an AI analysis panel, and three play modes.
 
 ## Requirements
 
-- Python **3.12+** (developed on 3.13)
-- Core deps: `pyside6>=6.12,<7` (desktop), `textual>=8.2,<9` (terminal),
-  `rich>=15,<16`, `numpy>=2.0,<3`, `safetensors>=0.4,<2` (AlphaZero weights /
+- Python **3.12** — the version CI builds and tests with, and the floor the
+  dependencies impose (`numpy>=2.5.5` declares `requires-python >=3.12`).
+- Core deps: `pyside6>=6.12,<7` (desktop), `textual>=8.2.8,<9` (terminal),
+  `rich>=15,<16`, `numpy>=2.5.5,<3`, `safetensors>=0.8.0,<2` (AlphaZero weights /
   self-play record format)
 
 ```bash
@@ -63,9 +69,13 @@ pip install -r requirements.txt
 ```
 
 The native C engine core builds via `python src/tools/build.py` into
-`src/engines/sba_engine.dll` (local gcc on Windows, or WSL mingw
-cross-compile; CI builds it automatically). Without the DLL the engines fall
-back to pure Python — same features, slower.
+`bin/sba_engine.dll` (Windows) or `bin/sba_engine.so` (anywhere else) — local
+gcc, or a WSL mingw cross-compile for a Windows artifact; CI builds it
+automatically. `bin/` holds nothing but build outputs and is gitignored
+wholesale, so the artifact never lands beside the sources. The artifact is
+named after the build host, and `dlopen`/`LoadLibrary` only care that it is a
+shared object. Without it only Random and Basic work: every other engine needs
+the native backend (since D65).
 
 **Optional — AlphaZero**: the neural engine needs `torch` (CPU wheel is
 fine; the model is small; `numpy` is already in `requirements.txt`). Install
@@ -106,8 +116,9 @@ python src/session/SBA.py --qt
 ```
 
 The desktop app uses the Endfield industrial console theme
-(`static/endfield.qss` + custom board painting); the menu page opens the
-Settings deck for engine switches.
+(`static/endfield.qss` + custom board painting) or the IKB skin
+(`static/ikb.qss`); the menu page opens the Settings deck for the theme
+and the engine switches.
 
 ### 2. Terminal UI (TUI)
 
@@ -248,14 +259,14 @@ temp directory** (the same path guard covers config saves).
     config.toml -------------- > src/config.py  every engine switch + session defaults (D11)
     src/engines/cengine.py + dll > src/engines/cbridge.py  C backends (D25-D30, D37):
                                               full MCTS tree, rollouts and the minimax
-                                              family live in sba_engine.dll (~37x; built via
-                                              src/tools/build.py, auto-fallback to Python)
+                                              family live in bin/sba_engine.dll (~37x; built via
+                                              src/tools/build.py)
     src/sba-core (Rust) --- > src/az/rustselfplay.py  the self-play exe (D55-D59):
                                               wave search + batched burn inference,
                                               safetensors records, K-process rounds
     src/sba-game (Rust) --- > src/az/rustbridge.py  state layer (D48):
                                               clone/apply/legal/result on packed
-                                              bitboards in az/sba_game.dll|so
+                                              bitboards in bin/sba_game.dll|so
     static/ (qss·fonts·bg) --- > src/ui/qtui.py  stylesheets, bundled OFL fonts, backdrops
     tests/ -------------------                headless pytest: rules, AI sanity,
                                               C engine, AZ recipe, Rust parity,
@@ -299,10 +310,11 @@ Reading-route highlights:
 ## Native C engine
 
 All engine hot paths run in C since D25–D51 (`python src/tools/build.py`
-builds `src/engines/sba_engine.dll`; WSL mingw cross-compile or any local
-gcc; CI builds it automatically) and the game state runs in Rust since
-D48/D50 (`src/az/sba_game.dll`, cargo; the Python game stays the reference
-and the fallback). Measured on this machine:
+builds `bin/sba_engine.dll` on Windows, `bin/sba_engine.so` elsewhere;
+WSL mingw cross-compile or any local gcc; CI builds it automatically) and the
+game state runs in Rust since D48/D50 (`bin/sba_game.dll`, cargo; since
+D65 this is the only Ultimate implementation — build it or Ultimate mode will
+not run). Measured on this machine:
 
 | Metric | Python | C (1 thread) | C (threads, D30) |
 |---|---|---|---|
@@ -407,7 +419,7 @@ All three share one playout policy: the plain win/block heuristic kernel
 - [Rich](https://github.com/Textualize/rich) — CLI tables, progress bars and gauges
 - [PyTorch](https://github.com/pytorch/pytorch) — neural networks for the AlphaZero trainer
 - [NumPy](https://github.com/numpy/numpy) — tensor utilities in the AlphaZero trainer
-- [safetensors](https://github.com/huggingface/safetensors) — the weights and self-play record format
+- [safetensors](https://github.com/huggingface/safetensors) — the self-play record format, and the weight handoff to the Rust exe
 - [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind the self-play exe (wgpu/Vulkan backends)
 - and the Rust crates that keep the exe small: [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
 
@@ -426,23 +438,41 @@ The engines reimplement these published methods:
 
 ## License
 
-**Code** (everything under `src/`, `tests/`, the C engines and both Rust
-crates) is released under the **GNU General Public License v3 (GPLv3)** —
-see the [LICENSE](LICENSE) file.
+Copyright (C) 2026 TofuShawn. The split below is also recorded in
+[NOTICE](NOTICE); the legal texts themselves are the unmodified
+publishers' versions: [LICENSE](LICENSE) (GPL-3.0),
+[LICENSE.docs](LICENSE.docs) (CC BY-NC 4.0) and
+[LICENSE.models](LICENSE.models) (Apache-2.0).
 
-**Documents — the authored works**: the technical report
+**Code** — `src/`, `tests/`, the C engines and both Rust crates, plus the
+build and release scripts at the repository root (`dev.py`, `sba.py`,
+`Cargo.toml`, `pyproject.toml`, `config.toml`, `.github/workflows/`) — is
+released under the **GNU General Public License, version 3 or later
+(GPL-3.0-or-later)** — see the [LICENSE](LICENSE) file.
+
+**Documents & artwork — the authored works**: the technical report
 (`docs/AlphaZero_UTTT_Technical_Report.html` and its released HTML/PDF
-renditions, stylesheets included) and the tutorials
-(`docs/tutorial-zh*.md`) are licensed under **Creative Commons
+renditions, stylesheets included), the tutorials
+(`docs/tutorial-zh*.md`), and the UI background SVGs
+(`static/backgrounds/*.svg`) are licensed under **Creative Commons
 Attribution-NonCommercial 4.0** ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/));
-the full legal text ships in [LICENSE.docs](LICENSE.docs). Embedded
-components keep their own licenses: Noto Sans TC (SIL OFL 1.1), the
-highlight.js theme (BSD-3-Clause), MathJax 3 (Apache-2.0, build-time SVG).
+the full legal text ships in [LICENSE.docs](LICENSE.docs). Attribution:
+TofuShawn, *SBA — Basically Awful*. Embedded components keep their own
+licenses: Noto Sans TC (SIL OFL 1.1), the highlight.js theme
+(BSD-3-Clause), MathJax 3 (Apache-2.0, build-time SVG).
 
 **Engineering records** — `docs/decisions.md` (the decision log),
 `docs/development.md`, `docs/releases/*.md` and `docs/rocm-wsl2.md` — are
 technical records of a GPL project and stay under **GPL-3.0-or-later**
 with the code.
+
+**Trained model weights** — `.pt` and `.safetensors` weight files, if and
+when they are published, are released under the **Apache License 2.0**; the
+full text ships in [LICENSE.models](LICENSE.models). The weights are
+licensed apart from the code: GPLv3 §2 covers a program's output only when
+that output itself constitutes a covered work, and a weight file is a
+`state_dict` of numbers, not a copy of the trainer. No weight file is
+shipped today — `models/` is gitignored.
 
 ### Third-party licenses
 

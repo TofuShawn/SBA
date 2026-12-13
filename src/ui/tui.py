@@ -35,6 +35,7 @@ from core.game import (
     micro_win_line,
 )
 from az.rustbridge import RustUltimateGame
+from engines import cengine
 from engines.ai import (
     get_ai_move,
     analyze_position,
@@ -42,12 +43,17 @@ from engines.ai import (
     cfg_session,
 )
 from session.SBA import (
+    _az_engine_unavailable,
+    ai_options_annotated,
     ai_options_for,
+    board_report,
+    engine_dependency_report,
     history_point,
     REASON_TEXT,
     current_side_type,
     is_ai_turn,
     log,
+    native_report,
     new_session,
     side_label,
     side_types,
@@ -331,8 +337,8 @@ class Board(Static):
                     col = bc * 16 + rel_c
                     cells[(line, col)] = (m, i)
                     cell_style((m, i), line, col, game.micro[m][i])
-                    # chunk frame emphasis
-                    c0, c1 = bc * 16, bc * 16 + 13
+                # chunk frame emphasis
+                c0, c1 = bc * 16, bc * 16 + 13
                 for rel_l in range(7):
                     line = br * 8 + rel_l
                     if win:  # part of the macro-level winning line -> green
@@ -375,12 +381,17 @@ class Board(Static):
         if not self._lines:
             return Text("")
         txt = Text()
+        offsets = []
+        pos = 0
         for i, line in enumerate(self._lines):
             if i:
                 txt.append("\n")
+                pos += 1
+            offsets.append(pos)
             txt.append(line, style=SUB)
+            pos += len(line)
         for line_idx, c0, c1, style in self._ranges:
-            start = sum(len(ln) + 1 for ln in self._lines[:line_idx]) + c0
+            start = offsets[line_idx] + c0
             end = start + (c1 - c0)
             txt.stylize(style, start, min(end, len(txt)))
         return txt
@@ -472,6 +483,15 @@ Static#panel-title {
     color: #E8DEF8;
 }
 
+Static#native-banner {
+    background: #4A2B20;
+    color: #FFD9C2;
+    border: round #B3552E;
+    padding: 0 1;
+    margin: 0 2 1 2;
+    width: 1fr;
+}
+
 Static#muted, Static#help {
     color: #8A8A96;
 }
@@ -557,6 +577,7 @@ Vertical#side-col {
     width: 1fr;
     height: 1fr;
     padding: 0 1;
+    overflow-y: auto;
 }
 
 Screen.-wide Horizontal#split {
@@ -629,11 +650,17 @@ class MenuScreen(Screen):
     MODE_VALUES = ("pvp", "pvc", "cvc")
     FIRST_VALUES = ("human", "computer")
 
+    BINDINGS = [Binding("n", "native_detail", t("Native layer", "原生層"))]
+
     def compose(self) -> ComposeResult:
         yield Static("Ultimate Tic Tac Toe — Basically Awful (SBA)", id="app-title")
         yield Static(
             t("終極井字棋 — Basically Awful", "Basically Awful — 終極井字棋"), id="app-subtitle"
         )
+        # Persistent, not a one-shot toast: a package missing a native binary
+        # is broken for the whole session, and a user who dismissed the toast
+        # (or never pressed Start) would otherwise see a normal-looking menu.
+        yield Static("", id="native-banner")
         with VerticalScroll(id="menu-form"):
             yield Static(t("Game Setup", "遊戲設定"), id="panel-title")
             with Vertical(classes="field"):
@@ -706,6 +733,39 @@ class MenuScreen(Screen):
     def on_mount(self):
         self._update_visibility()
         self.query_one("#btn-start", Button).label = t("Start Game", "開始遊戲")
+        self._refresh_native_banner()
+
+    def _refresh_native_banner(self):
+        """Show the one-line native diagnosis in the menu, or hide the strip."""
+        banner = self.query_one("#native-banner", Static)
+        report = native_report()
+        if report is None:
+            banner.display = False
+            banner.update("")
+            return
+        banner.display = True
+        # Textual's Static parses Rich markup, so a literal "[n]" would be
+        # swallowed as an (unknown) style tag — name the key in words instead.
+        banner.update(
+            t("native layer incomplete", "原生層不完整")
+            + ": "
+            + report["summary"]
+            + "\n"
+            + t("press n for the full diagnosis", "按 n 查看完整診斷")
+        )
+
+    def action_native_detail(self):
+        """Open the full multi-line diagnosis — the banner is only a summary."""
+        report = native_report()
+        text = (
+            report["text"] if report is not None else t("Native layer is complete.", "原生層完整。")
+        )
+        self.notify(
+            text,
+            title=t("Native layer", "原生層"),
+            severity="error" if report is not None else "information",
+            timeout=30,
+        )
 
     # -- helpers ----------------------------------------------------------
 
@@ -717,6 +777,16 @@ class MenuScreen(Screen):
     def _ai_options(self):
         game_type = self._radio_value("#rs-type", self.TYPE_VALUES)
         return ai_options_for(game_type)
+
+    def _ai_options_labelled(self):
+        """The same options with the labels an install cannot run marked.
+
+        Keys stay untouched — the session stores the key — so only the text
+        the user reads changes. AlphaZero is the one engine whose availability
+        depends on this install rather than on the board size.
+        """
+        game_type = self._radio_value("#rs-type", self.TYPE_VALUES)
+        return ai_options_annotated(game_type)
 
     def _update_visibility(self):
         mode = self._radio_value("#rs-mode", self.MODE_VALUES)
@@ -737,6 +807,7 @@ class MenuScreen(Screen):
 
     def _update_ai_options(self):
         opts = self._ai_options()
+        labelled = self._ai_options_labelled()
         game_type = self._radio_value("#rs-type", self.TYPE_VALUES)
         # capability-aware fallbacks: MCTS is Ultimate-only, so the Normal
         # menu falls back to the C perfect solver instead
@@ -747,7 +818,7 @@ class MenuScreen(Screen):
         for sel_id, fallback in zip(("#sel-ai-x", "#sel-ai-o"), fallbacks, strict=True):
             sel = self.query_one(sel_id, Select)
             cur = sel.value if sel.value in opts else fallback
-            sel.set_options([(label, key) for key, label in opts.items()])
+            sel.set_options([(label, key) for key, label in labelled.items()])
             sel.value = cur
 
     # -- messages ---------------------------------------------------------
@@ -777,6 +848,49 @@ class MenuScreen(Screen):
         s["first_player"] = self._radio_value("#rs-first", self.FIRST_VALUES)
         s["ai_x"] = self.query_one("#sel-ai-x", Select).value or "Minimax"
         s["ai_o"] = self.query_one("#sel-ai-o", Select).value or "MCTS"
+        if s["mode"] == "pvc":
+            s["ai_x"] = s["ai_o"]
+        # Three pre-flights, narrowest last, mirroring qtui.start_game. The
+        # session is filled in first so each check sees the seats that will
+        # actually play — CvC has two, and either one can be the broken one.
+        #
+        # 1. The board itself: only Ultimate needs sba_game, and only
+        #    sba_game — Random vs Basic plays fine without the search core.
+        report = board_report(s["game_type"])
+        if report is not None:
+            self.notify(
+                report["text"],
+                title=t("Cannot start the game", "無法開始遊戲"),
+                severity="error",
+                timeout=30,
+            )
+            log.error("cannot start ultimate: %s", " ".join(report["missing"]))
+            return
+        # 2. Engines that cannot run without the C core. On Normal the board
+        #    builds fine, which is why this used to slip through and raise on
+        #    the first move in the AI worker.
+        if not cengine.available(engine=True):
+            report = engine_dependency_report(s)
+            if report is not None:
+                self.notify(
+                    report["text"],
+                    title=t("Engine unavailable", "引擎不可用"),
+                    severity="error",
+                    timeout=30,
+                )
+                log.error("cannot start: %s", " ".join(report["missing"]))
+                return
+        # 3. AlphaZero, per seat.
+        report = _az_engine_unavailable(s)
+        if report is not None:
+            self.notify(
+                report["text"],
+                title=t("Engine unavailable", "引擎不可用"),
+                severity="error",
+                timeout=30,
+            )
+            log.error("cannot start alphazero: %s", " ".join(report["missing"]))
+            return
         s["mcts"] = self.query_one("#sl-mcts", Slider).value
         s["minimax_depth"] = self.query_one("#sl-mm", Slider).value
         s["cvc_speed"] = self.query_one("#sl-speed", Slider).value / 10.0
@@ -917,6 +1031,11 @@ class GameScreen(Screen):
         self._ai_busy = False
         self._analysis_items = []
         self._last_move = time.monotonic()
+        self.query_one("#sw-assistant", Switch).value = bool(s.get("assistant_enabled", True))
+        self.query_one("#sw-cvc-auto", Switch).value = bool(s.get("cvc_auto", True))
+        speed_val = max(1, min(10, round(s.get("cvc_speed", 0.4) * 10)))
+        self.query_one("#sl-speed", Slider)._set(speed_val, from_message=False)
+        self.query_one("#val-speed", Static).update(f"{speed_val / 10:.1f}s")
         self._render_analysis_gate()
         self._position_changed()
 
@@ -1000,7 +1119,7 @@ class GameScreen(Screen):
 
         def _on_progress(info):
             # worker thread → UI thread; keep a copy (engine reuses dicts)
-            self.app.call_from_thread(self._on_ai_progress, dict(info))
+            self.app.call_from_thread(self._on_ai_progress, dict(info), gen, gid, tok)
 
         try:
             move = get_ai_move(
@@ -1018,7 +1137,13 @@ class GameScreen(Screen):
         elapsed = time.monotonic() - t0
         self.app.call_from_thread(self._ai_done, move, gen, gid, tok, trace, elapsed)
 
-    def _on_ai_progress(self, info):
+    def _on_ai_progress(self, info, gen=None, gid=None, tok=None):
+        if self._closed or (tok is not None and tok != self._ai_token):
+            return
+        if (gid is not None and gid != self.session["game_id"]) or (
+            gen is not None and gen != self.session["analysis_gen"]
+        ):
+            return
         self._ai_progress = info
         self._render_status()
 
@@ -1083,6 +1208,13 @@ class GameScreen(Screen):
         s = self.session
         if s["step"] <= 0:
             self.notify(t("Nothing to revert", "沒有可以悔的棋"), timeout=2)
+            return
+        if s["mode"] == "pvc":
+            human_is_x = s.get("first_player", "human") == "human"
+            k = s["step"] - 1
+            while k > 0 and ((k % 2 == 0) != human_is_x):
+                k -= 1
+            self.go_to_step(k)
             return
         self.go_to_step(s["step"] - 1)
 
@@ -1394,6 +1526,8 @@ class GameScreen(Screen):
     # -- clicks -----------------------------------------------------------
 
     def on_click(self, event):
+        if event.widget is None:
+            return
         wid = event.widget.id
         if wid == "history":
             self.go_to_step(event.y)

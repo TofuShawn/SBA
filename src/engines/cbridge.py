@@ -1,7 +1,7 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""cbridge — the ctypes boundary to sba_engine.dll.
+"""cbridge — the ctypes boundary to the native C engine (bin/sba_engine.dll|so).
 Owns the DLL handles, state serialization, the search-switch
 snapshot and the C tree reuse cache. Engines call into this; the
 deny-stub tests patch here."""
@@ -141,7 +141,6 @@ def _c_mcts_move(game, budget, on_progress=None, trace=None):
             else:
                 e[0] += v
                 e[1] += w
-                e[2] += mo  # macro wins: summing only the first thread was silent
                 e[3] += dr
     if tree is not None and reuse:
         with _TREE_REUSE_LOCK:
@@ -158,7 +157,8 @@ def _c_mcts_move(game, budget, on_progress=None, trace=None):
     stats = [(mi, v[0], v[1], v[2], v[3]) for mi, v in merged.items()]
 
     # best move: highest win-rate among sufficiently visited children,
-    # preferring an immediate game win (parity with _best_mcts_move)
+    # preferring an immediate game win (parity with the C selectors in
+    # sba_mcts.c and sba_rave.c)
     min_visits = max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)
     cands = [s for s in stats if s[1] >= min_visits] or stats
     best = max(cands, key=lambda s: s[2] / s[1] if s[1] else 0.0)

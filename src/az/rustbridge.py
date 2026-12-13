@@ -47,21 +47,31 @@ _RES_CODES = {0: None, 1: X, 2: O, 3: "D"}
 
 # this file lives in src/az/, so three dirnames up to the repo root
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Probe order: build.py's copy in src/az/ first, then the root target/ tree.
+# Probe order: build.py's copy in bin/ first, then the root target/ tree.
 # Per-OS candidates have different lengths, so annotate the union shape for mypy.
 _LIB_PATHS: tuple[str, ...]
 if os.name == "nt":
     _LIB_PATHS = (
-        os.path.join(_ROOT, "src", "az", "sba_game.dll"),
+        os.path.join(_ROOT, "bin", "sba_game.dll"),
         os.path.join(_ROOT, "target", "x86_64-pc-windows-gnu", "release", "sba_game.dll"),
         os.path.join(_ROOT, "target", "release", "sba_game.dll"),
     )
-else:  # Linux CI: the cdylib lives in target/release, no build.py copy
-    _LIB_PATHS = (os.path.join(_ROOT, "src", "az", "sba_game.so"),)
+else:  # Linux CI: build.py copies it into bin/, cargo leaves it in target/release
+    _LIB_PATHS = (
+        os.path.join(_ROOT, "bin", "sba_game.so"),
+        os.path.join(_ROOT, "target", "release", "libsba_game.so"),
+        os.path.join(_ROOT, "target", "release", "sba_game.so"),
+    )
 _LIB_PATH = _LIB_PATHS[0]
 
 _LIB = None
 _TRIED = False
+_LOAD_LOCK = threading.Lock()
+
+# Module-local indirection, same reason as cengine._cdll: a test that fakes
+# the C engine's loader must not be able to reach this module through the
+# shared `ctypes` module and hand it a stub library.
+_cdll = ctypes.CDLL
 
 # deferred handle frees: the AZ search tree churns thousands of
 # wrapper states per game; freeing each in __del__ costs one ctypes call
@@ -117,69 +127,88 @@ class SbaState(ctypes.Structure):
 
 def _load():
     global _LIB, _TRIED, _LIB_PATH
-    if _TRIED:
-        return _LIB
-    _TRIED = True
-    for path in _LIB_PATHS:
-        if os.path.isfile(path):
-            _LIB_PATH = path
-            break
-    else:
-        return None
-    try:
-        lib = ctypes.CDLL(_LIB_PATH)
-        lib.sba_game_abi.argtypes = []
-        lib.sba_game_abi.restype = ctypes.c_int32
-        lib.sba_game_new.argtypes = []
-        lib.sba_game_new.restype = ctypes.c_void_p
-        lib.sba_game_load.argtypes = [ctypes.POINTER(SbaState)]
-        lib.sba_game_load.restype = ctypes.c_void_p
-        lib.sba_game_clone.argtypes = [ctypes.c_void_p]
-        lib.sba_game_clone.restype = ctypes.c_void_p
-        lib.sba_game_free.argtypes = [ctypes.c_void_p]
-        lib.sba_game_free.restype = None
-        lib.sba_game_apply.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
-        lib.sba_game_apply.restype = ctypes.c_int32
-        lib.sba_game_result.argtypes = [ctypes.c_void_p]
-        lib.sba_game_result.restype = ctypes.c_int32
-        lib.sba_game_macro_open.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-        lib.sba_game_macro_open.restype = ctypes.c_int32
-        lib.sba_game_legal.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.c_int32,
-        ]
-        lib.sba_game_legal.restype = ctypes.c_int32
-        lib.sba_game_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbaState)]
-        lib.sba_game_state.restype = None
-        lib.sba_game_serialize.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.POINTER(ctypes.c_int32),
-            ctypes.POINTER(ctypes.c_int32),
-        ]
-        lib.sba_game_serialize.restype = ctypes.c_int32
-        lib.sba_game_planes.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]
-        lib.sba_game_planes.restype = ctypes.c_int32
-        lib.sba_game_clone_apply.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_int32,
-            ctypes.c_int32,
-            ctypes.POINTER(ctypes.c_int32),
-        ]
-        lib.sba_game_clone_apply.restype = ctypes.c_void_p
-        if lib.sba_game_abi() != ABI:
+    with _LOAD_LOCK:
+        if _TRIED:
+            return _LIB
+        _TRIED = True
+        for path in _LIB_PATHS:
+            if os.path.isfile(path):
+                _LIB_PATH = path
+                break
+        else:
             return None
-        _LIB = lib
-    except OSError:
-        _LIB = None
-    return _LIB
+        try:
+            lib = _cdll(_LIB_PATH)
+            lib.sba_game_abi.argtypes = []
+            lib.sba_game_abi.restype = ctypes.c_int32
+            lib.sba_game_new.argtypes = []
+            lib.sba_game_new.restype = ctypes.c_void_p
+            lib.sba_game_load.argtypes = [ctypes.POINTER(SbaState)]
+            lib.sba_game_load.restype = ctypes.c_void_p
+            lib.sba_game_clone.argtypes = [ctypes.c_void_p]
+            lib.sba_game_clone.restype = ctypes.c_void_p
+            lib.sba_game_free.argtypes = [ctypes.c_void_p]
+            lib.sba_game_free.restype = None
+            lib.sba_game_apply.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
+            lib.sba_game_apply.restype = ctypes.c_int32
+            lib.sba_game_result.argtypes = [ctypes.c_void_p]
+            lib.sba_game_result.restype = ctypes.c_int32
+            lib.sba_game_macro_open.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            lib.sba_game_macro_open.restype = ctypes.c_int32
+            lib.sba_game_legal.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.c_int32,
+            ]
+            lib.sba_game_legal.restype = ctypes.c_int32
+            lib.sba_game_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbaState)]
+            lib.sba_game_state.restype = None
+            lib.sba_game_serialize.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+            ]
+            lib.sba_game_serialize.restype = ctypes.c_int32
+            lib.sba_game_planes.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]
+            lib.sba_game_planes.restype = ctypes.c_int32
+            lib.sba_game_clone_apply.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_int32),
+            ]
+            lib.sba_game_clone_apply.restype = ctypes.c_void_p
+            if lib.sba_game_abi() != ABI:
+                return None
+            _LIB = lib
+        except OSError:
+            _LIB = None
+        except AttributeError:
+            # a library that loads but does not export the ABI surface (a stub,
+            # an older build, or a test double) must land in the same "no engine"
+            # state as a missing file — otherwise the exception escapes while
+            # _TRIED is already True and the module is poisoned for the process.
+            _LIB = None
+        return _LIB
 
 
 def available():
     """True when the Rust state layer is built and ABI-compatible."""
     return _load() is not None
+
+
+def reset_cache():
+    """Forget the load attempt. For tests that repoint the library paths —
+    the module keeps a one-shot `_TRIED` flag, so without this a test could
+    only ever see whatever the process loaded first."""
+    global _LIB, _TRIED, _LIB_PATH
+    _flush_handles()
+    with _LOAD_LOCK:
+        _LIB = None
+        _TRIED = False
+        _LIB_PATH = _LIB_PATHS[0]
 
 
 class RustUltimateGame:
@@ -195,8 +224,14 @@ class RustUltimateGame:
     def __init__(self):
         lib = _load()
         if lib is None:
+            # Both audiences read this string: a release-package user cannot run
+            # dev.py at all, so name the file and both ways out rather than only
+            # the developer one.
             raise RuntimeError(
-                "sba_game native library not available (build it with `python dev.py build`)"
+                "sba_game native library not available — Ultimate mode needs it. "
+                "Looked for: " + ", ".join(_LIB_PATHS) + ". "
+                "From a source checkout: `python dev.py build`. "
+                "From a release package: re-download the zip and unpack it whole."
             )
         self._h = lib.sba_game_new()
         self.current = X
@@ -210,11 +245,14 @@ class RustUltimateGame:
         h = getattr(self, "_h", None)
         if not h:
             return
+        lock = globals().get("_FREE_LOCK")
         queue = globals().get("_DEAD_HANDLES")
-        if queue is None:  # interpreter teardown already dropped the module
+        if lock is None or queue is None:  # interpreter teardown already dropped the module
             return
-        queue.append(h)
-        if len(queue) >= _FREE_BATCH:
+        with lock:
+            queue.append(h)
+            flush = len(queue) >= _FREE_BATCH
+        if flush:
             _flush_handles()
 
     @classmethod
