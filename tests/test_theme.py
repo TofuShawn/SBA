@@ -530,6 +530,33 @@ def test_svg_backdrops_are_valid_and_render(_config_file):
     assert max(dark_pixel.red(), dark_pixel.green(), dark_pixel.blue()) < 45
 
 
+def test_frosted_chart_view_paints_glass_panel(_config_file):
+    """GamePage's win-rate chart is a FrostedChartView that caches a heavier
+    blurred backdrop slice and frames itself per theme."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    from session.SBA import new_session
+
+    qtui.ACTIVE_THEME = "DARK"
+    assert qtui.set_theme("IKB") is True
+    game = qtui.GamePage()
+    game.resize(1200, 800)
+    game.start_session(new_session())
+    assert isinstance(game.hist_chart_view, qtui.FrostedChartView)
+    game.grab()
+    assert game.frosted_backdrop() is not None
+    ikb_chart = game.hist_chart_view.grab().toImage()
+    assert ikb_chart.pixelColor(ikb_chart.width() // 2, 1) == QColor("#002FA7")
+
+    assert qtui.set_theme("DARK") is True
+    game.grab()
+    dark_chart = game.hist_chart_view.grab().toImage()
+    assert dark_chart.pixelColor(dark_chart.width() // 2, 0) == QColor(
+        qtui.PALETTE["DARK"]["chart_grid"]
+    )
+
+
 def test_ikb_primary_button_carries_signal_anchor():
     """An idle primary ChamferButton paints its left signal anchor bar."""
     _qapp()

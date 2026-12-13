@@ -27,8 +27,10 @@ import time
 try:
     from PySide6.QtCore import (
         QEasingCurve,
+        QPoint,
         QPropertyAnimation,
         QPointF,
+        QRect,
         QRectF,
         QSettings,
         Qt,
@@ -45,6 +47,7 @@ try:
         QFontDatabase,
         QFontMetrics,
         QIcon,
+        QImage,
         QPainter,
         QPainterPath,
         QPen,
@@ -60,7 +63,10 @@ try:
         QFrame,
         QHBoxLayout,
         QLabel,
+        QGraphicsBlurEffect,
         QGraphicsOpacityEffect,
+        QGraphicsPixmapItem,
+        QGraphicsScene,
         QListWidget,
         QListWidgetItem,
         QMainWindow,
@@ -208,6 +214,24 @@ FONT_FAMILIES = [
     "Microsoft YaHei",
     "Segoe UI",
 ]
+
+
+def _blur_pixmap(pm, radius):
+    """Return a blurred copy of ``pm`` (frosted-glass backdrop)."""
+    if radius <= 0:
+        return pm
+    scene = QGraphicsScene()
+    item = QGraphicsPixmapItem(pm)
+    blur = QGraphicsBlurEffect()
+    blur.setBlurRadius(radius)
+    item.setGraphicsEffect(blur)
+    scene.addItem(item)
+    out = QImage(pm.size(), QImage.Format_ARGB32_Premultiplied)
+    out.fill(Qt.transparent)
+    rp = QPainter(out)
+    scene.render(rp, QRectF(), QRectF(0, 0, pm.width(), pm.height()))
+    rp.end()
+    return QPixmap.fromImage(out)
 
 
 # Role-based typography (review): DISPLAY = Inter Black, tight tracking, for
@@ -1465,17 +1489,45 @@ class EndfieldPage(QWidget):
     _backdrop_cache = {}
     _svg_cache = {}
 
+    def _backdrop_spec(self, blur=None):
+        """Return (rel_path, wash, blur, base) for the active theme, or None."""
+        if PAL.get("backdrops", True) and self.BACKDROP:
+            return (
+                self.BACKDROP,
+                QColor(9, 9, 11, 84),
+                5.0 if blur is None else blur,
+                QColor("#131416"),
+            )
+        if QColor(PAL["page_rule"]).alpha() > 0 and self.IKB_BACKDROP:
+            return (
+                self.IKB_BACKDROP,
+                None,
+                2.5 if blur is None else blur,
+                QColor("#E9EFF9"),
+            )
+        return None
+
+    def frosted_backdrop(self):
+        """Return a heavier blurred backdrop pixmap for frosted glass panels."""
+        spec = self._backdrop_spec(blur=14.0)
+        if spec is None:
+            return None
+        return self._render_svg_layer(*spec)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         gallery = QColor(PAL["page_rule"]).alpha() > 0
-        if PAL.get("backdrops", True) and self.BACKDROP:
-            if self._paint_svg_backdrop(painter, self.BACKDROP, wash=QColor(9, 9, 11, 48)):
-                painter.end()
-                return
-        elif gallery:
-            if not (self.IKB_BACKDROP and self._paint_svg_backdrop(painter, self.IKB_BACKDROP)):
-                self._paint_ikb_ground(painter)
+        spec = self._backdrop_spec()
+        if spec is not None and self._paint_svg_backdrop(painter, *spec):
+            if gallery:
+                if self.width() >= 200 and self.height() >= 200:
+                    painter.fillRect(QRectF(0, 0, 4, self.height()), QColor("#002FA7"))
+                self._paint_rules(painter)
+            painter.end()
+            return
+        if gallery:
+            self._paint_ikb_ground(painter)
             if self.width() >= 200 and self.height() >= 200:
                 painter.fillRect(QRectF(0, 0, 4, self.height()), QColor("#002FA7"))
             self._paint_rules(painter)
@@ -1505,36 +1557,54 @@ class EndfieldPage(QWidget):
             renderer = r
         return renderer
 
-    def _paint_svg_backdrop(self, painter, rel_path, wash=None):
-        """Render an SVG backdrop aspect-fill to widget size and cache."""
+    def _render_svg_layer(self, rel_path, wash=None, blur=0.0, base=None):
+        """Render an SVG backdrop aspect-fill to widget size with optional
+        padded Gaussian blur and wash overlay, cached per widget."""
         w, h = self.width(), self.height()
         if w < 1 or h < 1:
-            return False
+            return None
         renderer = self._svg_renderer(rel_path)
         if renderer is None:
-            return False
+            return None
+        layers = getattr(self, "_backdrop_layers", None)
+        if layers is None or getattr(self, "_backdrop_layers_size", None) != (w, h):
+            layers = {}
+            self._backdrop_layers = layers
+            self._backdrop_layers_size = (w, h)
         wash_key = wash.rgba() if wash is not None else 0
-        key = (rel_path, wash_key, w, h)
-        cached = getattr(self, "_scaled_backdrop", None)
-        if getattr(self, "_scaled_backdrop_key", None) != key or cached is None:
+        key = (rel_path, wash_key, blur)
+        cached = layers.get(key)
+        if cached is None:
+            pad = int(math.ceil(blur * 2)) if blur > 0 else 0
+            pw, ph = w + 2 * pad, h + 2 * pad
             vb = renderer.viewBoxF()
             iw = vb.width() if vb.width() > 0 else float(renderer.defaultSize().width() or w)
             ih = vb.height() if vb.height() > 0 else float(renderer.defaultSize().height() or h)
-            scale = max(w / iw, h / ih)
+            scale = max(pw / iw, ph / ih)
             dw, dh = iw * scale, ih * scale
-            target = QRectF((w - dw) / 2.0, (h - dh) / 2.0, dw, dh)
-            composed = QPixmap(w, h)
-            composed.fill(Qt.transparent)
+            target = QRectF((pw - dw) / 2.0, (ph - dh) / 2.0, dw, dh)
+            composed = QPixmap(pw, ph)
+            composed.fill(base if base is not None else Qt.transparent)
             cp = QPainter(composed)
             cp.setRenderHint(QPainter.Antialiasing, True)
             renderer.render(cp, target)
-            if wash is not None:
-                cp.fillRect(0, 0, w, h, wash)
             cp.end()
-            self._scaled_backdrop = composed
-            self._scaled_backdrop_key = key
-            cached = composed
-        painter.drawPixmap(0, 0, cached)
+            if blur > 0:
+                composed = _blur_pixmap(composed, blur)
+            cropped = composed.copy(pad, pad, w, h) if pad > 0 else composed
+            if wash is not None:
+                wp = QPainter(cropped)
+                wp.fillRect(0, 0, w, h, wash)
+                wp.end()
+            layers[key] = cropped
+            cached = cropped
+        return cached
+
+    def _paint_svg_backdrop(self, painter, rel_path, wash=None, blur=0.0, base=None):
+        layer = self._render_svg_layer(rel_path, wash=wash, blur=blur, base=base)
+        if layer is None:
+            return False
+        painter.drawPixmap(0, 0, layer)
         return True
 
     def _paint_contours(self, painter):
@@ -1823,6 +1893,44 @@ class MenuPage(EndfieldPage):
 # ---------------------------------------------------------------------------
 
 
+class FrostedChartView(QChartView):
+    """Win-rate QChartView backed by a heavily blurred slice of the page backdrop."""
+
+    def _page(self):
+        w = self.parentWidget()
+        while w is not None:
+            if isinstance(w, EndfieldPage):
+                return w
+            w = w.parentWidget()
+        return None
+
+    def drawBackground(self, painter, rect):
+        painter.save()
+        painter.resetTransform()
+        vw, vh = self.viewport().width(), self.viewport().height()
+        if vw > 0 and vh > 0:
+            page = self._page()
+            frosted = page.frosted_backdrop() if page is not None else None
+            if frosted is not None:
+                origin = self.viewport().mapTo(page, QPoint(0, 0))
+                painter.drawPixmap(
+                    QRect(0, 0, vw, vh),
+                    frosted,
+                    QRect(origin.x(), origin.y(), vw, vh),
+                )
+            tint = QColor(PAL["chart_base"])
+            gallery = QColor(PAL["page_rule"]).alpha() > 0
+            tint.setAlpha(185 if gallery or not PAL.get("backdrops", True) else 155)
+            painter.fillRect(0, 0, vw, vh, tint)
+            painter.setRenderHint(QPainter.Antialiasing, False)
+            painter.setPen(QPen(QColor(PAL["chart_grid"]), 1))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(0, 0, vw - 1, vh - 1)
+            if gallery:
+                painter.fillRect(0, 0, vw, 2, QColor(PAL["active_outline"]))
+        painter.restore()
+
+
 class GamePage(EndfieldPage):
     back_requested = Signal()
     BACKDROP = "static/backgrounds/topography-dark.svg"
@@ -2013,7 +2121,7 @@ class GamePage(EndfieldPage):
         self.hist_axis.setLabelFormat("%d")
         self.hist_axis_y.setLabelFormat("%d")
         self.hist_dot.setMarkerSize(10.0)
-        self.hist_chart_view = QChartView(self.hist_chart)
+        self.hist_chart_view = FrostedChartView(self.hist_chart)
         self.hist_chart_view.setRenderHint(QPainter.Antialiasing)
         self.hist_chart_view.setMinimumHeight(200)
         self.hist_chart_view.setBackgroundBrush(Qt.NoBrush)
@@ -2037,6 +2145,7 @@ class GamePage(EndfieldPage):
             ax.setGridLinePen(QPen(QColor(PAL["chart_minor"]), 1, Qt.DashLine))
         self.hist_dot.setColor(QColor(PAL["hist_dot"]))
         self.hist_dot.setBorderColor(QColor(PAL["hist_dot"]))
+        self.hist_chart_view.viewport().update()
 
     def _build_body(self):
         """Board column (left) + the 340px side panel (right)."""
