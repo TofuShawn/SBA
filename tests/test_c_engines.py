@@ -108,64 +108,64 @@ def test_dispatch_raves_require_the_c_backend():
 
 def test_tree_reuse_switch_gates_the_c_mcts_path(monkeypatch):
     """tree_reuse=false must gate BOTH ends of the C reuse cycle: no prev
-    handed to cengine and no arena parked in _C_PREV (the D53 fix — the
+    handed to mcts_search and no arena parked in _C_PREV (the D53 fix — the
     switch used to be read by the Python tree only)."""
-    from engines import cbridge
+    from engines import cengine
 
     seen = []
-    real = _ce().mcts_search
+    real = cengine.mcts_search
 
     def spy(state, it, **kw):
         seen.append(kw.get("prev"))
         return real(state, it, **kw)
 
-    monkeypatch.setattr(_ce(), "mcts_search", spy)
+    monkeypatch.setattr(cengine, "mcts_search", spy)
     set_engine_config({"engine": {"tree_reuse": False}})
     try:
         g = _out_of_book()
-        assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
-        assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
+        assert cengine._c_mcts_move(g, 200) in g.legal_moves()
+        assert cengine._c_mcts_move(g, 200) in g.legal_moves()
         assert seen == [None, None]
-        assert cbridge._C_PREV.get("MCTS") is None
+        assert cengine._C_PREV.get("MCTS") is None
     finally:
         set_engine_config()
-        cbridge._C_PREV.clear()
+        cengine._C_PREV.clear()
     # switch on: the second search receives the first one's arena
     g = _out_of_book()
-    assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
-    assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
+    assert cengine._c_mcts_move(g, 200) in g.legal_moves()
+    assert cengine._c_mcts_move(g, 200) in g.legal_moves()
     assert seen[2] is None and seen[3] is not None
-    cbridge._C_PREV.clear()
+    cengine._C_PREV.clear()
 
 
 def test_tree_reuse_switch_gates_the_c_rave_path(monkeypatch):
     """Same gate on the RAVE/GRAVE wrapper — it shares the _C_PREV slots
     and had the same unconditional-reuse bug."""
-    from engines import cbridge
+    from engines import cengine
 
     seen = []
-    real = _ce().rave_search
+    real = cengine.rave_search
 
     def spy(state, it, **kw):
         seen.append(kw.get("prev"))
         return real(state, it, **kw)
 
-    monkeypatch.setattr(_ce(), "rave_search", spy)
+    monkeypatch.setattr(cengine, "rave_search", spy)
     set_engine_config({"engine": {"tree_reuse": False}})
     try:
         g = _out_of_book()
-        assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
-        assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+        assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+        assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
         assert seen == [None, None]
-        assert cbridge._C_PREV.get("RAVE") is None
+        assert cengine._C_PREV.get("RAVE") is None
     finally:
         set_engine_config()
-        cbridge._C_PREV.clear()
+        cengine._C_PREV.clear()
     g = _out_of_book()
-    assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
-    assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+    assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+    assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
     assert seen[2] is None and seen[3] is not None
-    cbridge._C_PREV.clear()
+    cengine._C_PREV.clear()
 
 
 def test_c_minimax_pro_dispatch_and_normal_delegation(monkeypatch):
@@ -333,7 +333,7 @@ def test_move_text_and_tt_key_shapes():
     """The UI-facing move labels and the position hash: int = Normal,
     tuple = ultimate (macro-badge prefix); the hash covers 81 micro cells
     + 9 macro badges with dots for empties."""
-    from engines.cbridge import _tt_key, move_text
+    from engines.cengine import _tt_key, move_text
 
     assert move_text(4) == "(2,2)"
     assert move_text((4, 4)) == "B5 (2,2)"

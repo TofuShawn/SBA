@@ -10,7 +10,8 @@ fallback retired with the removal project)."""
 from core.game import EMPTY, LINES, NormalGame, O, X, apply_move, count_threats
 from config import cfg_engine
 
-from engines.cbridge import _c_search_opts, _ce, _park_prev, _pop_prev
+from engines import cengine as _ce
+from engines.cengine import _c_search_opts, _park_prev, _pop_prev
 from analysis.tablebase import _board_key, build_tablebase
 
 

@@ -8,7 +8,7 @@ and writing the shared C reuse cache (_C_PREV). The D63 ownership rule:
 whoever pops a tree out of a shared slot owns it EXCLUSIVELY until
 write-back; the other side misses the reuse and starts fresh on its own
 arena. The searches themselves stay concurrent — only the cache
-bookkeeping is serialized by cbridge._TREE_REUSE_LOCK.
+bookkeeping is serialized by cengine._TREE_REUSE_LOCK.
 
 (The pure-Python _REUSE/_REUSE_LAST half of the D63 rule retired with the
 python search stack; these pins now cover the C slots, which are the ones
@@ -24,9 +24,8 @@ import threading
 
 import pytest
 
-from engines import cbridge
 from engines.ai import get_ai_move, set_engine_config
-from engines.cengine import _CTree, _ENGINE_LIB
+from engines.cengine import _C_PREV, _CTree, _ENGINE_LIB
 from az.rustbridge import RustUltimateGame
 from core.game import apply_move
 from analysis import analysis as analysis_mod
@@ -80,11 +79,11 @@ def test_analysis_misses_reuse_while_ai_owns_the_c_tree(monkeypatch):
 
     monkeypatch.setattr(cengine, "mcts_search", stub)
     sentinel = object()
-    cbridge._C_PREV["MCTS"] = sentinel
+    _C_PREV["MCTS"] = sentinel
     try:
         g = _midgame()
         out = []
-        t = threading.Thread(target=lambda: out.append(cbridge._c_mcts_move(g, 200)))
+        t = threading.Thread(target=lambda: out.append(cengine._c_mcts_move(g, 200)))
         t.start()
         assert ai_entered.wait(timeout=10)
         # analysis runs while the AI thread is inside its search
@@ -96,10 +95,10 @@ def test_analysis_misses_reuse_while_ai_owns_the_c_tree(monkeypatch):
         t.join(timeout=10)
         assert not t.is_alive()
         assert out[0] == (4, 4)  # the stub's move, legal in the midgame
-        assert cbridge._C_PREV.get("MCTS") is None  # stub parked no arena
+        assert _C_PREV.get("MCTS") is None  # stub parked no arena
     finally:
         release_ai.set()
-        cbridge._C_PREV.clear()
+        _C_PREV.clear()
 
 
 def test_analysis_returns_an_idle_tree_it_borrowed(monkeypatch):
@@ -115,16 +114,16 @@ def test_analysis_returns_an_idle_tree_it_borrowed(monkeypatch):
 
     monkeypatch.setattr(cengine, "mcts_search", stub)
     idle = _CTree(0)  # handle 0: _free_tree no-ops, nothing leaks
-    cbridge._C_PREV["MCTS"] = idle
+    _C_PREV["MCTS"] = idle
     try:
         g = _midgame()
         items, rates = analysis_mod._c_ultt_analysis(g, 100)
         assert seen[0] is idle
-        assert cbridge._C_PREV.get("MCTS") is idle  # restored, not dropped
+        assert _C_PREV.get("MCTS") is idle  # restored, not dropped
         assert items[0]["move"] == (4, 4)
         assert rates == pytest.approx((0.5, 0.0, 0.5))
     finally:
-        cbridge._C_PREV.clear()
+        _C_PREV.clear()
 
 
 def test_ai_write_back_wins_over_analysis_borrow(monkeypatch):
@@ -147,24 +146,24 @@ def test_ai_write_back_wins_over_analysis_borrow(monkeypatch):
     ai_tree = _CTree(0)
     monkeypatch.setattr(cengine, "mcts_search", stub)
     idle = _CTree(0)
-    cbridge._C_PREV["MCTS"] = idle
+    _C_PREV["MCTS"] = idle
     try:
         g = _midgame()
         out = []
         t = threading.Thread(target=lambda: out.append(analysis_mod._c_ultt_analysis(g, 100)))
         t.start()
         assert ana_entered.wait(timeout=10)
-        mv = cbridge._c_mcts_move(g, 200)  # AI: pop miss -> fresh -> write-back
+        mv = cengine._c_mcts_move(g, 200)  # AI: pop miss -> fresh -> write-back
         assert mv == (4, 4)
         release_ana.set()
         t.join(timeout=10)
         assert not t.is_alive()
         assert calls[0] is idle  # analysis borrowed the idle tree
         assert calls[1] is None  # the AI missed: analysis owned the slot
-        assert cbridge._C_PREV.get("MCTS") is ai_tree  # AI's arena survives
+        assert _C_PREV.get("MCTS") is ai_tree  # AI's arena survives
     finally:
         release_ana.set()
-        cbridge._C_PREV.clear()
+        _C_PREV.clear()
 
 
 # ---------------------------------------------------------------------------

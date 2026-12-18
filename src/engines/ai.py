@@ -29,14 +29,14 @@ from config import (
     set_engine_config,
 )
 from core.game import NormalGame
-from engines.cbridge import (
+from engines import cengine as _ce
+from engines.cengine import (
     _C_PREV,
     _TREE_REUSE_LOCK,
     _c_mcts_move,
     _c_minimax_pro,
     _c_rave_grave_move,
     _c_search_opts,
-    _ce,
     move_text,
 )
 from analysis.books import _BOOK_ENGINES, ULTIMATE_BOOK, get_basic_move, opening_book_move
