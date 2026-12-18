@@ -7,11 +7,18 @@
 //! distribution (np.random.choice mirror) and applies it.
 
 use rand::{Rng, RngCore};
-use sba_game::{SbaGame, O_WINS, X_WINS};
+use sba_game::{SbaGame, OK, O_WINS, X_WINS};
 
+use crate::c_engines::{mcts_search as c_mcts_search, CSearchOpts};
 use crate::records;
 use crate::tree::{distribution, Evaluator};
 use crate::wave::{search_position, SearchLimits};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueTarget {
+    RootMean,
+    Terminal,
+}
 
 pub struct GameOutcome {
     pub result: String,
@@ -83,9 +90,69 @@ pub(crate) mod fixtures {
     }
 }
 
-/// One self-play game: search `limits.sims` from the current position, record
-/// (planes, target, z = _root_value), then sample the move from the target distribution
-/// (np.random.choice mirror) and apply it.
+fn sample_move_from_target(counts: &[(i32, f32)], target: &[f32], rng: &mut dyn RngCore) -> i32 {
+    let r: f64 = rng.gen();
+    let mut acc = 0.0f64;
+    let mut picked = counts.len() - 1;
+    for (j, (k, _)) in counts.iter().enumerate() {
+        acc += target[*k as usize] as f64;
+        if r <= acc {
+            picked = j;
+            break;
+        }
+    }
+    counts[picked].0
+}
+
+fn finish_game_outcome(
+    st: &SbaGame,
+    sims: u32,
+    value_target: ValueTarget,
+    states: Vec<f32>,
+    policy: Vec<f32>,
+    values: Vec<f32>,
+    movers: Vec<i32>,
+) -> GameOutcome {
+    let res_code = st.result();
+    let result = match res_code {
+        r if r == X_WINS => "X",
+        r if r == O_WINS => "O",
+        _ => "D",
+    }
+    .to_string();
+    let z = match value_target {
+        ValueTarget::RootMean => values,
+        ValueTarget::Terminal => movers
+            .into_iter()
+            .map(|p| {
+                if res_code != X_WINS && res_code != O_WINS {
+                    0.0
+                } else if p == res_code {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
+            .collect(),
+    };
+    GameOutcome {
+        result: result.clone(),
+        record: records::GameRecord {
+            meta: records::RecordMeta {
+                game_type: "ultimate".into(),
+                seed: 0,
+                result,
+                sims,
+                weights_sha: String::new(),
+            },
+            states,
+            policy,
+            z,
+        },
+    }
+}
+
+/// One network self-play game using `ValueTarget::RootMean` (see [`play_game_with_target`]).
 pub fn play_game(
     start: SbaGame,
     eval: &mut dyn Evaluator,
@@ -93,10 +160,24 @@ pub fn play_game(
     temp: f32,
     rng: &mut dyn RngCore,
 ) -> Result<GameOutcome, String> {
+    play_game_with_target(start, eval, limits, temp, ValueTarget::RootMean, rng)
+}
+
+/// One neural self-play game: search `limits.sims` from each position, record
+/// `(planes, target, z)`, sample a move from `target`, and advance until terminal.
+pub fn play_game_with_target(
+    start: SbaGame,
+    eval: &mut dyn Evaluator,
+    limits: &SearchLimits,
+    temp: f32,
+    value_target: ValueTarget,
+    rng: &mut dyn RngCore,
+) -> Result<GameOutcome, String> {
     let mut st = start;
     let mut states = Vec::new();
     let mut policy = Vec::new();
-    let mut z = Vec::new();
+    let mut values = Vec::new();
+    let mut movers = Vec::new();
     while !st.is_over() {
         let (counts, zt) = search_position(st, eval, limits, rng)?;
         if counts.is_empty() {
@@ -105,44 +186,85 @@ pub fn play_game(
             ));
         }
         let target = distribution(&counts, temp);
+        movers.push(st.current_player());
         states.extend_from_slice(&st.planes());
         policy.extend_from_slice(&target);
-        z.push(zt);
-        // sample the move by the target distribution
-        let r: f64 = rng.gen();
-        let mut acc = 0.0f64;
-        let mut picked = counts.len() - 1;
-        for (j, (k, _)) in counts.iter().enumerate() {
-            acc += target[*k as usize] as f64;
-            if r <= acc {
-                picked = j;
-                break;
+        values.push(zt);
+        let k = sample_move_from_target(&counts, &target, rng);
+        if st.apply(k / 9, k % 9) != OK {
+            return Err(format!("search selected illegal move {k}"));
+        }
+    }
+    Ok(finish_game_outcome(
+        &st,
+        limits.sims,
+        value_target,
+        states,
+        policy,
+        values,
+        movers,
+    ))
+}
+
+/// One stage-1 classical MCTS self-play game via statically linked C search (`sba_mcts.c`),
+/// matching Python's `_CRootView` / `_root_value` and `distribution()` semantics with no network.
+pub fn play_game_pure_mcts(
+    start: SbaGame,
+    sims: u32,
+    opts: &CSearchOpts,
+    temp: f32,
+    value_target: ValueTarget,
+    rng: &mut dyn RngCore,
+) -> Result<GameOutcome, String> {
+    let sims_i32 = i32::try_from(sims).map_err(|_| format!("sims overflow: {sims}"))?;
+    let mut st = start;
+    let mut states = Vec::new();
+    let mut policy = Vec::new();
+    let mut values = Vec::new();
+    let mut movers = Vec::new();
+    while !st.is_over() {
+        let seed = rng.next_u64() | 1;
+        let (_best, stats, _tree) = c_mcts_search(&st, sims_i32, seed, opts, None)
+            .ok_or_else(|| String::from("C mcts_search failed on non-terminal state"))?;
+        if stats.is_empty() {
+            return Err(String::from(
+                "C mcts_search returned empty stats for non-terminal state",
+            ));
+        }
+        let mut counts = Vec::with_capacity(stats.len());
+        let (mut tot_val, mut tot_v) = (0.0f64, 0.0f64);
+        for s in &stats {
+            counts.push((s.move_code, s.visits as f32));
+            if s.visits > 0.0 {
+                // C MCTS tracks wins in [0, visits] from the mover's frame; map to [-1, 1].
+                tot_val += 2.0 * s.wins - s.visits;
+                tot_v += s.visits;
             }
         }
-        let k = counts[picked].0;
-        st.apply(k / 9, k % 9);
+        let zt = if tot_v > 0.0 {
+            (tot_val / tot_v) as f32
+        } else {
+            0.0
+        };
+        let target = distribution(&counts, temp);
+        movers.push(st.current_player());
+        states.extend_from_slice(&st.planes());
+        policy.extend_from_slice(&target);
+        values.push(zt);
+        let k = sample_move_from_target(&counts, &target, rng);
+        if st.apply(k / 9, k % 9) != OK {
+            return Err(format!("C mcts selected illegal move {k}"));
+        }
     }
-    let result = match st.result() {
-        r if r == X_WINS => "X",
-        r if r == O_WINS => "O",
-        _ => "D",
-    }
-    .to_string();
-    Ok(GameOutcome {
-        result: result.clone(),
-        record: records::GameRecord {
-            meta: records::RecordMeta {
-                game_type: "ultimate".into(),
-                seed: 0,
-                result,
-                sims: limits.sims,
-                weights_sha: String::new(),
-            },
-            states,
-            policy,
-            z,
-        },
-    })
+    Ok(finish_game_outcome(
+        &st,
+        sims,
+        value_target,
+        states,
+        policy,
+        values,
+        movers,
+    ))
 }
 
 #[cfg(test)]
@@ -201,5 +323,28 @@ mod tests {
         let (a, b) = (run(9), run(9));
         assert_eq!(a.states, b.states);
         assert_eq!(a.z, b.z);
+    }
+
+    #[test]
+    fn pure_mcts_play_game_determinism_and_terminal_targets() {
+        let opts = CSearchOpts::default();
+        let run = |seed: u64, vt: ValueTarget| {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+            play_game_pure_mcts(SbaGame::fresh(), 8, &opts, 1.0, vt, &mut rng)
+                .unwrap()
+                .record
+        };
+        let r1 = run(7, ValueTarget::RootMean);
+        let r2 = run(7, ValueTarget::RootMean);
+        assert_eq!(r1.states, r2.states);
+        assert_eq!(r1.policy, r2.policy);
+        assert_eq!(r1.z, r2.z);
+        assert!(r1.moves() > 0);
+
+        let rt = run(7, ValueTarget::Terminal);
+        assert_eq!(rt.moves(), r1.moves());
+        for zv in &rt.z {
+            assert!(*zv == 1.0 || *zv == -1.0 || *zv == 0.0);
+        }
     }
 }

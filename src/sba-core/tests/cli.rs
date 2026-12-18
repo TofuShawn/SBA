@@ -160,6 +160,95 @@ fn normal_game_type_is_usage_error() {
 }
 
 #[test]
+fn network_mode_without_weights_is_usage_error() {
+    let dir = std::env::temp_dir().join("sba_selfplay_cli_noweights");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (code, _, stderr) = run(&[
+        "--out",
+        dir.to_str().unwrap(),
+        "--games",
+        "1",
+        "--sims",
+        "4",
+    ]);
+    assert_eq!(code, 2, "stderr: {stderr}");
+}
+
+#[test]
+fn pure_mcts_runs_without_weights_and_is_bitwise_deterministic() {
+    let dir = std::env::temp_dir().join("sba_selfplay_cli_pure_mcts");
+    let _ = std::fs::remove_dir_all(&dir);
+    let out_a = dir.join("a");
+    let out_b = dir.join("b");
+    let (ca, stdout_a, stderr_a) = run(&[
+        "--mode",
+        "pure-mcts",
+        "--out",
+        out_a.to_str().unwrap(),
+        "--games",
+        "1",
+        "--sims",
+        "12",
+        "--threads",
+        "1",
+        "--seed-base",
+        "11",
+    ]);
+    assert_eq!(ca, 0, "stderr: {stderr_a}");
+    let lines: Vec<serde_json::Value> = stdout_a
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("jsonl"))
+        .collect();
+    assert_eq!(lines[0]["type"], "start");
+    assert_eq!(lines[0]["mode"], "pure-mcts");
+    assert_eq!(lines[0]["weights_sha"], "pure-mcts");
+    let (cb, _, stderr_b) = run(&[
+        "--mode",
+        "pure-mcts",
+        "--out",
+        out_b.to_str().unwrap(),
+        "--games",
+        "1",
+        "--sims",
+        "12",
+        "--threads",
+        "1",
+        "--seed-base",
+        "11",
+    ]);
+    assert_eq!(cb, 0, "stderr: {stderr_b}");
+    assert_eq!(
+        std::fs::read(out_a.join("g00000.safetensors")).unwrap(),
+        std::fs::read(out_b.join("g00000.safetensors")).unwrap()
+    );
+}
+
+#[test]
+fn pure_mcts_terminal_value_target_runs() {
+    let dir = std::env::temp_dir().join("sba_selfplay_cli_pure_terminal");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (code, stdout, stderr) = run(&[
+        "--mode",
+        "pure-mcts",
+        "--value-target",
+        "terminal",
+        "--out",
+        dir.to_str().unwrap(),
+        "--games",
+        "1",
+        "--sims",
+        "8",
+        "--threads",
+        "1",
+        "--seed-base",
+        "3",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("\"type\":\"game_done\""));
+    assert!(dir.join("g00000.safetensors").exists());
+}
+
+#[test]
 fn weights_parse_failure_emits_error_event() {
     let dir = std::env::temp_dir().join("sba_selfplay_cli_err3");
     let _ = std::fs::remove_dir_all(&dir);

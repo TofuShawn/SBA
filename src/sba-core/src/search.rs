@@ -6,7 +6,9 @@
 //! SearchLimits, virtual loss) and `runner` (play_game). These re-exports keep every
 //! former `search::` path valid.
 
-pub use crate::runner::{play_game, GameOutcome};
+pub use crate::runner::{
+    play_game, play_game_pure_mcts, play_game_with_target, GameOutcome, ValueTarget,
+};
 pub use crate::tree::{distribution, policy_priors, terminal_value, Evaluator};
 pub use crate::wave::{
     best_move_from_children, search_position, search_position_cached, search_position_full,

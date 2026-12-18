@@ -302,6 +302,15 @@ impl SbaGame {
         }
     }
 
+    /// Side to move in C engine encoding: `X_WINS` (`1`) for X, `O_WINS` (`2`) for O.
+    pub fn current_player(&self) -> i32 {
+        if self.current == 0 {
+            X_WINS
+        } else {
+            O_WINS
+        }
+    }
+
     /// Pack into the C search engine layout: `(cells[81], macro[9], player, active)`
     /// with `player` 1=X / 2=O and `macro` 0=open / 1=X / 2=O / 3=draw.
     pub fn to_c_parts(&self) -> ([i32; 81], [i32; 9], i32, i32) {
@@ -328,8 +337,7 @@ impl SbaGame {
                 0
             };
         }
-        let player = if self.current == 0 { 1 } else { 2 };
-        (cells, mac, player, self.active)
+        (cells, mac, self.current_player(), self.active)
     }
 
     /// The 4x9x9 encode tensor (324 floats, row-major, the layout
