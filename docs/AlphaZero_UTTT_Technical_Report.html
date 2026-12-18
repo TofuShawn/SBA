@@ -1458,19 +1458,10 @@ p(a) \propto N(s,a)^{1/\tau}
 </ul>
 
 <h3>7.2 後續方向</h3>
-<h4>7.2.1 工程與模型延伸</h4>
 <ul>
-  <li><b>潛在模型方向</b>：以 MuZero[14] / LightZero[15] 的轉移學習取代手工 4 通道特徵設計。</li>
+  <li><b>潛在模型與低預算搜尋延伸</b>：以 MuZero[14] / LightZero[15] 的轉移學習取代手工 4 通道特徵設計，或評估以 Gumbel AlphaZero[17] 改善低預算下的先驗與策略改進品質。</li>
   <li><b>原生效能壓縮</b>：接續 D27（C 核心）與 D48（Rust 位板），以 SIMD 壓縮搜尋每迭代常數，並評估 158 萬參數網路的 CPU 端量化／剪枝。</li>
   <li><b>對戰基準與訓練容錯</b>：建立對 Minimax Pro／GRAVE 的標準化多預算對戰矩陣，並為多進程 worker（第 1525–1555 行已實作逾時重派與失敗記錄）補齊中斷後自動續訓；微觀殘局（空格 ≤ 2）亦可直查 <span class="kbd">build_micro_tablebase()</span>。</li>
-</ul>
-
-<h4>7.2.2 低預算 AMAF／GRAVE 研究線（Transformer 主幹）</h4>
-<p>自 2026-09 起獨立展開 Transformer＋低預算 AMAF／GRAVE 研究，設計規格與實驗協定見 <span class="kbd">docs/research/Transformer-AZ-AMAF-Design.html</span>[16]：</p>
-<ul>
-  <li><b>\(\beta^\star\) 部署界推導</b>：推進設計文件 §18.2 的偏差–變異數公式，建立無精確表庫遊戲可用的誤差傳播界。</li>
-  <li><b>共享收斂條件與跨遊戲驗證</b>：在視角契約下證明參考節點共享收斂至真實 \(Q\)；鑑於 UTTT 樹內置換率近 0，須轉往 Connect Four／Hex／9×9 Go 重測共享收益與 \(\mathrm{MSE}=b^2+\mathrm{Var}\)。</li>
-  <li><b>Gumbel 家族整合與獨立工具[17]</b>：對照 Gumbel AlphaZero 順序減半下限（\(m=81\) 需 166 sims、\(m=9\) 需 20 sims，設計文件 §18.5），測試以 AMAF 強化 completed-Q，並將 §18.3 表庫偏差儀器發布為可重用基準工具。</li>
 </ul>
 </section>
 
@@ -1571,7 +1562,7 @@ p(a) \propto N(s,a)^{1/\tau}
   <li><b>損失曲線與勝率圖基準</b>：800 局（3.37→1.29）與 6000 局（2.846→0.094）為起訖端點，虛線僅示意；400 局 97.5% 與 800 局 90% 來自不同 run，不代表非單調。</li>
   <li><b>加速比與牆鐘不互推</b>：「3.17 s/局 → 2.96×」與「7.1 h → 62 min」屬不同時期量測，不可直接相乘比較。</li>
   <li><b>硬體與環境</b>：GPU 數據量於 Windows 原生 ROCm（RX 7900 XTX）；WSL2 路徑因 <span class="kbd">/dev/kfd</span> 問題僅作備案（<span class="kbd">docs/rocm-wsl2.md</span>）。</li>
-  <li><b>行號對齊與文件分工</b>：v1.5 全書程式碼區塊、檔名與行號對齊 v0.6.0，並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對；§6 歷史量測保留原值；研究線設計詳見 <span class="kbd">docs/research/Transformer-AZ-AMAF-Design.html</span>[16]，兩份文件互不從屬。</li>
+  <li><b>行號對齊與基準凍結</b>：v1.5 全書程式碼區塊、檔名與行號對齊 v0.6.0，並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對；§6 歷史量測保留原值。</li>
 </ol>
 
 <h3 id="a4">A.4 參考文獻</h3>
@@ -1597,8 +1588,8 @@ p(a) \propto N(s,a)^{1/\tau}
     <tr><td>13</td><td>Loshchilov, I., Hutter, F. “Decoupled Weight Decay Regularization.” <i>ICLR 2019</i>. <a href="https://arxiv.org/abs/1711.05101">arXiv:1711.05101</a></td><td>AdamW 與權重衰減：§1.2、§6.1、A.1（D22）</td></tr>
     <tr><td>14</td><td>Schrittwieser, J., et al. “Mastering Atari, Go, chess and shogi by planning with a learned model.” <i>Nature</i> 588(7839):604–609, 2020. <a href="https://doi.org/10.1038/s41586-020-03051-4">doi:10.1038/s41586-020-03051-4</a></td><td>MuZero（未來方向）：§7.2</td></tr>
     <tr><td>15</td><td>Niu, Y., et al. “LightZero: A Unified Benchmark for Monte Carlo Tree Search in General Sequential Decision Scenarios.” <i>NeurIPS 2023</i> (Spotlight). <a href="https://arxiv.org/abs/2310.08348">arXiv:2310.08348</a></td><td>LightZero 基準（未來方向）：§7.2</td></tr>
-    <tr><td>16</td><td>本專案內部文件：<span class="kbd">docs/research/Transformer-AZ-AMAF-Design.html</span>（GRAVE-PUCT 設計文件 v1.2；§18 β 更正與量測規範、§19 未來研究方向）、<span class="kbd">docs/decisions.md</span>（D1–D69）、<span class="kbd">docs/rocm-wsl2.md</span>、<span class="kbd">docs/research/research-directions-review.md</span>（方向評估與殺手條件）</td><td>專案決策、研究線與環境規格：§1.1、§6.0、§6.3、§7.2、A.1–A.3</td></tr>
-    <tr><td>17</td><td>Danihelka, J., et al. “Policy improvement by planning with Gumbel.” <i>ICLR 2022</i>. <a href="https://openreview.net/forum?id=bERaNdoegnO">OpenReview</a></td><td>Gumbel AlphaZero 與低預算 policy improvement：§7.2（設計文件 §18.5 另有順序減半的預算下限推導）</td></tr>
+    <tr><td>16</td><td>本專案內部工程文件：<span class="kbd">docs/decisions.md</span>（決策紀錄）、<span class="kbd">docs/rocm-wsl2.md</span>（Windows／WSL2 ROCm 環境規格）</td><td>專案決策與環境規格：§1.1、§6.0、A.1</td></tr>
+    <tr><td>17</td><td>Danihelka, J., et al. “Policy improvement by planning with Gumbel.” <i>ICLR 2022</i>. <a href="https://openreview.net/forum?id=bERaNdoegnO">OpenReview</a></td><td>Gumbel AlphaZero 與低預算 policy improvement：§7.2</td></tr>
   </tbody>
 </table>
 <p class="src-label">卷期頁碼以出版方頁面為準；第 13、15、17 項附 arXiv／OpenReview 公開頁面連結。</p>
@@ -1667,7 +1658,7 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.1</td><td>2026-09-27</td><td>新增 §6.5 運算資源、§8 研究延伸（GRAVE-PUCT v1.1）與 A.4 參考文獻；套用 Endfield 主題與深／淺切換</td></tr>
     <tr><td>v1.2</td><td>2026-09-27</td><td>§1 擴充為中英摘要／貢獻／非目標；新增 §8.7 缺陷影響評估（更正 v1.1 的「尚未影響產品線」宣稱）、§9–§12、A.5–A.7；圖表編號與清單；對戰表補 \(n\) 與 \(\pm\sigma\)；更正 A.2 的 20.0% → 23.3% 並補 D22 配方對照列</td></tr>
     <tr><td>v1.3</td><td>2026-09-28</td><td>§7.2 未來研究補六項（β 排程理論化、共享統計收斂條件、共享類設計換遊戲、Gumbel 家族整合、量測儀器 artifact）；新增文獻 [17]（Gumbel AlphaZero）；文獻 [16] 更新為設計文件 v1.2 與 D1–D29；同步設計文件 §18（β 更正、量測規範）與 §19（未來研究方向）</td></tr>
-    <tr><td>v1.4</td><td>2026-11-07</td><td>新增 §3.8 原生 C 引擎後端（D25–D30）；§1、§3.5.4、§3.6、§5.5 同步 C 化現況；sba.toml 更名 config.toml（D28）；移除 §6.5 雲端資源雜談與 §8–§12 研究軌章節（內容以 docs/research/Transformer-AZ-AMAF-Design.html 為準）；表 8 對照延伸至 D35</td></tr>
+    <tr><td>v1.4</td><td>2026-11-07</td><td>新增 §3.8 原生 C 引擎後端（D25–D30）；§1、§3.5.4、§3.6、§5.5 同步 C 化現況；sba.toml 更名 config.toml（D28）；移除 §6.5 雲端資源雜談與研究軌章節；表 8 對照延伸至 D35</td></tr>
     <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 8 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
   </tbody>
 </table>
@@ -1675,7 +1666,6 @@ python docs/static-build/check-report-blocks.py
 
 <footer>
   本報告 v1.5：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/ 與 src/sba-game/，v0.6.0 現況）與 docs/decisions.md、docs/rocm-wsl2.md 撰寫；
-  研究線（Transformer 版 AlphaZero + GRAVE-PUCT）的設計、實測與缺陷稽核另見 docs/research/Transformer-AZ-AMAF-Design.html（v1.2：§18 量測規範、§19 未來研究方向），不在本報告範圍。
   所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later；內嵌元件保留各自授權：Noto Sans TC © 2014–2021 Adobe（SIL OFL 1.1，見 docs/assets/fonts/OFL.txt）、highlight.js 主題（BSD-3-Clause）與 MathJax 3（Apache-2.0）。
 </footer>
 
