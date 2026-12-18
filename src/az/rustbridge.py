@@ -139,47 +139,30 @@ def _load():
             return None
         try:
             lib = _cdll(_LIB_PATH)
-            lib.sba_game_abi.argtypes = []
-            lib.sba_game_abi.restype = ctypes.c_int32
-            lib.sba_game_new.argtypes = []
-            lib.sba_game_new.restype = ctypes.c_void_p
-            lib.sba_game_load.argtypes = [ctypes.POINTER(SbaState)]
-            lib.sba_game_load.restype = ctypes.c_void_p
-            lib.sba_game_clone.argtypes = [ctypes.c_void_p]
-            lib.sba_game_clone.restype = ctypes.c_void_p
-            lib.sba_game_free.argtypes = [ctypes.c_void_p]
-            lib.sba_game_free.restype = None
-            lib.sba_game_apply.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
-            lib.sba_game_apply.restype = ctypes.c_int32
-            lib.sba_game_result.argtypes = [ctypes.c_void_p]
-            lib.sba_game_result.restype = ctypes.c_int32
-            lib.sba_game_macro_open.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-            lib.sba_game_macro_open.restype = ctypes.c_int32
-            lib.sba_game_legal.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.c_int32,
-            ]
-            lib.sba_game_legal.restype = ctypes.c_int32
-            lib.sba_game_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbaState)]
-            lib.sba_game_state.restype = None
-            lib.sba_game_serialize.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.POINTER(ctypes.c_int32),
-            ]
-            lib.sba_game_serialize.restype = ctypes.c_int32
-            lib.sba_game_planes.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]
-            lib.sba_game_planes.restype = ctypes.c_int32
-            lib.sba_game_clone_apply.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_int32,
-                ctypes.c_int32,
-                ctypes.POINTER(ctypes.c_int32),
-            ]
-            lib.sba_game_clone_apply.restype = ctypes.c_void_p
+            vp = ctypes.c_void_p
+            i32 = ctypes.c_int32
+            p_i32 = ctypes.POINTER(i32)
+            p_f32 = ctypes.POINTER(ctypes.c_float)
+            p_st = ctypes.POINTER(SbaState)
+            exports: tuple[tuple[str, list[object], object], ...] = (
+                ("sba_game_abi", [], i32),
+                ("sba_game_new", [], vp),
+                ("sba_game_load", [p_st], vp),
+                ("sba_game_clone", [vp], vp),
+                ("sba_game_free", [vp], None),
+                ("sba_game_apply", [vp, i32, i32], i32),
+                ("sba_game_result", [vp], i32),
+                ("sba_game_macro_open", [vp, i32], i32),
+                ("sba_game_legal", [vp, p_i32, i32], i32),
+                ("sba_game_state", [vp, p_st], None),
+                ("sba_game_serialize", [vp, p_i32, p_i32, p_i32, p_i32], i32),
+                ("sba_game_planes", [vp, p_f32], i32),
+                ("sba_game_clone_apply", [vp, i32, i32, p_i32], vp),
+            )
+            for name, argtypes, restype in exports:
+                fn = getattr(lib, name)
+                fn.argtypes = argtypes
+                fn.restype = restype
             if lib.sba_game_abi() != ABI:
                 return None
             _LIB = lib
@@ -404,8 +387,8 @@ class RustUltimateGame:
         """Return raw bitboard tuple (px, po, mx, mo, current, active) for IPC."""
         st = self._state()
         return (
-            [int(v) for v in st.px],
-            [int(v) for v in st.po],
+            list(st.px),
+            list(st.po),
             int(st.mx),
             int(st.mo),
             int(st.current),

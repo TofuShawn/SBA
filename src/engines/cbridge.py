@@ -85,141 +85,27 @@ _C_PREV = {}  # ai_type -> previous C search tree buffer (tree reuse)
 _TREE_REUSE_LOCK = threading.Lock()
 
 
-def _c_mcts_move(game, budget, on_progress=None, trace=None):
-    """Full-tree MCTS in C, with root parallelization + tree reuse
-    .
-
-    - threads = min(workers, budget // 400): enough sims per thread for a
-      meaningful tree; each thread has its own arena so they scale across
-      cores (ctypes releases the GIL inside the C call).
-    - thread 0 carries the reused subtree from the previous search; the
-      other threads start fresh. Merging therefore never double-counts.
-    - the warm arena is POPPED under _TREE_REUSE_LOCK: the search
-      owns it exclusively, and a concurrent analysis misses the slot and
-      builds its own arena instead of reading a tree mid-search.
-    """
-    c_opts = _c_search_opts()
-    # the multithreaded switch gates root parallelization; workers caps it
-    threads = int(cfg_engine("workers", 8) or 1) if cfg_engine("multithreaded", False) else 1
-    threads = max(1, min(threads, max(1, budget // 400)))
-    # the switch gates BOTH ends of the reuse cycle: no prev passed in, and
-    # the fresh arena is dropped on return (the _CTree finalizer frees it) —
-    # storing it would pin a dead arena between moves
-    reuse = cfg_engine("tree_reuse", True)
-    prev = None
-    if reuse:
-        with _TREE_REUSE_LOCK:
-            prev = _C_PREV.pop("MCTS", None)
-
-    results = [None]
-    if threads <= 1:
-        results[0] = _ce.mcts_search(game, budget, opts=c_opts, prev=prev)
-    else:
-        per = max(100, budget // threads)
-        results = [None] * threads
-
-        def _work(k):
-            results[k] = _ce.mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
-
-        workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
-        for w in workers:
-            w.start()
-        for w in workers:
-            w.join()
-        results = [r for r in results if r]
-
-    # merge root children across threads (thread 0 may carry the warm tree)
-    merged = {}
-    tree = None
-    for _mv_idx, stats, buf in results:
-        if buf is not None and tree is None:
-            tree = buf
-        for mi, v, w, mo, dr in stats:
-            e = merged.get(mi)
-            if e is None:
-                merged[mi] = [v, w, mo, dr]
-            else:
-                e[0] += v
-                e[1] += w
-                e[3] += dr
-    if tree is not None and reuse:
-        with _TREE_REUSE_LOCK:
-            _C_PREV["MCTS"] = tree
-    elif reuse and prev is not None and not merged:
-        # the search died without producing an arena: hand the warm tree
-        # back (sba_mcts_search never writes into prev — it is const) so the
-        # next search keeps its head start, unless a newer tree arrived
-        with _TREE_REUSE_LOCK:
-            if "MCTS" not in _C_PREV:
-                _C_PREV["MCTS"] = prev
-    if not merged:
+def _pop_prev(key, reuse):
+    if not reuse:
         return None
-    stats = [(mi, v[0], v[1], v[2], v[3]) for mi, v in merged.items()]
-
-    # best move: highest win-rate among sufficiently visited children,
-    # preferring an immediate game win (parity with the C selectors in
-    # sba_mcts.c and sba_rave.c)
-    min_visits = max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)
-    cands = [s for s in stats if s[1] >= min_visits] or stats
-    best = max(cands, key=lambda s: s[2] / s[1] if s[1] else 0.0)
-    move_idx = best[0]
-    for s in cands:
-        if s[2] / max(1, s[1]) != best[2] / max(1, best[1]):
-            continue
-        g = game.clone()
-        apply_move(g, (s[0] // 9, s[0] % 9))
-        if g.result() == game.current:
-            move_idx = s[0]
-            break
-
-    if trace is not None:
-        root_visits = sum(s[1] for s in stats) or 1
-        cands3 = sorted(stats, key=lambda s: -s[1])[:3]
-        trace["top"] = [
-            (move_text((s[0] // 9, s[0] % 9)), s[1] / root_visits, s[2] / s[1] if s[1] else 0.0)
-            for s in cands3
-        ]
-    if on_progress is not None:
-        picked = next((s for s in stats if s[0] == move_idx), None)
-        on_progress(
-            {
-                "it": budget,
-                "iterations": budget,
-                "best_text": move_text((move_idx // 9, move_idx % 9)),
-                "share": 1.0,
-                "wr": (picked[2] / picked[1]) if picked and picked[1] else 0.0,
-            }
-        )
-    return (move_idx // 9, move_idx % 9)
+    with _TREE_REUSE_LOCK:
+        return _C_PREV.pop(key, None)
 
 
-def _c_rave_grave_move(game, budget, grave, on_progress=None, trace=None):
-    """Full RAVE/GRAVE tree in C. Single-threaded — the Python trees
-    are too, and root parallelization over RAVE statistics is a separate
-    project. Tree reuse rides the same _C_PREV slots ('RAVE'/'GRAVE')."""
-    if not _ce.available(engine=True):
-        return None
-    key = "GRAVE" if grave else "RAVE"
-    # tree_reuse gates both ends here too (same contract as _c_mcts_move);
-    # the pop hands this thread exclusive ownership of the slot
-    reuse = cfg_engine("tree_reuse", True)
-    prev = None
-    if reuse:
-        with _TREE_REUSE_LOCK:
-            prev = _C_PREV.pop(key, None)
-    fn = _ce.grave_search if grave else _ce.rave_search
-    res = fn(game, budget, k=int(cfg_engine("rave_k", 150)), opts=_c_search_opts(), prev=prev)
-    if res is None or res[0] is None:
-        if reuse and prev is not None:
-            # failed search: restore the untouched warm tree for the next one
-            with _TREE_REUSE_LOCK:
-                if key not in _C_PREV:
-                    _C_PREV[key] = prev
-        return None
-    best_move, stats, tree = res
-    if tree is not None and reuse:
+def _park_prev(key, tree, prev, reuse):
+    """Store `tree` in `_C_PREV[key]`, or restore `prev` if the slot stays empty."""
+    if not reuse:
+        return
+    if tree is not None:
         with _TREE_REUSE_LOCK:
             _C_PREV[key] = tree
+    elif prev is not None:
+        with _TREE_REUSE_LOCK:
+            if key not in _C_PREV:
+                _C_PREV[key] = prev
+
+
+def _emit_search_hooks(stats, best_move, budget, trace, on_progress):
     if trace is not None:
         root_visits = sum(s[1] for s in stats) or 1
         top = sorted(stats, key=lambda s: -s[1])[:3]
@@ -239,6 +125,110 @@ def _c_rave_grave_move(game, budget, grave, on_progress=None, trace=None):
                 "wr": (picked[2] / picked[1]) if picked and picked[1] else 0.0,
             }
         )
+
+
+def _merge_mcts_results(results):
+    merged = {}
+    tree = None
+    for _mv_idx, stats, buf in results:
+        if buf is not None and tree is None:
+            tree = buf
+        for mi, v, w, mo, dr in stats:
+            e = merged.get(mi)
+            if e is None:
+                merged[mi] = [v, w, mo, dr]
+            else:
+                e[0] += v
+                e[1] += w
+                e[3] += dr
+    return [(mi, v[0], v[1], v[2], v[3]) for mi, v in merged.items()], tree
+
+
+def _pick_merged_move(game, stats, budget):
+    min_visits = max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)
+    cands = [s for s in stats if s[1] >= min_visits] or stats
+    best = max(cands, key=lambda s: s[2] / s[1] if s[1] else 0.0)
+    move_idx = best[0]
+    best_wr = best[2] / max(1, best[1])
+    for s in cands:
+        if s[2] / max(1, s[1]) != best_wr:
+            continue
+        g = game.clone()
+        apply_move(g, (s[0] // 9, s[0] % 9))
+        if g.result() == game.current:
+            return s[0]
+    return move_idx
+
+
+def _c_mcts_move(game, budget, on_progress=None, trace=None):
+    """Full-tree MCTS in C, with root parallelization + tree reuse.
+
+    - threads = min(workers, budget // 400): enough sims per thread for a
+      meaningful tree; each thread has its own arena so they scale across
+      cores (ctypes releases the GIL inside the C call).
+    - thread 0 carries the reused subtree from the previous search; the
+      other threads start fresh. Merging therefore never double-counts.
+    - the warm arena is POPPED under _TREE_REUSE_LOCK: the search
+      owns it exclusively, and a concurrent analysis misses the slot and
+      builds its own arena instead of reading a tree mid-search.
+    """
+    c_opts = _c_search_opts()
+    # the multithreaded switch gates root parallelization; workers caps it
+    threads = int(cfg_engine("workers", 8) or 1) if cfg_engine("multithreaded", False) else 1
+    threads = max(1, min(threads, max(1, budget // 400)))
+    # the switch gates BOTH ends of the reuse cycle: no prev passed in, and
+    # the fresh arena is dropped on return (the _CTree finalizer frees it) —
+    # storing it would pin a dead arena between moves
+    reuse = cfg_engine("tree_reuse", True)
+    prev = _pop_prev("MCTS", reuse)
+
+    if threads <= 1:
+        results = [_ce.mcts_search(game, budget, opts=c_opts, prev=prev)]
+    else:
+        per = max(100, budget // threads)
+        results = [None] * threads
+
+        def _work(k):
+            results[k] = _ce.mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
+
+        workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+        results = [r for r in results if r]
+
+    stats, tree = _merge_mcts_results(results)
+    _park_prev("MCTS", tree, prev if not stats else None, reuse)
+    if not stats:
+        return None
+
+    single_mv = results[0][0] if threads <= 1 and len(results) == 1 else None
+    move_idx = single_mv if single_mv is not None else _pick_merged_move(game, stats, budget)
+    best_move = (move_idx // 9, move_idx % 9)
+    _emit_search_hooks(stats, best_move, budget, trace, on_progress)
+    return best_move
+
+
+def _c_rave_grave_move(game, budget, grave, on_progress=None, trace=None):
+    """Full RAVE/GRAVE tree in C. Single-threaded — the Python trees
+    are too, and root parallelization over RAVE statistics is a separate
+    project. Tree reuse rides the same _C_PREV slots ('RAVE'/'GRAVE')."""
+    if not _ce.available(engine=True):
+        return None
+    key = "GRAVE" if grave else "RAVE"
+    # tree_reuse gates both ends here too (same contract as _c_mcts_move);
+    # the pop hands this thread exclusive ownership of the slot
+    reuse = cfg_engine("tree_reuse", True)
+    prev = _pop_prev(key, reuse)
+    fn = _ce.grave_search if grave else _ce.rave_search
+    res = fn(game, budget, k=int(cfg_engine("rave_k", 150)), opts=_c_search_opts(), prev=prev)
+    if res is None or res[0] is None:
+        _park_prev(key, None, prev, reuse)
+        return None
+    best_move, stats, tree = res
+    _park_prev(key, tree, None, reuse)
+    _emit_search_hooks(stats, best_move, budget, trace, on_progress)
     return best_move
 
 

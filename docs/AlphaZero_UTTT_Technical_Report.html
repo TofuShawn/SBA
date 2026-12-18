@@ -357,7 +357,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-rs3">
-  <label class="codecap" for="cb-rs3"><span><span class="tag">src/az/rustbridge.py</span> 第 283–289、388–401 行 — make_move 與 clone_apply</span><span>熱路徑</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-rs3"><span><span class="tag">src/az/rustbridge.py</span> 第 266–272、371–384 行 — make_move 與 clone_apply</span><span>熱路徑</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    def make_move(self, m, i):
         rc = _LIB.sba_game_apply(self._h, m, i)  # type: ignore[union-attr]  # _LIB is live: instances exist only after __init__/_load() succeeded
         if rc != 0:
@@ -381,7 +381,7 @@ pub struct SbaState {
         return child</code></pre>
 </div>
 
-<p>批量匯出兩條快路：<span class="kbd">sba_ffi()</span>（第 362–373 行，一次呼叫輸出 cengine 序列化的四件組）與 <span class="kbd">sba_planes_tensor()</span>（第 375–386 行，一次呼叫填滿整張 4×9×9 張量，<span class="kbd">alphazero.encode</span> 直接採用）。生命週期採<b>批次化釋放</b>：PUCT 展開每局製造數千個 wrapper，逐一 <span class="kbd">__del__</span> 釋放實測比 Python 版慢 30%，因此 handle 累積到 512 才批次釋放（<span class="kbd">_flush_handles</span>，第 89 行，atexit 註冊兜底）；已釋放／外部 handle 的呼叫一律回傳 <span class="kbd">ERR_CLOSED</span>，不會偽裝成棋規錯誤。</p>
+<p>批量匯出兩條快路：<span class="kbd">sba_ffi()</span>（第 345–356 行，一次呼叫輸出 cengine 序列化的四件組）與 <span class="kbd">sba_planes_tensor()</span>（第 358–369 行，一次呼叫填滿整張 4×9×9 張量，<span class="kbd">alphazero.encode</span> 直接採用）。生命週期採<b>批次化釋放</b>：PUCT 展開每局製造數千個 wrapper，逐一 <span class="kbd">__del__</span> 釋放實測比 Python 版慢 30%，因此 handle 累積到 512 才批次釋放（<span class="kbd">_flush_handles</span>，第 89 行，atexit 註冊兜底）；已釋放／外部 handle 的呼叫一律回傳 <span class="kbd">ERR_CLOSED</span>，不會偽裝成棋規錯誤。</p>
 
 <h3>2.5 狀態編碼 encode()：深度學習側的接口</h3>
 <p><span class="kbd">src/az/alphazero.py</span> 的 <span class="kbd">encode()</span>（第 101–119 行）將任意局面轉為固定形狀張量 <span class="kbd">[4, size, size]</span>（<span class="kbd">size = 3</span> 或 <span class="kbd">9</span>）：終極模式直接呼叫 <span class="kbd">game.sba_planes_tensor()</span> 經單次 Rust FFI 填滿 4×9×9 平面，普通模式則以 NumPy 建構後零拷貝轉為 <span class="kbd">torch.as_tensor()</span>。</p>
@@ -1212,7 +1212,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/engines/cbridge.py</span> 第 245–263 行 — _c_minimax_pro：開關直達 C</span><span>Opts 橋</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c3"><span><span class="tag">src/engines/cbridge.py</span> 第 235–253 行 — _c_minimax_pro：開關直達 C</span><span>Opts 橋</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _c_minimax_pro(game, depth):
     &quot;&quot;&quot;Minimax Pro via the C backend; None → Python fallback.
 
@@ -1243,7 +1243,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/engines/cbridge.py</span> 第 101–129 行 — 執行緒編排與重用 pop</span><span>根並行</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c4"><span><span class="tag">src/engines/cbridge.py</span> 第 175–199 行 — 執行緒編排與重用 pop</span><span>根並行</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    c_opts = _c_search_opts()
     # the multithreaded switch gates root parallelization; workers caps it
     threads = int(cfg_engine(&quot;workers&quot;, 8) or 1) if cfg_engine(&quot;multithreaded&quot;, False) else 1
@@ -1252,14 +1252,10 @@ p(a) \propto N(s,a)^{1/\tau}
     # the fresh arena is dropped on return (the _CTree finalizer frees it) —
     # storing it would pin a dead arena between moves
     reuse = cfg_engine(&quot;tree_reuse&quot;, True)
-    prev = None
-    if reuse:
-        with _TREE_REUSE_LOCK:
-            prev = _C_PREV.pop(&quot;MCTS&quot;, None)
+    prev = _pop_prev(&quot;MCTS&quot;, reuse)
 
-    results = [None]
     if threads &lt;= 1:
-        results[0] = _ce.mcts_search(game, budget, opts=c_opts, prev=prev)
+        results = [_ce.mcts_search(game, budget, opts=c_opts, prev=prev)]
     else:
         per = max(100, budget // threads)
         results = [None] * threads
@@ -1275,7 +1271,7 @@ p(a) \propto N(s,a)^{1/\tau}
         results = [r for r in results if r]</code></pre>
 </div>
 
-<p>合併與所有權的交接（第 131–155 行）：四元統計 <span class="kbd">(visits, wins, mover, draws)</span> 逐鍵相加（mover 計數也曾因只加首線程而靜默失真）；活 arena 取第一個非空者寫回 <span class="kbd">_C_PREV['MCTS']</span>；搜尋半途陣亡且無新 arena 時，把<b>未動過的熱樹原樣歸還</b>槽位（<span class="kbd">sba_mcts_search</span> 對 prev 是唯讀——不會污染）。D63 的所有權規則貫穿全段：熱 arena 在鎖下 <b>pop</b>，搜尋獨佔直到寫回；並行的 analysis 錯過槽位便自建 arena，絕不讀取搜尋中的樹。</p>
+<p>合併與所有權的交接（<span class="kbd">_merge_mcts_results</span> / <span class="kbd">_park_prev</span>）：四元統計 <span class="kbd">(visits, wins, mover, draws)</span> 逐鍵相加（mover 計數也曾因只加首線程而靜默失真）；活 arena 取第一個非空者寫回 <span class="kbd">_C_PREV['MCTS']</span>；搜尋半途陣亡且無新 arena 時，把<b>未動過的熱樹原樣歸還</b>槽位（<span class="kbd">sba_mcts_search</span> 對 prev 是唯讀——不會污染）。D63 的所有權規則貫穿全段：熱 arena 在鎖下 <b>pop</b>，搜尋獨佔直到寫回；並行的 analysis 錯過槽位便自建 arena，絕不讀取搜尋中的樹。</p>
 
 <p>選步與追蹤契約維持與舊 Python 版完全對齊：於滿足最低訪問門檻（<span class="kbd">min_visits</span>）之子節點中擇勝率最高者，同時優先採納立即致勝手（<span class="kbd">apply_clone_result</span> 驗證）；<span class="kbd">trace['top']</span> 回報訪問數前三名。</p>
 </section>

@@ -141,6 +141,36 @@ def _bind(lib, name, restype, argtypes):
     return fn
 
 
+def _bind_engine_exports(lib):
+    """Declare ABI signatures for the full sba_engine DLL."""
+    ptr = ctypes.POINTER(ctypes.c_int32)
+    dbl = ctypes.POINTER(ctypes.c_double)
+    void = ctypes.c_void_p
+    u64 = ctypes.c_uint64
+    i32 = ctypes.c_int32
+    opts_ptr = ctypes.POINTER(SearchOpts)
+    pro_ptr = ctypes.POINTER(ProOpts)
+    state_args = [ptr, ptr, i32, i32]
+    rollout_args = [ptr, ptr, i32, i32, u64]
+    tree_common = [opts_ptr, ptr, ptr, ptr, dbl, dbl, ptr, ptr, ctypes.POINTER(void), void]
+
+    exports = [
+        ("sba_rollout_pattern", i32, rollout_args),
+        ("sba_rollout_random", i32, rollout_args),
+        ("sba_rollout_trace", i32, state_args + [u64, ptr, ptr, opts_ptr]),
+        ("sba_mcts_search", i32, state_args + [i32, u64, *tree_common]),
+        ("sba_tree_free", i32, [void]),
+        ("sba_minimax_normal", i32, [ptr, i32, ptr, dbl]),
+        ("sba_minimax_ultimate", i32, state_args + [i32, opts_ptr, ptr]),
+        ("sba_flat_mcts", i32, state_args + [i32, u64, opts_ptr, ptr]),
+        ("sba_rave_search", i32, state_args + [i32, u64, i32, *tree_common]),
+        ("sba_grave_search", i32, state_args + [i32, u64, i32, *tree_common]),
+        ("sba_minimax_pro", i32, state_args + [i32, i32, pro_ptr, ptr, dbl]),
+    ]
+    for name, restype, argtypes in exports:
+        _bind(lib, name, restype, argtypes)
+
+
 def _load():
     """Load the engine library (or the legacy rollout-only DLL); idempotent and
     thread-safe (the UI runs the assistant and the AI move search in two
@@ -163,114 +193,16 @@ def _load():
         try:
             lib = _cdll(path)
             ptr = ctypes.POINTER(ctypes.c_int32)
-            dbl = ctypes.POINTER(ctypes.c_double)
-            void = ctypes.c_void_p
-            opts_ptr = ctypes.POINTER(SearchOpts)
-            rollout_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64]
-            state_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32]
-            _bind(lib, "sba_rollout", ctypes.c_int32, rollout_args)
+            _bind(
+                lib,
+                "sba_rollout",
+                ctypes.c_int32,
+                [ptr, ptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64],
+            )
             if os.path.splitext(os.path.basename(path))[0] == _ENGINE_STEM:
-                # the pattern / random / trace kernels only exist in the full
-                # engine. Binding them unconditionally made the documented
-                # legacy-DLL fallback die on the very first _bind with an
-                # AttributeError that `except OSError` could not catch.
-                _bind(lib, "sba_rollout_pattern", ctypes.c_int32, rollout_args)
-                _bind(lib, "sba_rollout_random", ctypes.c_int32, rollout_args)
-                _bind(
-                    lib,
-                    "sba_rollout_trace",
-                    ctypes.c_int32,
-                    state_args + [ctypes.c_uint64, ptr, ptr, opts_ptr],
-                )
-                # cells, macro, player, active, iterations, seed, opts,
-                # out_best, out_count, out_moves, out_visits, out_wins,
-                # out_mover, out_draws, out_tree, prev_tree   (16 args)
-                _bind(
-                    lib,
-                    "sba_mcts_search",
-                    ctypes.c_int32,
-                    state_args
-                    + [
-                        ctypes.c_int32,
-                        ctypes.c_uint64,
-                        opts_ptr,
-                        ptr,
-                        ptr,
-                        ptr,
-                        dbl,
-                        dbl,
-                        ptr,
-                        ptr,
-                        ctypes.POINTER(void),
-                        void,
-                    ],
-                )
-                _bind(lib, "sba_tree_free", ctypes.c_int32, [void])
-                _bind(lib, "sba_minimax_normal", ctypes.c_int32, [ptr, ctypes.c_int32, ptr, dbl])
-                _bind(
-                    lib,
-                    "sba_minimax_ultimate",
-                    ctypes.c_int32,
-                    state_args + [ctypes.c_int32, opts_ptr, ptr],
-                )
-                _bind(
-                    lib,
-                    "sba_flat_mcts",
-                    ctypes.c_int32,
-                    state_args + [ctypes.c_int32, ctypes.c_uint64, opts_ptr, ptr],
-                )
-                # rave/grave: cells, macro, player, active, iterations, seed,
-                # k, opts, out_best, out_count, out_moves, out_visits,
-                # out_wins, out_mover, out_draws, out_tree, prev (17 args)
-                _bind(
-                    lib,
-                    "sba_rave_search",
-                    ctypes.c_int32,
-                    state_args
-                    + [
-                        ctypes.c_int32,
-                        ctypes.c_uint64,
-                        ctypes.c_int32,
-                        opts_ptr,
-                        ptr,
-                        ptr,
-                        ptr,
-                        dbl,
-                        dbl,
-                        ptr,
-                        ptr,
-                        ctypes.POINTER(void),
-                        void,
-                    ],
-                )
-                _bind(
-                    lib,
-                    "sba_grave_search",
-                    ctypes.c_int32,
-                    state_args
-                    + [
-                        ctypes.c_int32,
-                        ctypes.c_uint64,
-                        ctypes.c_int32,
-                        opts_ptr,
-                        ptr,
-                        ptr,
-                        ptr,
-                        dbl,
-                        dbl,
-                        ptr,
-                        ptr,
-                        ctypes.POINTER(void),
-                        void,
-                    ],
-                )
-                _bind(
-                    lib,
-                    "sba_minimax_pro",
-                    ctypes.c_int32,
-                    state_args
-                    + [ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(ProOpts), ptr, dbl],
-                )
+                # legacy rollout-only DLLs lack the extra symbols; only bind
+                # them on the full engine so AttributeError still falls back.
+                _bind_engine_exports(lib)
                 # build the minimax micro tablebase at load instead of on
                 # the first search, so the atomic-CAS guard never sits on the hot path.
                 tb_boot = getattr(lib, "sba_minimax_tb_init", None)
@@ -342,6 +274,62 @@ def _serialized_arrays(state):
     return ca, ma, player, active
 
 
+def _build_opts(opts=None, use_pattern=False):
+    """Merge `opts` over `DEFAULT_OPTS`, force pattern if requested, return (cfg, SearchOpts)."""
+    cfg = dict(DEFAULT_OPTS)
+    if opts:
+        cfg.update({k: v for k, v in opts.items() if k in cfg})
+    if use_pattern:
+        cfg["use_pattern"] = True
+    return cfg, make_opts(cfg)
+
+
+def _tree_search_call(fn, state, mid_args, opts=None, use_pattern=False, prev=None):
+    """Shared ctypes wrapper for C tree searches (MCTS, RAVE, GRAVE).
+
+    Returns ``(best_move_idx_or_None, stats, _CTree_or_None)``.
+    """
+    lib = _load()
+    if lib is None or not _has_engine:
+        return None, [], None
+    _, c_opts = _build_opts(opts, use_pattern=use_pattern)
+    ca, ma, player, active = _serialized_arrays(state)
+    best = ctypes.c_int32(-1)
+    count = ctypes.c_int32(0)
+    moves = (ctypes.c_int32 * 81)()
+    visits = (ctypes.c_double * 81)()
+    wins = (ctypes.c_double * 81)()
+    mover = (ctypes.c_int32 * 81)()
+    draws = (ctypes.c_int32 * 81)()
+    out_tree = ctypes.c_void_p()
+    prev_handle = prev._handle if (prev is not None and prev._handle) else None
+    r = getattr(lib, fn)(
+        ca,
+        ma,
+        player,
+        active,
+        *mid_args,
+        ctypes.byref(c_opts),
+        ctypes.byref(best),
+        ctypes.byref(count),
+        moves,
+        visits,
+        wins,
+        mover,
+        draws,
+        ctypes.byref(out_tree),
+        prev_handle,
+    )
+    if r < 0:
+        if out_tree.value:
+            _free_tree(out_tree.value)
+        return None, [], None
+    stats = [(moves[k], visits[k], wins[k], mover[k], draws[k]) for k in range(count.value)]
+    mv = best.value if best.value >= 0 else None
+    tree = _CTree(out_tree.value) if out_tree.value else None
+    return mv, stats, tree
+
+
 def rollout_state(state, pattern=False, rng_seed=None, opts=None):
     """One native rollout to terminal; returns 'X' / 'O' / 'D' (None if the
     DLL is missing, or when a legacy DLL cannot serve an opts-driven policy:
@@ -349,11 +337,7 @@ def rollout_state(state, pattern=False, rng_seed=None, opts=None):
     lib = _load()
     if lib is None:
         return None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if pattern:
-        cfg["use_pattern"] = True
+    cfg, _ = _build_opts(opts, use_pattern=pattern)
     if not cfg["rollout_heuristic"]:
         if not _has_engine:
             return None
@@ -376,12 +360,7 @@ def rollout_trace(state, rng_seed=None, pattern=False, opts=None):
     lib = _load()
     if lib is None or not _has_engine:
         return None, []
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
+    _, c_opts = _build_opts(opts, use_pattern=pattern)
     ca, ma, player, active = _serialized_arrays(state)
     out_moves = (ctypes.c_int32 * 256)()
     out_len = ctypes.c_int32(0)
@@ -404,106 +383,22 @@ def mcts_search(state, iterations, use_pattern=False, rng_seed=None, prev=None, 
     assistant analysis and the AI move search can run concurrently without
     sharing writable memory. Handles are released by _CTree's finalizer.
     """
-    lib = _load()
-    if lib is None or not _has_engine:
-        return None, [], None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if use_pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
-    ca, ma, player, active = _serialized_arrays(state)
-    best = ctypes.c_int32(-1)
-    count = ctypes.c_int32(0)
-    moves = (ctypes.c_int32 * 81)()
-    visits = (ctypes.c_double * 81)()
-    wins = (ctypes.c_double * 81)()
-    mover = (ctypes.c_int32 * 81)()
-    draws = (ctypes.c_int32 * 81)()
-    out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if (prev is not None and prev._handle) else None
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
-    r = lib.sba_mcts_search(
-        ca,
-        ma,
-        player,
-        active,
-        iterations,
-        seed,
-        ctypes.byref(c_opts),
-        ctypes.byref(best),
-        ctypes.byref(count),
-        moves,
-        visits,
-        wins,
-        mover,
-        draws,
-        ctypes.byref(out_tree),
-        prev_handle,
+    return _tree_search_call(
+        "sba_mcts_search", state, (iterations, seed), opts=opts, use_pattern=use_pattern, prev=prev
     )
-    if r < 0:
-        if out_tree.value:
-            _free_tree(out_tree.value)
-        return None, [], None
-    stats = [(moves[k], visits[k], wins[k], mover[k], draws[k]) for k in range(count.value)]
-    mv = best.value if best.value >= 0 else None
-    tree = _CTree(out_tree.value) if out_tree.value else None
-    return mv, stats, tree
 
 
 def _rave_grave_search(
     state, iterations, k, grave, use_pattern=False, rng_seed=None, prev=None, opts=None
 ):
     """Native RAVE (grave=False) / GRAVE (grave=True) tree. Same
-    return contract as mcts_search: (best_move, stats, _CTree)."""
-    lib = _load()
-    if lib is None or not _has_engine:
-        return None, [], None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({kk: v for kk, v in opts.items() if kk in cfg})
-    if use_pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
-    ca, ma, player, active = _serialized_arrays(state)
-    best = ctypes.c_int32(-1)
-    count = ctypes.c_int32(0)
-    moves = (ctypes.c_int32 * 81)()
-    visits = (ctypes.c_double * 81)()
-    wins = (ctypes.c_double * 81)()
-    mover = (ctypes.c_int32 * 81)()
-    draws = (ctypes.c_int32 * 81)()
-    out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if (prev is not None and prev._handle) else None
+    return contract as mcts_search: (best_move_tuple, stats, _CTree)."""
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
-    fn = lib.sba_grave_search if grave else lib.sba_rave_search
-    r = fn(
-        ca,
-        ma,
-        player,
-        active,
-        iterations,
-        seed,
-        int(k),
-        ctypes.byref(c_opts),
-        ctypes.byref(best),
-        ctypes.byref(count),
-        moves,
-        visits,
-        wins,
-        mover,
-        draws,
-        ctypes.byref(out_tree),
-        prev_handle,
+    fn = "sba_grave_search" if grave else "sba_rave_search"
+    mv, stats, tree = _tree_search_call(
+        fn, state, (iterations, seed, int(k)), opts=opts, use_pattern=use_pattern, prev=prev
     )
-    if r < 0:
-        if out_tree.value:
-            _free_tree(out_tree.value)
-        return None, [], None
-    stats = [(moves[kk], visits[kk], wins[kk], mover[kk], draws[kk]) for kk in range(count.value)]
-    mv = best.value if best.value >= 0 else None
-    tree = _CTree(out_tree.value) if out_tree.value else None
     if mv is None:
         return None, stats, tree
     return (mv // 9, mv % 9), stats, tree
@@ -540,16 +435,13 @@ def minimax_ultimate(state, depth, opts=None):
     lib = _load()
     if lib is None or not _has_engine:
         return None
-    c_opts = make_opts(opts)
+    _, c_opts = _build_opts(opts)
     ca, ma, player, active = _serialized_arrays(state)
     best = ctypes.c_int32(-1)
     lib.sba_minimax_ultimate(
         ca, ma, player, active, depth, ctypes.byref(c_opts), ctypes.byref(best)
     )
-    mv = best.value
-    if mv < 0:
-        return None
-    return (mv // 9, mv % 9)
+    return None if best.value < 0 else (best.value // 9, best.value % 9)
 
 
 def minimax_pro(
@@ -594,10 +486,7 @@ def minimax_pro(
         ctypes.byref(best),
         ctypes.byref(score),
     )
-    mv = best.value
-    if mv < 0:
-        return None
-    return (mv // 9, mv % 9)
+    return None if best.value < 0 else (best.value // 9, best.value % 9)
 
 
 def flat_mcts(state, per_move, use_pattern=False, rng_seed=None, opts=None):
@@ -605,19 +494,11 @@ def flat_mcts(state, per_move, use_pattern=False, rng_seed=None, opts=None):
     lib = _load()
     if lib is None or not _has_engine:
         return None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if use_pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
+    _, c_opts = _build_opts(opts, use_pattern=use_pattern)
     ca, ma, player, active = _serialized_arrays(state)
     best = ctypes.c_int32(-1)
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
     lib.sba_flat_mcts(
         ca, ma, player, active, per_move, seed, ctypes.byref(c_opts), ctypes.byref(best)
     )
-    mv = best.value
-    if mv < 0:
-        return None
-    return (mv // 9, mv % 9)
+    return None if best.value < 0 else (best.value // 9, best.value % 9)
