@@ -162,7 +162,7 @@ class RoundArgs:
     (run_round's `procs`) writes disjoint filenames into the shared out
     dir; 0 keeps the historical numbering."""
 
-    weights_path: str
+    weights_path: str | None
     out_dir: str
     games: int
     sims: int
@@ -175,6 +175,19 @@ class RoundArgs:
     dirichlet_eps: float = 0.25
     game_type: str = "ultimate"
     start_idx: int = 0
+    mode: str = "network"
+    value_target: str = "root_mean"
+    uct_c: float = 1.4
+    dynamic_uct: bool = True
+    rollout_heuristic: bool = True
+    symmetry: bool = True
+    use_pattern: bool = False
+
+
+_VALUE_TARGET_FLAGS = {
+    "root_mean": "root-mean",
+    "terminal": "terminal",
+}
 
 
 def build_round_cmd(args):
@@ -185,11 +198,18 @@ def build_round_cmd(args):
     stdout directly because run_round consumes the non-game_done events)
     prepend the exe path themselves. argv-list only (shell=False) — same
     discipline as rustbridge and src/tools/build. --start-idx is emitted only when
-    nonzero (the exe defaults to 0, so single-process rounds keep the
-    exact historical argv)."""
-    cmd = [
-        "--weights",
-        str(args.weights_path),
+    nonzero, and --mode/--value-target only when non-default (so network
+    root-mean rounds keep the exact historical argv)."""
+    if args.mode not in ("network", "pure-mcts"):
+        raise ValueError(f"unsupported self-play mode: {args.mode!r}")
+    if args.value_target not in _VALUE_TARGET_FLAGS:
+        raise ValueError(f"unsupported value_target: {args.value_target!r}")
+    cmd = []
+    if args.weights_path:
+        cmd += ["--weights", str(args.weights_path)]
+    elif args.mode == "network":
+        raise ValueError("network self-play requires weights_path")
+    cmd += [
         "--out",
         str(args.out_dir),
         "--games",
@@ -215,6 +235,21 @@ def build_round_cmd(args):
     ]
     if args.start_idx:
         cmd += ["--start-idx", str(args.start_idx)]
+    if args.mode != "network":
+        cmd += ["--mode", args.mode]
+    if args.value_target != "root_mean":
+        cmd += ["--value-target", _VALUE_TARGET_FLAGS[args.value_target]]
+    if args.mode == "pure-mcts":
+        if args.uct_c != 1.4:
+            cmd += ["--uct-c", str(args.uct_c)]
+        if not args.dynamic_uct:
+            cmd += ["--dynamic-uct", "false"]
+        if not args.rollout_heuristic:
+            cmd += ["--rollout-heuristic", "false"]
+        if not args.symmetry:
+            cmd += ["--symmetry", "false"]
+        if args.use_pattern:
+            cmd += ["--use-pattern", "true"]
     return cmd
 
 

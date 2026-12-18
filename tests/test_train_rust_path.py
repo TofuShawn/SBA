@@ -57,6 +57,9 @@ def fake_rust(monkeypatch, tmp_path):
         calls.append(
             {
                 "exe": kw["exe"],
+                "weights_path": args.weights_path,
+                "mode": args.mode,
+                "value_target": args.value_target,
                 "games": args.games,
                 "seed_base": args.seed_base,
                 "out_dir": args.out_dir,
@@ -339,11 +342,43 @@ def test_train_rust_second_crash_raises(fake_rust, monkeypatch):
         )
 
 
-def test_train_explicit_rust_stage1_raises(fake_rust):
-    # explicit --selfplay-engine rust + stage 1 is a caller error: the exe
-    # always plays network self-play with root-mean z (no stage-1 rollouts,
-    # no alternative value target), so the request is rejected up front
-    with pytest.raises(ValueError, match=r"--selfplay-engine rust.*--stage 1.*--value-target"):
+def test_train_rust_stage1_and_terminal_use_native_exe(fake_rust):
+    # stage=1 dispatches via mode="pure-mcts" with weights_path=None; terminal
+    # value_target also executes inside the native exe without Python fallback.
+    events = []
+    model = alphazero.train(
+        alphazero.TrainCfg(
+            games=2,
+            sims=4,
+            eval_every=100,
+            eval_games=1,
+            eval_sims=32,
+            lr=1e-4,
+            steps_per_game=1,
+            channels=8,
+            blocks=1,
+            save=False,
+            quiet=True,
+            replay_cap=10,
+            stage=1,
+            value_target="terminal",
+            selfplay_engine="rust",
+            round_games=2,
+        ),
+        hooks=alphazero.TrainHooks(on_event=events.append),
+    )
+    assert model is not None
+    assert len(fake_rust) == 1
+    assert fake_rust[0]["mode"] == "pure-mcts"
+    assert fake_rust[0]["value_target"] == "terminal"
+    assert fake_rust[0]["weights_path"] is None
+    assert [e["game"] for e in events if e["type"] == "game"] == [1, 2]
+
+
+def test_train_explicit_rust_normal_raises(fake_rust):
+    # sba_selfplay supports Ultimate only; explicit --selfplay-engine rust on
+    # normal is rejected up front instead of failing inside the spawned exe.
+    with pytest.raises(ValueError, match=r"--selfplay-engine rust.*--game-type normal"):
         alphazero.train(
             alphazero.TrainCfg(
                 games=2,
@@ -357,18 +392,17 @@ def test_train_explicit_rust_stage1_raises(fake_rust):
                 blocks=1,
                 save=False,
                 quiet=True,
-                stage=1,
+                game_type="normal",
                 selfplay_engine="rust",
                 round_games=2,
             )
         )
-    assert fake_rust == []  # no round ever dispatched to the exe
+    assert fake_rust == []
 
 
-def test_train_auto_stage1_downgrades_to_python(fake_rust):
-    # rust resolved via auto + stage 1: silently falls back to the python
-    # paths (which do support stage 1), announced with a reason event — the
-    # rust announcement itself still fired first
+def test_train_auto_normal_downgrades_to_python(fake_rust):
+    # rust resolved via auto + normal: silently falls back to Python with a
+    # reason event after the rust announcement fires first.
     events = []
     model = alphazero.train(
         alphazero.TrainCfg(
@@ -384,22 +418,23 @@ def test_train_auto_stage1_downgrades_to_python(fake_rust):
             save=False,
             quiet=True,
             replay_cap=10,
-            stage=1,
+            game_type="normal",
+            eval_ai="Random",
             selfplay_engine="auto",
             round_games=2,
         ),
         hooks=alphazero.TrainHooks(on_event=events.append),
     )
     assert model is not None
-    assert fake_rust == []  # the round loop never dispatched to the exe
+    assert fake_rust == []
     engines = [e for e in events if e["type"] == "selfplay_engine"]
     assert engines[0] == {"type": "selfplay_engine", "engine": "rust", "workers": 1}
     assert engines[1] == {
         "type": "selfplay_engine",
         "engine": "python",
-        "reason": "stage/value_target unsupported by rust path",
+        "reason": "game_type/stage/value_target unsupported by rust path",
     }
-    assert [e["game"] for e in events if e["type"] == "game"] == [1, 2]  # python path ran
+    assert [e["game"] for e in events if e["type"] == "game"] == [1, 2]
 
 
 def test_auto_downgrades_to_python_without_exe(monkeypatch):

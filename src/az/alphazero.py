@@ -702,7 +702,7 @@ def self_play_game(
             # native C tree search runs it ~37x faster; root stats
             # carry (move, visits, wins, mover) exactly like MCTSNode.
             from engines import cengine as _ce
-            from engines.ai import _c_search_opts
+            from engines.cengine import _c_search_opts
 
             root_mv, stats, _tree = _ce.mcts_search(game, sims, opts=_c_search_opts())
             if stats:
@@ -1082,15 +1082,20 @@ def train(cfg, ctx=None, hooks=None):
         )
     if on_event:
         on_event({"type": "selfplay_engine", "engine": engine, "workers": workers})
-    # the exe only does stage-2 root-mean self-play; asking for rust with
-    # anything else is a caller error, auto/downgrade falls back and announces it.
-    if engine == "rust" and (stage != 2 or value_target != "root_mean"):
+    # sba_selfplay supports both stage 1 (pure C MCTS) and stage 2 (network)
+    # on Ultimate boards with root_mean or terminal value targets; only Normal
+    # or unknown combinations reject/downgrade.
+    rust_unsupported = (
+        game_type != "ultimate"
+        or stage not in (1, 2)
+        or value_target not in ("root_mean", "terminal")
+    )
+    if engine == "rust" and rust_unsupported:
         if selfplay_engine == "rust":
             raise ValueError(
-                "--selfplay-engine rust is incompatible with --stage %d / "
-                "--value-target %s: the exe always plays network self-play "
-                "with root-mean z (use the python engine, or stage 2 + "
-                "root_mean)" % (stage, value_target)
+                "--selfplay-engine rust is incompatible with --game-type %s / "
+                "--stage %d / --value-target %s (rust exe supports ultimate "
+                "stage 1-2 with root_mean or terminal)" % (game_type, stage, value_target)
             )
         engine = "python"
         if on_event:
@@ -1098,7 +1103,7 @@ def train(cfg, ctx=None, hooks=None):
                 {
                     "type": "selfplay_engine",
                     "engine": "python",
-                    "reason": "stage/value_target unsupported by rust path",
+                    "reason": "game_type/stage/value_target unsupported by rust path",
                 }
             )
 
@@ -1224,10 +1229,15 @@ def train(cfg, ctx=None, hooks=None):
                 # this round interpolate to the same end temperature)
                 temp_end = max(TEMP_MIN, 1.0 - (r_end - 1) / games)
                 out_dir = writable_path(tempfile.mkdtemp(prefix=f"selfplay-r{it}-", dir=logs_dir))
-                weights_path = writable_path(os.path.join(out_dir, "weights.safetensors"))
+                weights_path = (
+                    writable_path(os.path.join(out_dir, "weights.safetensors"))
+                    if use_network
+                    else None
+                )
                 retry_dir = out_dir + "-retry"
                 try:
-                    export_safetensors(model, weights_path)
+                    if use_network:
+                        export_safetensors(model, weights_path)
                     round_args = rustselfplay.RoundArgs(
                         weights_path=weights_path,
                         out_dir=out_dir,
@@ -1243,6 +1253,13 @@ def train(cfg, ctx=None, hooks=None):
                         temp_end=temp_end,
                         temp_min=TEMP_MIN,
                         dirichlet_eps=dirichlet_eps,
+                        mode="network" if use_network else "pure-mcts",
+                        value_target=value_target,
+                        uct_c=float(config.cfg_engine("uct_c", 1.4)),
+                        dynamic_uct=bool(config.cfg_engine("dynamic_uct", True)),
+                        rollout_heuristic=bool(config.cfg_engine("rollout_heuristic", True)),
+                        symmetry=bool(config.cfg_engine("symmetry", True)),
+                        use_pattern=bool(config.cfg_engine("c_rollout_pattern", False)),
                     )
                     res = rustselfplay.run_round(
                         round_args,

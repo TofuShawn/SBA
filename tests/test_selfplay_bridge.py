@@ -16,6 +16,8 @@ import subprocess
 import threading
 import time
 
+import pytest
+
 from az import rustselfplay
 from config import MP_GAME_TIMEOUT
 
@@ -301,6 +303,50 @@ def test_run_round_spawns_argv_list(tmp_path):
     assert proc.kwargs["stderr"] is subprocess.PIPE
     assert proc.kwargs["text"] is True
     assert proc.kwargs.get("shell", False) is False  # shell=False discipline
+
+
+def test_build_round_cmd_pure_mcts_and_terminal(tmp_path):
+    rargs = rustselfplay.RoundArgs(
+        weights_path=None,
+        out_dir=str(tmp_path),
+        games=4,
+        sims=50,
+        threads=2,
+        seed_base=10,
+        temp_start=1.0,
+        temp_end=0.5,
+        mode="pure-mcts",
+        value_target="terminal",
+        uct_c=1.8,
+        dynamic_uct=False,
+        rollout_heuristic=False,
+        symmetry=False,
+        use_pattern=True,
+    )
+    cmd = rustselfplay.build_round_cmd(rargs)
+    assert "--weights" not in cmd
+    pairs = dict(zip(cmd[::2], cmd[1::2], strict=True))
+    assert pairs["--mode"] == "pure-mcts"
+    assert pairs["--value-target"] == "terminal"
+    assert pairs["--uct-c"] == "1.8"
+    assert pairs["--dynamic-uct"] == "false"
+    assert pairs["--rollout-heuristic"] == "false"
+    assert pairs["--symmetry"] == "false"
+    assert pairs["--use-pattern"] == "true"
+
+    with pytest.raises(ValueError, match="weights_path"):
+        rustselfplay.build_round_cmd(
+            rustselfplay.RoundArgs(
+                weights_path=None,
+                out_dir=str(tmp_path),
+                games=1,
+                sims=4,
+                threads=1,
+                seed_base=0,
+                temp_start=1.0,
+                temp_end=1.0,
+            )
+        )
 
 
 # -----------------------------------------------------------------------
