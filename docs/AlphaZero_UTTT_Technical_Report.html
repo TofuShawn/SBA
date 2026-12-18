@@ -1004,7 +1004,7 @@ p(a) \propto N(s,a)^{1/\tau}
             # native C tree search runs it ~37x faster; root stats
             # carry (move, visits, wins, mover) exactly like MCTSNode.
             from engines import cengine as _ce
-            from engines.ai import _c_search_opts
+            from engines.cengine import _c_search_opts
 
             root_mv, stats, _tree = _ce.mcts_search(game, sims, opts=_c_search_opts())
             if stats:
@@ -1112,7 +1112,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1499–1588 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1516–1605 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))

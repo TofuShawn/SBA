@@ -237,9 +237,10 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
                                               都在 bin/sba_engine 原生庫（約 37 倍；由
                                               src/tools/build.py 構建；缺失則只剩
                                               Random/Basic 可用）
-    src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：wave 搜尋、
-                                              批次 burn 推論、safetensors 記錄；並已靜態
-                                              連結 src/engines/*.c（c_engines.rs）
+    src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：含二階段 wave 搜尋／
+                                              批次 burn 推論與一階段純 C MCTS（`--mode
+                                              pure-mcts`）、safetensors 記錄；並靜態連結
+                                              src/engines/*.c（`c_engines.rs`）
                             > src/az/rustinfer.py     常駐 `sba_debug serve` 橋接：
                                               讀 .safetensors 免 torch 對弈與 UI 熱力圖
     src/sba-game (Rust) --- > src/az/rustbridge.py  狀態層（D48）：

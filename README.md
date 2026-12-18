@@ -267,9 +267,10 @@ temp directory** (the same path guard covers config saves).
                                               full MCTS tree, rollouts and the minimax
                                               family live in bin/sba_engine.dll (~37x; built via
                                               src/tools/build.py)
-    src/sba-core (Rust) --- > src/az/rustselfplay.py  self-play exe (D55-D59): wave search,
-                                              batched burn inference, safetensors records;
-                                              statically links src/engines/*.c (c_engines.rs)
+    src/sba-core (Rust) --- > src/az/rustselfplay.py  self-play exe (D55-D59): stage-2 wave search +
+                                              batched burn inference and stage-1 C MCTS (`--mode
+                                              pure-mcts`), safetensors records; links
+                                              src/engines/*.c statically (`c_engines.rs`)
                             > src/az/rustinfer.py     persistent `sba_debug serve` bridge:
                                               torch-free play & UI priors over .safetensors
     src/sba-game (Rust) --- > src/az/rustbridge.py  state layer (D48):
