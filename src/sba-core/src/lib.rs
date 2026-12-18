@@ -6,6 +6,7 @@
 //! (batched inference), search.rs (re-export shim). Bins: bench_burn, sba_selfplay,
 //! sba_debug.
 
+pub mod c_engines;
 pub mod net;
 pub mod records;
 pub mod runner;

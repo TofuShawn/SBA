@@ -302,6 +302,36 @@ impl SbaGame {
         }
     }
 
+    /// Pack into the C search engine layout: `(cells[81], macro[9], player, active)`
+    /// with `player` 1=X / 2=O and `macro` 0=open / 1=X / 2=O / 3=draw.
+    pub fn to_c_parts(&self) -> ([i32; 81], [i32; 9], i32, i32) {
+        let mut cells = [0i32; 81];
+        for (k, slot) in cells.iter_mut().enumerate() {
+            let (m, i) = (k / 9, k % 9);
+            *slot = if self.px[m] >> i & 1 != 0 {
+                1
+            } else if self.po[m] >> i & 1 != 0 {
+                2
+            } else {
+                0
+            };
+        }
+        let mut mac = [0i32; 9];
+        for (m, slot) in mac.iter_mut().enumerate() {
+            *slot = if self.mx >> m & 1 != 0 {
+                1
+            } else if self.mo >> m & 1 != 0 {
+                2
+            } else if self.px[m] | self.po[m] == FULL9 {
+                3
+            } else {
+                0
+            };
+        }
+        let player = if self.current == 0 { 1 } else { 2 };
+        (cells, mac, player, self.active)
+    }
+
     /// The 4x9x9 encode tensor (324 floats, row-major, the layout
     /// alphazero.encode defines): plane 0 = X marks, plane 1 = O marks,
     /// plane 2 = 1.0 when X to move, plane 3 = the active macro block
@@ -500,32 +530,12 @@ pub extern "C" fn sba_game_serialize(
         return -1;
     }
     with_live_ref(g, -1, |game| {
-        for k in 0..81usize {
-            let (m, i) = (k / 9, k % 9);
-            let v = if game.px[m] >> i & 1 != 0 {
-                1
-            } else if game.po[m] >> i & 1 != 0 {
-                2
-            } else {
-                0
-            };
-            unsafe { *out_cells.add(k) = v };
-        }
-        for m in 0..9usize {
-            let v = if game.mx >> m & 1 != 0 {
-                1
-            } else if game.mo >> m & 1 != 0 {
-                2
-            } else if game.px[m] | game.po[m] == FULL9 {
-                3
-            } else {
-                0
-            };
-            unsafe { *out_macro.add(m) = v };
-        }
+        let (cells, mac, player, active) = game.to_c_parts();
         unsafe {
-            *out_player = if game.current == 0 { 1 } else { 2 };
-            *out_active = game.active;
+            std::ptr::copy_nonoverlapping(cells.as_ptr(), out_cells, 81);
+            std::ptr::copy_nonoverlapping(mac.as_ptr(), out_macro, 9);
+            *out_player = player;
+            *out_active = active;
         }
         OK
     })
