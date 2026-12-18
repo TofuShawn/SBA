@@ -145,3 +145,28 @@ def test_ikb_board_layers_read_on_white_paper():
         assert img.pixelColor(px, int(frame.top()) + 5) == QColor(ikb["active_outline"])
     finally:
         qtui.PAL = saved
+
+
+def test_switch_page_after_fade_finishes_does_not_crash(monkeypatch):
+    """Regression: finished page-fade animations must not self-delete while still
+    referenced by MainWindow._page_anim (RuntimeError on subsequent show_menu)."""
+    app = _qapp()
+    from PySide6.QtCore import QElapsedTimer
+
+    from ui import qtui
+
+    monkeypatch.setattr(qtui, "anim_enabled", lambda: True)
+    win = qtui.MainWindow()
+    try:
+        win._switch_page(win.game_page)
+        timer = QElapsedTimer()
+        timer.start()
+        while win._page_anim is not None and win._page_anim.state() and timer.elapsed() < 2000:
+            app.processEvents()
+        # Drain deferred events too so any DeleteWhenStopped would have freed C++ ptr
+        app.processEvents()
+        win.show_menu()
+        app.processEvents()
+        assert win.stack.currentWidget() is win.menu_page
+    finally:
+        win.close()

@@ -37,7 +37,6 @@ try:
         QThread,
         QTimer,
         QVariantAnimation,
-        QAbstractAnimation,
         Signal,
     )
     from PySide6.QtGui import (
@@ -3459,10 +3458,15 @@ class MainWindow(QMainWindow):
 
     def _switch_page(self, page):
         """Fade the page in (instant when Reduce Motion is enabled)."""
+        prev_page = self.stack.currentWidget()
         prev_anim = getattr(self, "_page_anim", None)
+        self._page_anim = None
         if prev_anim is not None:
-            prev_anim.stop()
-            self._page_anim = None
+            if prev_anim.state() != QPropertyAnimation.Stopped:
+                prev_anim.stop()
+            prev_anim.deleteLater()
+        if prev_page is not None and prev_page is not page:
+            prev_page.setGraphicsEffect(None)
         self.stack.setCurrentWidget(page)
         if not anim_enabled():
             page.setGraphicsEffect(None)
@@ -3477,7 +3481,7 @@ class MainWindow(QMainWindow):
             lambda: page.setGraphicsEffect(None) if page.graphicsEffect() is effect else None
         )
         self._page_anim = anim
-        anim.start(QAbstractAnimation.DeleteWhenStopped)
+        anim.start()
 
 
 def main(argv=None):
