@@ -58,9 +58,12 @@ docs/static-build/node_modules/
 docs/share/
 docs/static/
 
-# Skill-workflow artifacts (brainstorming/SDD) stay local — the canonical
-# engineering record is docs/decisions.md; forced adds land here on purpose.
+# Skill-workflow artifacts (brainstorming/SDD) & local research/canvas drafts
+# stay local — the canonical engineering record is docs/decisions.md; forced
+# adds land here on purpose.
 docs/superpowers/
+docs/canvases/
+docs/research/
 
 # Local scratch (ad-hoc scripts, screenshots) — never repository content
 .tmp/
