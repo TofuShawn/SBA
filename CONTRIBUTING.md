@@ -38,7 +38,8 @@ first.
 5. **Keep technical report citations intact**: If you change line numbers inside
    code spans quoted by `docs/AlphaZero_UTTT_Technical_Report.html`, update
    the matching references and verify with
-   `python docs/static-build/check-report.py`.
+   `python docs/static-build/check-report.py` and
+   `python docs/static-build/check-report-blocks.py`.
 
 ## Checks Before Submitting
 
