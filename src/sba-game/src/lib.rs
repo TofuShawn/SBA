@@ -99,7 +99,7 @@ const LINES: [[usize; 3]; 8] = [
 
 /// The authoritative state (an opaque handle from the Python side).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SbaGame {
     px: [u16; 9], // X marks per micro board (bits 0..8)
     po: [u16; 9], // O marks per micro board
@@ -267,6 +267,39 @@ impl SbaGame {
     /// The macro the reply is routed into; -1 = free choice.
     pub fn active(&self) -> i32 {
         self.active
+    }
+
+    /// If `target` adds at most one X mark and one O mark without removing
+    /// any existing marks, return the move code (`m*9+i`) that `self.current`
+    /// plays next to advance toward `target` (or `None` otherwise / if equal).
+    pub fn step_toward(&self, target: &SbaGame) -> Option<i32> {
+        let mut added_x = 0u32;
+        let mut added_o = 0u32;
+        let mut x_move = None;
+        let mut o_move = None;
+        for m in 0..9usize {
+            if (self.px[m] & !target.px[m]) != 0 || (self.po[m] & !target.po[m]) != 0 {
+                return None;
+            }
+            let dx = target.px[m] & !self.px[m];
+            let d_o = target.po[m] & !self.po[m];
+            added_x += dx.count_ones();
+            added_o += d_o.count_ones();
+            if added_x > 1 || added_o > 1 {
+                return None;
+            }
+            if dx != 0 {
+                x_move = Some((m as i32) * 9 + dx.trailing_zeros() as i32);
+            }
+            if d_o != 0 {
+                o_move = Some((m as i32) * 9 + d_o.trailing_zeros() as i32);
+            }
+        }
+        if self.current == 0 {
+            x_move
+        } else {
+            o_move
+        }
     }
 
     /// The 4x9x9 encode tensor (324 floats, row-major, the layout

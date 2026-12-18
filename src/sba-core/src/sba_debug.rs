@@ -137,7 +137,7 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
 
     let (model, device, _channels, _blocks) = load_worker_model(weights);
 
-    let (mut handle, _stats) = worker::spawn(model, device);
+    let mut eval = worker::DirectEvaluator::new(model, device);
     let limits = search::SearchLimits {
         sims,
         c_puct: 1.5,
@@ -145,7 +145,7 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
         batch_size,
     };
     let mut rng = rand::rngs::StdRng::seed_from_u64(0); // unused at eps 0.0
-    let (counts, value) = search::search_position(game, &mut handle, &limits, &mut rng)
+    let (counts, value) = search::search_position(game, &mut eval, &limits, &mut rng)
         .unwrap_or_else(|e| fail(&format!("search failed: {e}")));
     let counts: serde_json::Map<String, serde_json::Value> = counts
         .into_iter()
@@ -202,7 +202,8 @@ fn game_from_json(v: &serde_json::Value) -> Result<sba_game::SbaGame, String> {
 
 fn handle_serve_request(
     req: &serde_json::Value,
-    handle: &mut worker::WorkerHandle,
+    eval: &mut dyn search::Evaluator,
+    cache: &mut Option<search::SearchCache>,
 ) -> Result<serde_json::Value, String> {
     let op = req
         .get("op")
@@ -210,9 +211,13 @@ fn handle_serve_request(
         .ok_or_else(|| String::from("missing 'op'"))?;
     match op {
         "ping" => Ok(serde_json::json!({ "ok": true })),
+        "reset" => {
+            *cache = None;
+            Ok(serde_json::json!({ "ok": true }))
+        }
         "priors" => {
             let game = game_from_json(req)?;
-            let priors = search::policy_priors(&game, handle)?;
+            let priors = search::policy_priors(&game, eval)?;
             let serialized = priors.map(|items| {
                 items
                     .into_iter()
@@ -256,7 +261,12 @@ fn handle_serve_request(
                 .and_then(|x| x.as_u64())
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(100);
+            let tree_reuse = req
+                .get("tree_reuse")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(true);
             if sims == 0 {
+                *cache = None;
                 let mv = game.legal().into_iter().next();
                 return Ok(serde_json::json!({
                     "ok": true,
@@ -272,10 +282,24 @@ fn handle_serve_request(
                 batch_size,
             };
             let mut rng = rand::rngs::StdRng::seed_from_u64(0);
-            let (stats, value) = search::search_position_full(game, handle, &limits, &mut rng)?;
-            let mv =
-                search::best_move_from_children(&stats, sims, min_visit_floor, min_visit_divisor)
-                    .or_else(|| game.legal().into_iter().next());
+            let (stats, value, effective_budget) = if tree_reuse {
+                let (stats, value, next_cache) =
+                    search::search_position_cached(game, cache.as_ref(), eval, &limits, &mut rng)?;
+                let visits = next_cache.root_visits().round().max(1.0) as u32;
+                *cache = Some(next_cache);
+                (stats, value, sims.max(visits))
+            } else {
+                *cache = None;
+                let (stats, value) = search::search_position_full(game, eval, &limits, &mut rng)?;
+                (stats, value, sims)
+            };
+            let mv = search::best_move_from_children(
+                &stats,
+                effective_budget,
+                min_visit_floor,
+                min_visit_divisor,
+            )
+            .or_else(|| game.legal().into_iter().next());
             let counts = stats
                 .into_iter()
                 .map(|c| serde_json::json!([c.move_code, c.visits]))
@@ -293,7 +317,8 @@ fn handle_serve_request(
 
 fn cmd_serve(weights: &std::path::Path) {
     let (model, device, channels, blocks) = load_worker_model(weights);
-    let (mut handle, _stats) = worker::spawn(model, device);
+    let mut eval = worker::DirectEvaluator::new(model, device);
+    let mut cache: Option<search::SearchCache> = None;
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     let ready = serde_json::json!({
@@ -312,7 +337,7 @@ fn cmd_serve(weights: &std::path::Path) {
             continue;
         }
         let resp = match serde_json::from_str::<serde_json::Value>(trimmed) {
-            Ok(req) => match handle_serve_request(&req, &mut handle) {
+            Ok(req) => match handle_serve_request(&req, &mut eval, &mut cache) {
                 Ok(v) => v,
                 Err(msg) => serde_json::json!({ "ok": false, "error": msg }),
             },
