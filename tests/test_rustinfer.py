@@ -97,19 +97,24 @@ def test_rustinfer_client_search_and_priors(tmp_path):
         [
             {"ok": True, "move": 40, "value": 0.25, "counts": [[40, 12.0]]},
             {"ok": True, "priors": [[40, 0.75], [41, 0.25]]},
+            {"ok": True},
         ]
     )
     client = rustinfer.RustInferClient(str(w), exe="/fake/sba_debug", popen=lambda *a, **k: proc)
     try:
         g = RustUltimateGame()
-        assert client.search(g, sims=20) == (4, 4)
+        assert client.search(g, sims=20, tree_reuse=False) == (4, 4)
         assert proc.calls[0]["op"] == "search"
         assert proc.calls[0]["sims"] == 20
+        assert proc.calls[0]["tree_reuse"] is False
         assert len(proc.calls[0]["px"]) == 9
 
         priors = client.policy_priors(g)
         assert priors == {(4, 4): 0.75, (4, 5): 0.25}
         assert proc.calls[1]["op"] == "priors"
+
+        client.reset_tree()
+        assert proc.calls[2]["op"] == "reset"
     finally:
         client.close()
 

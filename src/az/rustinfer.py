@@ -17,7 +17,7 @@ import subprocess
 import threading
 
 from az import rustselfplay
-from config import MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, ROOT
+from config import MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, ROOT, cfg_engine
 
 _MODEL_STEMS = {"normal": "az_normal", "ultimate": "az_ultimate"}
 _READY_TIMEOUT = 30.0
@@ -166,8 +166,9 @@ class RustInferClient:
                 raise RuntimeError(f"Rust inference error: {err}")
             return resp
 
-    def search(self, game, sims=800, c_puct=1.5, batch_size=256):
+    def search(self, game, sims=800, c_puct=1.5, batch_size=256, tree_reuse=None):
         """Return best move ``(m, i)`` from deterministic wave MCTS, or None."""
+        reuse = bool(cfg_engine("tree_reuse")) if tree_reuse is None else bool(tree_reuse)
         payload = _board_payload(game)
         payload.update(
             {
@@ -177,10 +178,15 @@ class RustInferClient:
                 "batch_size": int(batch_size),
                 "min_visit_floor": int(MIN_VISIT_FLOOR),
                 "min_visit_divisor": int(MIN_VISIT_DIVISOR),
+                "tree_reuse": reuse,
             }
         )
         mv = self.request(payload).get("move")
         return None if mv is None else (int(mv) // 9, int(mv) % 9)
+
+    def reset_tree(self):
+        """Drop any cached search tree in the worker without respawning it."""
+        self.request({"op": "reset"})
 
     def policy_priors(self, game):
         """Return ``{(m, i): prob}`` over legal moves, or None."""
