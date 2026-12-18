@@ -96,6 +96,7 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
 - `src/tools/`: Build script (`build.py`) and benchmark/parity/golden harnesses
 - `tests/`: Pytest suite (native-library tests skip cleanly when binaries are
   not built)
-- `docs/`: Decision log (`decisions.md`), environment guides (`rocm-wsl2.md`),
-  release notes (`releases/`), and technical report
+- `docs/`: Decision log (`decisions.md`), future engineering proposals (`PROPOSAL.md`),
+  environment guides (`rocm-wsl2.md`), release notes (`releases/`), and technical
+  report
 - `logs/`: Gitignored scratch outputs and benchmark logs

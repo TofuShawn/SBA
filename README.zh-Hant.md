@@ -421,8 +421,8 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 - MathJax 3（Apache-2.0，建置期 SVG）
 
 **工程記錄**——`docs/decisions.md`（決策記錄）、`docs/development.md`、
-`CONTRIBUTING.md`、`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是專案的技術記錄，
-隨程式碼以 **GPL-3.0-or-later** 授權。
+`docs/PROPOSAL.md`、`CONTRIBUTING.md`、`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——
+是專案的技術記錄，隨程式碼以 **GPL-3.0-or-later** 授權。
 
 **訓練出的模型權重**——`.pt` 與 `.safetensors` 格式的權重檔，發佈
 以 **Apache License 2.0** 授權。

@@ -469,9 +469,9 @@ TofuShawn, *SBA — Basically Awful*. Embedded components keep their own license
 (BSD-3-Clause), MathJax 3 (Apache-2.0, build-time SVG).
 
 **Engineering records** — `docs/decisions.md` (the decision log),
-`docs/development.md`, `CONTRIBUTING.md`, `docs/releases/*.md` and
-`docs/rocm-wsl2.md` — are technical records of a GPL project and stay under
-**GPL-3.0-or-later** with the code.
+`docs/development.md`, `docs/PROPOSAL.md`, `CONTRIBUTING.md`,
+`docs/releases/*.md` and `docs/rocm-wsl2.md` — are technical records of a
+GPL project and stay under **GPL-3.0-or-later** with the code.
 
 **Trained model weights** — `.pt` and `.safetensors` weight files, if and
 when they are published, are released under the **Apache License 2.0**; the
