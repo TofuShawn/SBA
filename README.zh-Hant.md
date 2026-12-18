@@ -206,7 +206,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
   |   派發、AlphaZero 橋、快取重置                         |
   |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）：     |
   |   src/config.py            ROOT、config.toml、路徑防護 |
-  |   src/engines/cbridge.py   ctypes 邊界（即 DLL）       |
+  |   src/engines/cengine.py   ctypes 邊界（即 DLL）       |
   |   src/analysis/books.py    Basic 啟發式 + 開局書       |
   |   src/analysis/tablebase.py  Normal 求解 + Solver     |
   |   src/analysis/analysis.py  助手 + 勝率               |
@@ -232,13 +232,14 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 
   側掛（不屬於任何層——從側面載入）
     config.toml -------------- > src/config.py  全部引擎開關 + session 預設（D11）
-    src/engines/cengine.py + dll > src/engines/cbridge.py  C 後端（D25-D30, D37）：
+    src/engines/*.c + dll --- > src/engines/cengine.py  C 後端（D25-D30, D37）：
                                               完整 MCTS 樹、rollout、minimax 家族
                                               都在 bin/sba_engine 原生庫（約 37 倍；由
                                               src/tools/build.py 構建；缺失則只剩
                                               Random/Basic 可用）
     src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：wave 搜尋、
-                                              批次 burn 推論、safetensors 記錄
+                                              批次 burn 推論、safetensors 記錄；並已靜態
+                                              連結 src/engines/*.c（c_engines.rs）
                             > src/az/rustinfer.py     常駐 `sba_debug serve` 橋接：
                                               讀 .safetensors 免 torch 對弈與 UI 熱力圖
     src/sba-game (Rust) --- > src/az/rustbridge.py  狀態層（D48）：
@@ -253,7 +254,7 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 
 - **[1] `src/core/game.py`**：先讀 `UltimateGame` 的「落子位置決定對手下一步
   macro」強制路由——整個專案的規則核心。
-- **[2] `src/engines/ai.py`（門面）**：引擎分居 `engines/cbridge.py`
+- **[2] `src/engines/ai.py`（門面）**：引擎分居 `engines/cengine.py`
   （C 邊界）/ `analysis/tablebase.py` / `analysis/analysis.py` /
   `analysis/books.py`；按 `get_basic_move` → `minimax_*`（C 後端）→
   `analyze_position` 的順序跳讀；MCTS 家族的 python 樹已隨移除專案退役。

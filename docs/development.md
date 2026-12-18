@@ -79,9 +79,9 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
 ## Repository Layout
 
 - `src/core/`: Normal 3×3 game rules and constants (`game.py`)
-- `src/engines/`: Engine dispatch facade (`ai.py`), ctypes bindings (`cbridge.py`,
-  `cengine.py`), and C search backends (`sba_*.c`, `sba_ultt.h`) compiled into
-  `bin/sba_engine.dll`/`.so`
+- `src/engines/`: Engine dispatch facade (`ai.py`), unified C ctypes bridge
+  (`cengine.py`), and C search backends (`sba_*.c`, `sba_ultt.h`) compiled into
+  `bin/sba_engine.dll`/`.so` and statically linked into `sba-core`
 - `src/az/`: AlphaZero training/self-play (`alphazero.py`), Rust self-play runner
   (`rustselfplay.py`), persistent Rust inference client (`rustinfer.py`), and
   ctypes state wrapper (`rustbridge.py`) for `bin/sba_game.dll`/`.so`

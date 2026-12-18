@@ -237,7 +237,7 @@ temp directory** (the same path guard covers config saves).
   |   engine modules (the native C engine IS the search  |
   |   backend — the python trees retired):               |
   |   src/config.py            ROOT, config.toml, guard  |
-  |   src/engines/cbridge.py   ctypes boundary (the DLL) |
+  |   src/engines/cengine.py   ctypes boundary (the DLL) |
   |   src/analysis/books.py    Basic heuristic + books   |
   |   src/analysis/tablebase.py  Normal solve + Solver   |
   |   src/analysis/analysis.py  assistant + win rates    |
@@ -263,12 +263,13 @@ temp directory** (the same path guard covers config saves).
 
   SIDE CAR (no layer — loads in from the side)
     config.toml -------------- > src/config.py  every engine switch + session defaults (D11)
-    src/engines/cengine.py + dll > src/engines/cbridge.py  C backends (D25-D30, D37):
+    src/engines/*.c + dll --- > src/engines/cengine.py  C backends (D25-D30, D37):
                                               full MCTS tree, rollouts and the minimax
                                               family live in bin/sba_engine.dll (~37x; built via
                                               src/tools/build.py)
     src/sba-core (Rust) --- > src/az/rustselfplay.py  self-play exe (D55-D59): wave search,
-                                              batched burn inference, safetensors records
+                                              batched burn inference, safetensors records;
+                                              statically links src/engines/*.c (c_engines.rs)
                             > src/az/rustinfer.py     persistent `sba_debug serve` bridge:
                                               torch-free play & UI priors over .safetensors
     src/sba-game (Rust) --- > src/az/rustbridge.py  state layer (D48):
@@ -285,7 +286,7 @@ Reading-route highlights:
 - **[1] `src/core/game.py`** — start with `UltimateGame`'s "the played cell
   routes the opponent into that macro" rule; the rules core of the project.
 - **[2] `src/engines/ai.py` (facade)** — the engines live across
-  `engines/cbridge.py` (the C boundary) / `analysis/tablebase.py` /
+  `engines/cengine.py` (the C boundary) / `analysis/tablebase.py` /
   `analysis/analysis.py` / `analysis/books.py`; skim in the order
   `get_basic_move` → `minimax_*` (the C backends) → `analyze_position`.
   The MCTS-family python trees retired with the removal project.
