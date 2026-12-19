@@ -66,11 +66,16 @@ from config import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_C_PUCT,
     DEFAULT_DIRICHLET_EPS,
+    DEFAULT_EVAL_AZ_SIMS,
+    DEFAULT_EVAL_OPENING_PLIES,
+    DEFAULT_EVAL_SIMS,
+    DEFAULT_TEMP_MOVES,
     MIN_VISIT_DIVISOR,
     MIN_VISIT_FLOOR,
     TEMP_MIN,
     VALUE_TARGETS,
     normalize_value_target,
+    sampling_temp,
     temp_at_game,
     writable_path,
 )
@@ -736,9 +741,11 @@ def self_play_game(
     temp,
     dirichlet_eps=DIRICHLET_EPS,
     value_target="root_mean",
+    temp_moves=0,
 ):
     game = make_game_fn()
     states, targets, players, values = [], [], [], []
+    ply = 0
     while not game.is_over():
         legal = game.legal_moves()
         root, counts = mcts_search(
@@ -750,8 +757,9 @@ def self_play_game(
         # Standard AlphaZero: train on raw visit proportions (temp=1.0); apply
         # sampling temperature ONLY when selecting the move to play.
         target_p = n / n.sum()
-        if temp > 0.01:
-            sample_p = n ** (1.0 / temp)
+        eff_temp = sampling_temp(ply, temp, temp_moves, TEMP_MIN)
+        if eff_temp > 0.01:
+            sample_p = n ** (1.0 / eff_temp)
             sample_p = sample_p / sample_p.sum()
         else:
             sample_p = np.zeros_like(n)
@@ -765,6 +773,7 @@ def self_play_game(
         values.append(value)
         idx = int(np.random.choice(len(legal), p=sample_p))
         apply_move(game, legal[idx])
+        ply += 1
     result = game.result()
     if value_target == "root_mean":
         zs = list(values)
@@ -813,6 +822,7 @@ def _mp_play_game(
     games,
     game_type,
     value_target,
+    temp_moves=0,
 ):
     model = AZNet(size, channels, blocks).to(DEVICE)
     model.load_state_dict(weights)
@@ -826,6 +836,7 @@ def _mp_play_game(
             temp,
             dirichlet_eps,
             value_target=value_target,
+            temp_moves=temp_moves,
         )
         _MP_RESULTS_Q.put((idx, (states, targets, zs)))
     except Exception as e:  # noqa: BLE001 - keep the run alive
@@ -973,6 +984,9 @@ def train(cfg, ctx=None, hooks=None):
         save_path,
         eval_ai,
         eval_sims,
+        eval_az_sims,
+        eval_opening_plies,
+        temp_moves,
         csv_path,
         selfplay_engine,
         selfplay_exe,
@@ -1004,6 +1018,9 @@ def train(cfg, ctx=None, hooks=None):
         cfg.save_path,
         cfg.eval_ai,
         cfg.eval_sims,
+        cfg.eval_az_sims,
+        cfg.eval_opening_plies,
+        cfg.temp_moves,
         cfg.csv_path,
         cfg.selfplay_engine,
         cfg.selfplay_exe,
@@ -1076,19 +1093,41 @@ def train(cfg, ctx=None, hooks=None):
             progress.start()
             task = progress.add_task(f"train {game_type} @ {sims} sims/move", total=games)
 
+    def _make_eval_openings():
+        # Fixed seed so every eval checkpoint across the run faces the exact
+        # same paired openings (cuts variance vs unseeded empty-board repeats).
+        rng = random.Random(2026)
+        openings = []
+        for _ in range(eval_games):
+            g = make_game_fn()
+            seq = []
+            for _p in range(max(0, eval_opening_plies)):
+                if g.is_over():
+                    break
+                mv = rng.choice(g.legal_moves())
+                seq.append(mv)
+                apply_move(g, mv)
+            openings.append(seq)
+        return openings
+
+    eval_openings = _make_eval_openings()
+
     def evaluate():
-        # in-training gauge: AZ@100 vs a classical MCTS opponent (C tree) —
-        # Random loses its meaning once the network plays at all
+        # in-training gauge: paired openings, same-budget AZ vs eval_ai
         from engines.ai import get_ai_move
 
         wins = draws = losses = 0
-        for _ in range(eval_games):
+        for opening in eval_openings:
             for az_first in (True, False):
                 game = make_game_fn()
+                for mv in opening:
+                    if game.is_over():
+                        break
+                    apply_move(game, mv)
                 while not game.is_over():
                     az_turn = game.current == X if az_first else game.current == O
                     if az_turn:
-                        apply_move(game, alphazero_move(game, model, 100))
+                        apply_move(game, alphazero_move(game, model, eval_az_sims))
                     else:
                         apply_move(game, get_ai_move(game, eval_ai, eval_sims))
                 r = game.result()
@@ -1191,7 +1230,7 @@ def train(cfg, ctx=None, hooks=None):
             if not quiet:
                 line = (
                     "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f (p=%.3f v=%.3f)"
-                    " - %.0fs - AZ@100 vs %s@%d"
+                    " - %.0fs - AZ@%d vs %s@%d (open=%d)"
                     % (
                         it,
                         games,
@@ -1202,8 +1241,10 @@ def train(cfg, ctx=None, hooks=None):
                         total_lp / steps_per_game,
                         total_lv / steps_per_game,
                         el,
+                        eval_az_sims,
                         eval_ai,
                         eval_sims,
+                        eval_opening_plies,
                     )
                 )
                 if progress:
@@ -1211,7 +1252,7 @@ def train(cfg, ctx=None, hooks=None):
                 else:
                     print(
                         "[%s] game %d/%d  win=%d draw=%d loss=%d  loss=%.3f (p=%.3f v=%.3f)  (%.0fs)"
-                        "  [eval: AZ@100 vs %s@%d]"
+                        "  [eval: AZ@%d vs %s@%d open=%d]"
                         % (
                             game_type,
                             it,
@@ -1223,8 +1264,10 @@ def train(cfg, ctx=None, hooks=None):
                             total_lp / steps_per_game,
                             total_lv / steps_per_game,
                             el,
+                            eval_az_sims,
                             eval_ai,
                             eval_sims,
+                            eval_opening_plies,
                         ),
                         flush=True,
                     )
@@ -1304,6 +1347,7 @@ def train(cfg, ctx=None, hooks=None):
                         temp_start=temp_at_game(it - 1, games),
                         temp_end=temp_end,
                         temp_min=TEMP_MIN,
+                        temp_moves=temp_moves,
                         c_puct=DEFAULT_C_PUCT,
                         dirichlet_eps=dirichlet_eps,
                         mode="network" if use_network else "pure-mcts",
@@ -1432,6 +1476,7 @@ def train(cfg, ctx=None, hooks=None):
                     temp,
                     dirichlet_eps,
                     value_target=value_target,
+                    temp_moves=temp_moves,
                 )
                 _absorb_game([(states, targets, zs)], it, temp)
 
@@ -1489,7 +1534,10 @@ class TrainCfg:
     stage: int = 2
     resume: str | None = None
     eval_ai: str = "MCTS"
-    eval_sims: int = 800
+    eval_sims: int = DEFAULT_EVAL_SIMS
+    eval_az_sims: int = DEFAULT_EVAL_AZ_SIMS
+    eval_opening_plies: int = DEFAULT_EVAL_OPENING_PLIES
+    temp_moves: int = DEFAULT_TEMP_MOVES
     csv_path: str | None = None
     selfplay_engine: str = "auto"
     selfplay_exe: str | None = None
@@ -1603,6 +1651,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                 games,
                 game_type,
                 value_target,
+                cfg.temp_moves,
             ),
         )
 
@@ -1844,8 +1893,27 @@ def main(argv=None):
     tr.add_argument(
         "--eval-sims",
         type=int,
-        default=800,
-        help="sim budget of the in-training eval opponent (default: 800)",
+        default=DEFAULT_EVAL_SIMS,
+        help="sim budget of the in-training eval opponent (default: 200)",
+    )
+    tr.add_argument(
+        "--eval-az-sims",
+        type=int,
+        default=DEFAULT_EVAL_AZ_SIMS,
+        help="sim budget of AlphaZero during in-training eval (default: 200)",
+    )
+    tr.add_argument(
+        "--eval-opening-plies",
+        type=int,
+        default=DEFAULT_EVAL_OPENING_PLIES,
+        help="paired random opening plies per eval pair (default: 2, 0=empty board)",
+    )
+    tr.add_argument(
+        "--temp-moves",
+        type=int,
+        default=DEFAULT_TEMP_MOVES,
+        help="per-ply exploration cutoff: sample at temp=1.0 for first N plies "
+        "(default: 16; 0=legacy per-game schedule)",
     )
     tr.add_argument(
         "--csv",
@@ -1983,6 +2051,9 @@ def main(argv=None):
                 save_path=args.model_path,
                 eval_ai=args.eval_ai,
                 eval_sims=args.eval_sims,
+                eval_az_sims=args.eval_az_sims,
+                eval_opening_plies=args.eval_opening_plies,
+                temp_moves=args.temp_moves,
                 csv_path=args.csv,
                 selfplay_engine=args.selfplay_engine,
                 selfplay_exe=args.selfplay_exe,

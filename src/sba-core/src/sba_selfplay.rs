@@ -73,6 +73,10 @@ struct Args {
     temp_end: f32,
     #[arg(long, default_value_t = 0.05)]
     temp_min: f32,
+    /// Per-ply exploration cutoff: sample at temp=1.0 for ply < temp_moves,
+    /// then temp_min (0 keeps legacy per-game temp_start->temp_end).
+    #[arg(long, default_value_t = 0)]
+    temp_moves: usize,
     #[arg(long, default_value_t = 1.4)]
     uct_c: f64,
     #[arg(long, default_value_t = true, action = ArgAction::Set)]
@@ -154,11 +158,13 @@ fn main() {
             &weights_sha,
             None,
             |temp, rng| {
-                search::play_game_pure_mcts(
+                search::play_game_pure_mcts_with_schedule(
                     sba_game::SbaGame::fresh(),
                     args.sims,
                     &c_opts,
                     temp,
+                    args.temp_moves,
+                    args.temp_min,
                     value_target,
                     rng,
                 )
@@ -224,11 +230,13 @@ fn main() {
         Some(&stats),
         |temp, rng| {
             let mut h = handle.clone();
-            search::play_game_with_target(
+            search::play_game_with_schedule(
                 sba_game::SbaGame::fresh(),
                 &mut h,
                 &limits,
                 temp,
+                args.temp_moves,
+                args.temp_min,
                 value_target,
                 rng,
             )

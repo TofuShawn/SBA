@@ -116,6 +116,22 @@ VALUE_TARGET_ALIASES = {"outcome": "terminal"}
 # self-play temperature floor: the campaign schedule max(TEMP_MIN, 1 - i/games)
 # never samples argmax-blurrier than this, on either self-play path.
 TEMP_MIN = 0.05
+# Per-ply opening exploration: sample at temp=1.0 for the first
+# DEFAULT_TEMP_MOVES plies of each game, then drop to TEMP_MIN (0 = legacy
+# per-game schedule).
+DEFAULT_TEMP_MOVES = 16
+# Paired same-budget eval defaults (replace hardcoded AZ@100 vs MCTS@800).
+DEFAULT_EVAL_AZ_SIMS = 200
+DEFAULT_EVAL_SIMS = 200
+DEFAULT_EVAL_OPENING_PLIES = 2
+
+
+def sampling_temp(ply, base_temp, temp_moves=0, temp_min=TEMP_MIN):
+    """Per-ply move-sampling temperature (ply < temp_moves -> 1.0, else temp_min;
+    temp_moves == 0 falls back to the legacy per-game ``base_temp``)."""
+    if temp_moves == 0:
+        return base_temp
+    return 1.0 if ply < temp_moves else temp_min
 
 
 def normalize_value_target(value):

@@ -224,3 +224,31 @@ def test_min_visit_threshold_formula_matches_wave_rs():
         py_thr = max(config.MIN_VISIT_FLOOR, budget // config.MIN_VISIT_DIVISOR)
         rs_thr = max(config.MIN_VISIT_FLOOR, budget // max(1, config.MIN_VISIT_DIVISOR))
         assert py_thr == rs_thr
+
+
+def test_temp_moves_per_ply_contract():
+    runner_rs = (ROOT / "src" / "sba-core" / "src" / "runner.rs").read_text(encoding="utf-8")
+    assert (
+        "pub fn sampling_temp(ply: usize, base_temp: f32, temp_moves: usize, temp_min: f32)"
+        in runner_rs
+    )
+    assert config.sampling_temp(0, 0.2, 0, 0.05) == 0.2
+    assert config.sampling_temp(0, 0.2, 16, 0.05) == 1.0
+    assert config.sampling_temp(15, 0.2, 16, 0.05) == 1.0
+    assert config.sampling_temp(16, 0.2, 16, 0.05) == 0.05
+    # build_round_cmd emits --temp-moves only when nonzero
+    rargs = rustselfplay.RoundArgs(
+        weights_path="w.safetensors",
+        out_dir="out",
+        games=2,
+        sims=10,
+        threads=1,
+        seed_base=0,
+        temp_start=1.0,
+        temp_end=0.5,
+        temp_moves=16,
+    )
+    cmd = rustselfplay.build_round_cmd(rargs)
+    assert "--temp-moves" in cmd
+    assert cmd[cmd.index("--temp-moves") + 1] == "16"
+    assert "--temp-moves" in _rust_long_flags(SELFPLAY_RS)

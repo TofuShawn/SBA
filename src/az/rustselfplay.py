@@ -171,6 +171,7 @@ class RoundArgs:
     temp_start: float
     temp_end: float
     temp_min: float = TEMP_MIN
+    temp_moves: int = 0
     c_puct: float = DEFAULT_C_PUCT
     dirichlet_eps: float = DEFAULT_DIRICHLET_EPS
     game_type: str = "ultimate"
@@ -233,6 +234,8 @@ def build_round_cmd(args):
         "--temp-min",
         f"{args.temp_min:.6f}",
     ]
+    if args.temp_moves:
+        cmd += ["--temp-moves", str(args.temp_moves)]
     if args.start_idx:
         cmd += ["--start-idx", str(args.start_idx)]
     if args.mode != "network":

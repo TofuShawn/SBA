@@ -163,8 +163,21 @@ pub fn play_game(
     play_game_with_target(start, eval, limits, temp, ValueTarget::RootMean, rng)
 }
 
+/// Per-ply move-sampling temperature: `ply < temp_moves` -> `1.0`, else `temp_min`.
+/// When `temp_moves == 0`, preserves the legacy per-game `base_temp`.
+pub fn sampling_temp(ply: usize, base_temp: f32, temp_moves: usize, temp_min: f32) -> f32 {
+    if temp_moves == 0 {
+        base_temp
+    } else if ply < temp_moves {
+        1.0
+    } else {
+        temp_min
+    }
+}
+
 /// One neural self-play game: search `limits.sims` from each position, record
-/// `(planes, target, z)`, sample a move from `target`, and advance until terminal.
+/// `(planes, raw_target, z = _root_value)`, sample a move using `sampling_temp`,
+/// and advance until terminal.
 pub fn play_game_with_target(
     start: SbaGame,
     eval: &mut dyn Evaluator,
@@ -173,11 +186,27 @@ pub fn play_game_with_target(
     value_target: ValueTarget,
     rng: &mut dyn RngCore,
 ) -> Result<GameOutcome, String> {
+    play_game_with_schedule(start, eval, limits, temp, 0, 0.05, value_target, rng)
+}
+
+/// Same as [`play_game_with_target`] with optional per-ply `temp_moves` cutoff.
+#[allow(clippy::too_many_arguments)]
+pub fn play_game_with_schedule(
+    start: SbaGame,
+    eval: &mut dyn Evaluator,
+    limits: &SearchLimits,
+    temp: f32,
+    temp_moves: usize,
+    temp_min: f32,
+    value_target: ValueTarget,
+    rng: &mut dyn RngCore,
+) -> Result<GameOutcome, String> {
     let mut st = start;
     let mut states = Vec::new();
     let mut policy = Vec::new();
     let mut values = Vec::new();
     let mut movers = Vec::new();
+    let mut ply = 0usize;
     while !st.is_over() {
         let (counts, zt) = search_position(st, eval, limits, rng)?;
         if counts.is_empty() {
@@ -186,10 +215,11 @@ pub fn play_game_with_target(
             ));
         }
         let target = distribution(&counts, 1.0);
-        let sample_p = if (temp - 1.0).abs() < 1e-6 {
+        let eff_temp = sampling_temp(ply, temp, temp_moves, temp_min);
+        let sample_p = if (eff_temp - 1.0).abs() < 1e-6 {
             target.clone()
         } else {
-            distribution(&counts, temp)
+            distribution(&counts, eff_temp)
         };
         movers.push(st.current_player());
         states.extend_from_slice(&st.planes());
@@ -199,6 +229,7 @@ pub fn play_game_with_target(
         if st.apply(k / 9, k % 9) != OK {
             return Err(format!("search selected illegal move {k}"));
         }
+        ply += 1;
     }
     Ok(finish_game_outcome(
         &st,
@@ -212,12 +243,27 @@ pub fn play_game_with_target(
 }
 
 /// One stage-1 classical MCTS self-play game via statically linked C search (`sba_mcts.c`),
-/// matching Python's `_CRootView` / `_root_value` and `distribution()` semantics with no network.
+/// matching Python's `_root_value` and `distribution()` semantics with no network.
 pub fn play_game_pure_mcts(
     start: SbaGame,
     sims: u32,
     opts: &CSearchOpts,
     temp: f32,
+    value_target: ValueTarget,
+    rng: &mut dyn RngCore,
+) -> Result<GameOutcome, String> {
+    play_game_pure_mcts_with_schedule(start, sims, opts, temp, 0, 0.05, value_target, rng)
+}
+
+/// Same as [`play_game_pure_mcts`] with optional per-ply `temp_moves` cutoff.
+#[allow(clippy::too_many_arguments)]
+pub fn play_game_pure_mcts_with_schedule(
+    start: SbaGame,
+    sims: u32,
+    opts: &CSearchOpts,
+    temp: f32,
+    temp_moves: usize,
+    temp_min: f32,
     value_target: ValueTarget,
     rng: &mut dyn RngCore,
 ) -> Result<GameOutcome, String> {
@@ -227,6 +273,7 @@ pub fn play_game_pure_mcts(
     let mut policy = Vec::new();
     let mut values = Vec::new();
     let mut movers = Vec::new();
+    let mut ply = 0usize;
     while !st.is_over() {
         let seed = rng.next_u64() | 1;
         let (_best, stats, _tree) = c_mcts_search(&st, sims_i32, seed, opts, None)
@@ -252,10 +299,11 @@ pub fn play_game_pure_mcts(
             0.0
         };
         let target = distribution(&counts, 1.0);
-        let sample_p = if (temp - 1.0).abs() < 1e-6 {
+        let eff_temp = sampling_temp(ply, temp, temp_moves, temp_min);
+        let sample_p = if (eff_temp - 1.0).abs() < 1e-6 {
             target.clone()
         } else {
-            distribution(&counts, temp)
+            distribution(&counts, eff_temp)
         };
         movers.push(st.current_player());
         states.extend_from_slice(&st.planes());
@@ -265,6 +313,7 @@ pub fn play_game_pure_mcts(
         if st.apply(k / 9, k % 9) != OK {
             return Err(format!("C mcts selected illegal move {k}"));
         }
+        ply += 1;
     }
     Ok(finish_game_outcome(
         &st,
@@ -381,5 +430,14 @@ mod tests {
             nonzero >= 2 && max_p < 0.99,
             "expected soft visit-proportion target at temp=0.05, got nonzero={nonzero}, max_p={max_p}"
         );
+    }
+
+    #[test]
+    fn sampling_temp_respects_temp_moves_cutoff() {
+        assert_eq!(sampling_temp(0, 0.25, 0, 0.05), 0.25);
+        assert_eq!(sampling_temp(0, 0.25, 16, 0.05), 1.0);
+        assert_eq!(sampling_temp(15, 0.25, 16, 0.05), 1.0);
+        assert_eq!(sampling_temp(16, 0.25, 16, 0.05), 0.05);
+        assert_eq!(sampling_temp(40, 0.25, 16, 0.05), 0.05);
     }
 }

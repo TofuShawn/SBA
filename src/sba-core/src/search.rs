@@ -7,7 +7,8 @@
 //! former `search::` path valid.
 
 pub use crate::runner::{
-    play_game, play_game_pure_mcts, play_game_with_target, GameOutcome, ValueTarget,
+    play_game, play_game_pure_mcts, play_game_pure_mcts_with_schedule, play_game_with_schedule,
+    play_game_with_target, sampling_temp, GameOutcome, ValueTarget,
 };
 pub use crate::tree::{distribution, policy_priors, terminal_value, Evaluator};
 pub use crate::wave::{
