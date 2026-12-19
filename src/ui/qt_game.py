@@ -1,0 +1,1301 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Game page, its analysis/AI workers and the frosted win-rate chart.
+
+Split out of ui.qtui (H2). All theme-dependent reads go through the live
+``qtui`` module (D47), so rebinding ``qtui.PAL`` or monkeypatching
+``qtui.anim_enabled`` takes effect here immediately.
+"""
+
+import functools
+import time
+
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QRect,
+    Qt,
+    QThread,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import QBrush, QColor, QPainter, QPen
+from PySide6.QtCharts import QChart, QChartView, QLineSeries, QScatterSeries, QValueAxis
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QProgressBar,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from az.rustbridge import RustUltimateGame
+from core.game import O, X, NormalGame, apply_move
+from engines.ai import analyze_position, az_policy_priors, cfg_engine, get_ai_move, move_text
+from session.SBA import (
+    REASON_TEXT,
+    current_side_type,
+    history_point,
+    is_ai_turn,
+    log,
+    replay_to,
+    side_label,
+    side_types,
+    t,
+)
+from ui import qtui
+from ui.qt_board import BoardWidget
+from ui.qt_widgets import ChamferButton, EndfieldPage
+
+
+class AIWorker(QThread):
+    move_ready = Signal(object)
+    move_failed = Signal(str)
+    progress = Signal(dict)
+
+    def __init__(self, game, ai_type, budget, depth, parent=None, trace=None):
+        super().__init__(parent)
+        self.game = game
+        self.ai_type = ai_type
+        self.budget = budget
+        self.depth = depth
+        self.trace = trace
+
+    def run(self):
+        try:
+            move = get_ai_move(
+                self.game,
+                self.ai_type,
+                self.budget,
+                self.depth,
+                on_progress=self.progress.emit,
+                trace=self.trace,
+            )
+            self.move_ready.emit(move)
+        except Exception as e:  # noqa: BLE001 - report any engine failure to the UI
+            self.move_failed.emit(str(e))
+
+
+class AnalysisWorker(QThread):
+    result_ready = Signal(object, object)
+    heat_ready = Signal(object)
+
+    def __init__(self, game, budget, parent=None, policy_heat=False):
+        super().__init__(parent)
+        self.game = game
+        self.budget = budget
+        self.policy_heat = policy_heat
+
+    def run(self):
+        heat = None
+        try:
+            items, rates = analyze_position(self.game, self.budget)
+            self.result_ready.emit(items, rates)
+        except Exception as e:  # noqa: BLE001
+            log.error("Analysis failed: %s", e)
+            self.result_ready.emit([], (0.5, 0.0, 0.5))
+        # the policy heat is a separate single net forward (no search);
+        # it never fails the analysis — a missing model or a torch error
+        # just means "no heat".
+        if self.policy_heat:
+            try:
+                heat = az_policy_priors(self.game)
+            except Exception as e:  # noqa: BLE001
+                log.error("Policy heat failed: %s", e)
+                heat = None
+        self.heat_ready.emit(heat)
+
+
+class FrostedChartView(QChartView):
+    """Win-rate QChartView backed by a heavily blurred slice of the page backdrop."""
+
+    def _page(self):
+        w = self.parentWidget()
+        while w is not None:
+            if isinstance(w, EndfieldPage):
+                return w
+            w = w.parentWidget()
+        return None
+
+    def drawBackground(self, painter, rect):
+        painter.save()
+        painter.resetTransform()
+        vw, vh = self.viewport().width(), self.viewport().height()
+        if vw > 0 and vh > 0:
+            page = self._page()
+            frosted = page.frosted_backdrop() if page is not None else None
+            if frosted is not None:
+                origin = self.viewport().mapTo(page, QPoint(0, 0))
+                painter.drawPixmap(
+                    QRect(0, 0, vw, vh),
+                    frosted,
+                    QRect(origin.x(), origin.y(), vw, vh),
+                )
+            tint = QColor(qtui.PAL["chart_base"])
+            gallery = QColor(qtui.PAL["page_rule"]).alpha() > 0
+            tint.setAlpha(185 if gallery or not qtui.PAL.get("backdrops", True) else 155)
+            painter.fillRect(0, 0, vw, vh, tint)
+            painter.setRenderHint(QPainter.Antialiasing, False)
+            painter.setPen(QPen(QColor(qtui.PAL["chart_grid"]), 1))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(0, 0, vw - 1, vh - 1)
+            if gallery:
+                painter.fillRect(0, 0, vw, 2, QColor(qtui.PAL["active_outline"]))
+        painter.restore()
+
+
+class GamePage(EndfieldPage):
+    back_requested = Signal()
+    BACKDROP = "static/backgrounds/topography-dark.svg"
+    IKB_BACKDROP = "static/backgrounds/topography-ikb.svg"
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("pageGame")
+        self.session = None
+        self.game = None
+        self.busy = False
+        self.gen = 0
+        self.game_id = 0
+        self.analysis_busy = False
+        self.analysis_pending = False
+        self.workers = []
+        self.step_idx = 0
+        self.cvc_timer = QTimer(self)
+        self.cvc_timer.timeout.connect(self.cvc_tick)
+        self._bar_pos = (1.0, 0.0)  # last drawn X/O split
+        self._bar_anim = QVariantAnimation(self)
+        self._bar_anim.setDuration(250)
+        self._bar_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._bar_anim.valueChanged.connect(self._on_bar_anim)
+        # Go-style clocks (main time + byo-yomi periods), per side
+        self.clock = None  # {'X': {...}, 'O': {...}} when enabled
+        self._time_loss = None  # side that lost on time
+        self._clock_tick_t = None  # monotonic reference for the last tick
+        self._clock_timer = QTimer(self)
+        self._clock_timer.timeout.connect(self._clock_tick)
+        self.pvc_timer = QTimer(self)
+        self.pvc_timer.setSingleShot(True)
+        self.pvc_timer.timeout.connect(self.run_ai)
+        self._pause_icon = "pause"  # the glyph apply_theme bakes into pause_btn
+        self._build_ui()
+
+    def _build_ui(self):
+        """Orchestrator only — each region is one `_build_*` helper so a UI
+        tweak navigates ~60 lines, not 300. Widget creation and signal
+        wiring happen in exactly the same order as the monolith did."""
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(qtui.make_stripe())  # tri-colour strip: top edge of the page
+        root.addWidget(self._build_command_bar())
+        self.hist_chart_view = self._build_hist_chart()
+        root.addLayout(self._build_body(), 1)
+        root.addWidget(self._build_footer())
+        self.apply_theme()
+
+    def apply_theme(self):
+        """Resolve every color this page hands to Qt outside paintEvent —
+        inline stylesheets, chart pens, icons — from the current qtui.PAL.
+        set_theme calls it after the rebind, so an open game page follows
+        a switch; what paints itself reads qtui.PAL at paint time and needs
+        nothing here."""
+        self.brand_wm.setStyleSheet(f"color: {qtui.PAL['bar_ink']};")
+        self.byo_tag.setStyleSheet(self._tag_sheet())
+        for bar, key in ((self.bar_x, "x"), (self.bar_d, "macro_line"), (self.bar_o, "o")):
+            bar.setStyleSheet(f"background: {qtui.PAL[key]};")
+        self._apply_chart_theme()
+        self._update_transport_icons()
+        if self.game is not None:
+            self.refresh()  # re-colors the status mark
+            self._update_clock_chips()
+
+    @staticmethod
+    def _tag_sheet():
+        return (
+            f"background: {qtui.PAL['badge_bg']}; color: {qtui.PAL['badge_ink']};"
+            " padding: 3px 8px;font-weight: 700;"
+        )
+
+    @staticmethod
+    def _mark_sheet(player):
+        """The 20px side glyph beside the status text, in that side's
+        text-weight color (x_ink / o_ink: the board strokes are too pale
+        for a glyph on IKB's white paper)."""
+        return (
+            f"color: {qtui.PAL['x_ink'] if player == X else qtui.PAL['o_ink']};"
+            " font-size: 20px; font-weight: 700;"
+        )
+
+    def _build_command_bar(self):
+        """the command bar — brand block, transport, step field, dual clock,
+        actions (charcoal in Endfield, Klein blue in IKB: QSS commandBar).
+        Replaces the old header row + control bar + clock chip row
+        (reference: audio-terminal nav)."""
+        bar = QFrame()
+        bar.setObjectName("commandBar")
+        bar.setFixedHeight(64)
+        top = QHBoxLayout(bar)
+        top.setContentsMargins(14, 8, 14, 8)
+        top.setSpacing(10)
+        brand = QVBoxLayout()
+        brand.setSpacing(1)
+        self.brand_wm = QLabel("UTTT")
+        self.brand_wm.setFont(qtui._display_font(19))
+        brand.addWidget(self.brand_wm)
+        brand.addWidget(qtui.deck_label("終極井字棋 // ULTIMATE", size=10))
+        top.addLayout(brand)
+        top.addSpacing(14)
+
+        self.revert_btn = ChamferButton()
+        self.revert_btn.setToolTip(t("Revert", "回退"))
+        self.revert_btn.setFixedSize(40, 34)
+        self.revert_btn.clicked.connect(self.on_revert_clicked)
+        top.addWidget(self.revert_btn)
+        self.pause_btn = ChamferButton()
+        self.pause_btn.setToolTip(t("Pause", "暫停"))
+        self.pause_btn.setFixedSize(40, 34)
+        self.pause_btn.clicked.connect(self.on_pause_clicked)
+        top.addWidget(self.pause_btn)
+        self.next_btn = ChamferButton()
+        self.next_btn.setToolTip(t("Next Step", "下一步"))
+        self.next_btn.setFixedSize(40, 34)
+        self.next_btn.clicked.connect(self.on_step_clicked)
+        top.addWidget(self.next_btn)
+        top.addStretch(1)
+
+        self.step_lbl = qtui.deck_label("STEP 00/00", size=12)
+        top.addWidget(self.step_lbl)
+        top.addSpacing(8)
+        self.clock_lbl = QLabel("")
+        cf = qtui._mono_font(15)
+        self.clock_lbl.setFont(cf)
+        self.clock_lbl.hide()
+        top.addWidget(self.clock_lbl)
+        self.byo_tag = QLabel("")
+        self.byo_tag.setStyleSheet(self._tag_sheet())
+        self.byo_tag.hide()
+        top.addWidget(self.byo_tag)
+        top.addSpacing(8)
+
+        self.new_btn = ChamferButton("新遊戲")
+        self.new_btn.clicked.connect(self.new_game)
+        top.addWidget(self.new_btn)
+        self.play_again_btn = ChamferButton("再玩一次", kind="primary")
+        self.play_again_btn.clicked.connect(self.new_game)
+        self.play_again_btn.setVisible(False)
+        top.addWidget(self.play_again_btn)
+        back_btn = ChamferButton("選單", kind="ghost")
+        back_btn.clicked.connect(self.back_requested.emit)
+        top.addWidget(back_btn)
+        return bar
+
+    def _build_hist_chart(self):
+        """Win-rate chart (lives under the board, so the right panel spans
+        the full window height); single X-win-rate line with a 50% reference."""
+        self.hist_chart = QChart()
+        self.hist_chart.setAnimationOptions(QChart.NoAnimation)
+        self.hist_chart.legend().setVisible(False)  # the deck label carries it
+        # end-of-game full-curve fit state (animated axis rescale)
+        self._chart_fit = False
+        self._chart_anim = QVariantAnimation(self)
+        self._chart_anim.setDuration(700)
+        self._chart_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._chart_anim.valueChanged.connect(self._on_chart_fit)
+        self.hist_chart.setBackgroundVisible(False)
+        self.hist_x_series = QLineSeries()
+        self.hist_x_series.setName(t("X win rate", "X 勝率"))
+        self.hist_ref = QLineSeries()
+        self.hist_ref.setName("50%")
+        self.hist_chart.addSeries(self.hist_x_series)
+        self.hist_chart.addSeries(self.hist_ref)
+        self.hist_axis = QValueAxis()
+        self.hist_axis_y = QValueAxis()
+        self.hist_axis.setRange(0, 1)
+        self.hist_axis.setTitleText(t("Step", "步"))
+        self.hist_axis_y.setRange(0, 100)
+        self.hist_axis_y.setTitleText("%")
+        self.hist_chart.addAxis(self.hist_axis, Qt.AlignBottom)
+        self.hist_chart.addAxis(self.hist_axis_y, Qt.AlignLeft)
+        self.hist_x_series.attachAxis(self.hist_axis)
+        self.hist_x_series.attachAxis(self.hist_axis_y)
+        self.hist_ref.attachAxis(self.hist_axis)
+        self.hist_ref.attachAxis(self.hist_axis_y)
+        self.hist_dot = QScatterSeries()
+        self.hist_dot.setName(t("Current", "目前"))
+        self.hist_dot.setMarkerSize(8.0)
+        self.hist_dot.setMarkerShape(QScatterSeries.MarkerShapeRectangle)
+        self.hist_chart.addSeries(self.hist_dot)
+        self.hist_dot.attachAxis(self.hist_axis)
+        self.hist_dot.attachAxis(self.hist_axis_y)
+        # Endfield look: one clean 2px line, no per-point markers (the dot
+        # markers made the polyline read as "broken"), integer axis labels.
+        self.hist_x_series.setPointsVisible(False)
+        self.hist_axis.setLabelFormat("%d")
+        self.hist_axis_y.setLabelFormat("%d")
+        self.hist_dot.setMarkerSize(10.0)
+        self.hist_chart_view = FrostedChartView(self.hist_chart)
+        self.hist_chart_view.setRenderHint(QPainter.Antialiasing)
+        self.hist_chart_view.setMinimumHeight(200)
+        self.hist_chart_view.setBackgroundBrush(Qt.NoBrush)
+        return self.hist_chart_view
+
+    def _apply_chart_theme(self):
+        """Chart colors are QColor/QPen objects handed to Qt once — a theme
+        switch has to hand them over again (apply_theme)."""
+        self.hist_x_series.setColor(QColor(qtui.PAL["x"]))
+        line_pen = QPen(QColor(qtui.PAL["x"]), 2)
+        line_pen.setCapStyle(Qt.FlatCap)
+        self.hist_x_series.setPen(line_pen)
+        ref_pen = QPen(QColor(qtui.PAL["chart_line"]))
+        ref_pen.setStyle(Qt.DashLine)
+        ref_pen.setWidthF(1.0)
+        self.hist_ref.setPen(ref_pen)
+        for ax in (self.hist_axis, self.hist_axis_y):
+            ax.setLabelsColor(QColor(qtui.PAL["chart_axis"]))
+            ax.setTitleBrush(QBrush(QColor(qtui.PAL["chart_axis"])))
+            ax.setLinePen(QPen(QColor(qtui.PAL["chart_grid"])))
+            ax.setGridLinePen(QPen(QColor(qtui.PAL["chart_minor"]), 1, Qt.DashLine))
+        self.hist_dot.setColor(QColor(qtui.PAL["hist_dot"]))
+        self.hist_dot.setBorderColor(QColor(qtui.PAL["hist_dot"]))
+        self.hist_chart_view.viewport().update()
+
+    def _build_body(self):
+        """Board column (left) + the 340px side panel (right)."""
+        body = QHBoxLayout()
+        body.setContentsMargins(12, 8, 12, 0)
+        board_col = QVBoxLayout()
+        status_row = QHBoxLayout()
+        self.status_mark = QLabel("")
+        status_row.addWidget(self.status_mark)
+        self.status_text = QLabel("")
+        status_row.addWidget(self.status_text)
+        status_row.addStretch(1)
+        board_col.addLayout(status_row)
+        self.board = BoardWidget()
+        self.board.cell_clicked.connect(self.on_cell_click)
+        board_col.addWidget(self.board, 2)
+        board_col.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
+        board_col.addWidget(self.hist_chart_view, 1)
+        body.addLayout(board_col, 1)
+        body.addWidget(self._build_side_panel())
+        return body
+
+    def _build_side_panel(self):
+        panel = QVBoxLayout()
+        panel.setSpacing(10)
+        panel.addWidget(self._build_info_card())
+        panel.addWidget(self._build_history_card())
+        panel.addWidget(self._build_assistant_card(), 1)
+        panel.addWidget(self._build_cvc_card())
+        panel_widget = QWidget()
+        panel_widget.setObjectName("sidePanel")
+        panel_widget.setAttribute(Qt.WA_StyledBackground, True)
+        panel_widget.setLayout(panel)
+        panel_widget.setFixedWidth(340)
+        return panel_widget
+
+    def _build_info_card(self):
+        """Game info card: mode readouts + the assistant/heat switches."""
+        info_card = QFrame()
+        info_card.setObjectName("card")
+        info_lay = QVBoxLayout(info_card)
+        info_title = QLabel(t("Game Info", "遊戲資訊"))
+        info_title.setObjectName("cardTitle")
+        info_lay.addWidget(info_title)
+        self.info_game = QLabel("")
+        self.info_game.setObjectName("muted")
+        self.info_mode = QLabel("")
+        self.info_mode.setObjectName("muted")
+        self.info_x = QLabel("")
+        self.info_x.setWordWrap(True)
+        self.info_o = QLabel("")
+        self.info_o.setWordWrap(True)
+        info_lay.addWidget(self.info_game)
+        info_lay.addWidget(self.info_mode)
+        info_lay.addWidget(self.info_x)
+        info_lay.addWidget(self.info_o)
+        self.assistant_switch = QCheckBox(t("AI Assistant", "AI 助手"))
+        self.assistant_switch.setChecked(True)
+        self.assistant_switch.toggled.connect(self.on_assistant_toggled)
+        info_lay.addWidget(self.assistant_switch)
+        self.heat_switch = QCheckBox(t("Policy heat (AZ)", "策略熱圖（AZ）"))
+        self.heat_switch.setChecked(True)
+        self.heat_switch.toggled.connect(self.on_heat_toggled)
+        info_lay.addWidget(self.heat_switch)
+        return info_card
+
+    def _build_history_card(self):
+        """History card (user request): every step listed; clicking an entry
+        rewinds the game to that step via go_to_step (same replay path as
+        the timeline slider)."""
+        hist_card = QFrame()
+        hist_card.setObjectName("card")
+        hist_lay = QVBoxLayout(hist_card)
+        hist_title = QLabel(t("History", "歷史"))
+        hist_title.setObjectName("cardTitle")
+        hist_lay.addWidget(hist_title)
+        self.hist_list = QListWidget()
+        self.hist_list.setMaximumHeight(160)
+        self.hist_list.itemClicked.connect(self.on_history_clicked)
+        hist_lay.addWidget(self.hist_list)
+        return hist_card
+
+    def _build_assistant_card(self):
+        """Assistant card: win-rate bar, scanning rail, AI thinking line
+        and the Best Moves list with its endfield hatch empty state."""
+        az_card = QFrame()
+        az_card.setObjectName("card")
+        az_lay = QVBoxLayout(az_card)
+        az_title = QLabel(t("Best Moves", "最佳棋步"))
+        az_title.setObjectName("cardTitle")
+        az_lay.addWidget(az_title)
+        self.win_bar = QWidget()
+        self.win_bar.setObjectName("fieldRow")
+        self.win_bar.setFixedHeight(14)
+        self.win_bar_lay = QHBoxLayout(self.win_bar)
+        self.win_bar_lay.setContentsMargins(0, 0, 0, 0)
+        self.win_bar_lay.setSpacing(2)
+        self.bar_x = QFrame()
+        self.bar_d = QFrame()
+        self.bar_o = QFrame()
+        for _b in (self.bar_x, self.bar_d, self.bar_o):
+            _b.setMinimumWidth(0)
+        self.win_bar_lay.addWidget(self.bar_x, 1)
+        self.win_bar_lay.addWidget(self.bar_d, 1)
+        self.win_bar_lay.addWidget(self.bar_o, 1)
+        self.bar_d.setVisible(False)
+        az_lay.addWidget(self.win_bar)
+        self.analysis_pct = QLabel("")
+        self.analysis_pct.setObjectName("pctReadout")
+        az_lay.addWidget(self.analysis_pct)
+        scan_row = QHBoxLayout()
+        scan_row.setContentsMargins(0, 0, 0, 0)
+        self.load_rail = QProgressBar()
+        self.load_rail.setObjectName("loadingRail")
+        self.load_rail.setRange(0, 0)  # indeterminate busy rail
+        self.load_rail.setTextVisible(False)
+        self.load_rail.setFixedHeight(6)
+        self.load_rail.setVisible(False)
+        self.scan_lbl = qtui.deck_label("SCANNING", size=11, accent=True)
+        self.scan_lbl.setVisible(False)
+        scan_row.addWidget(self.load_rail, 1)
+        scan_row.addSpacing(8)
+        scan_row.addWidget(self.scan_lbl)
+        az_lay.addLayout(scan_row)
+        # AI thinking line: live search progress while the engine runs,
+        # then the post-move summary — both live next to the move list so the
+        # side panel is where "what is the AI doing" is read.
+        self.think_lbl = QLabel("")
+        self.think_lbl.setObjectName("muted")
+        self.think_lbl.setWordWrap(True)
+        self.think_lbl.setVisible(False)
+        az_lay.addWidget(self.think_lbl)
+        self.analysis_list = QListWidget()
+        self.analysis_list.setMinimumHeight(160)
+        self.analysis_list.itemClicked.connect(self.on_analysis_clicked)
+        az_lay.addWidget(self.analysis_list)
+        # empty state (endfield): 45-degree hatch band + one full sentence
+        self.az_hatch = QLabel(
+            t("Analysis results appear here after each move.", "每手棋之後，分析結果會出現在這裡。")
+        )
+        self.az_hatch.setFixedHeight(64)
+        self.az_hatch.setAlignment(Qt.AlignCenter)
+        self.az_hatch.setWordWrap(True)
+        self.az_hatch.paintEvent = functools.partial(self._paint_hatch, self.az_hatch)
+        self.az_hatch.show()
+        az_lay.addWidget(self.az_hatch)
+        hint = QLabel(t("Click a move to highlight it", "點擊棋步可在棋盤上標示"))
+        hint.setObjectName("muted")
+        az_lay.addWidget(hint)
+        return az_card
+
+    def _build_cvc_card(self):
+        """CvC controls card: the pace slider for computer-vs-computer."""
+        self.cvc_card = QFrame()
+        self.cvc_card.setObjectName("card")
+        cvc_lay = QVBoxLayout(self.cvc_card)
+        cvc_title = QLabel(t("CvC Controls", "電腦對戰控制"))
+        cvc_title.setObjectName("cardTitle")
+        cvc_lay.addWidget(cvc_title)
+        self.speed_slider = QSlider(Qt.Horizontal)
+        self.speed_slider.setRange(1, 20)  # 0.1s .. 2.0s
+        self.speed_slider.setValue(4)
+        self.speed_slider.valueChanged.connect(self.on_speed_changed)
+        speed_row = QHBoxLayout()
+        self.speed_lbl = QLabel(t("Speed", "速度") + ": 0.4s")
+        self.speed_lbl.setObjectName("muted")
+        speed_row.addWidget(self.speed_slider, 1)
+        speed_row.addWidget(self.speed_lbl)
+        cvc_lay.addLayout(speed_row)
+        return self.cvc_card
+
+    def _build_footer(self):
+        self.footer = QFrame()
+        self.footer.setObjectName("footerTechnical")
+        footer_lay = QHBoxLayout(self.footer)
+        footer_lay.setContentsMargins(16, 4, 16, 4)
+        self.footer_lbl = qtui.deck_label("", size=11)
+        footer_lay.addWidget(self.footer_lbl)
+        footer_lay.addStretch(1)
+        return self.footer
+
+    # -- session flow ------------------------------------------------------
+
+    def start_session(self, session):
+        self.session = session
+        self.new_game()
+
+    def new_game(self):
+        s = self.session
+        self.game_id += 1
+        self.game = NormalGame() if s["game_type"] == "normal" else RustUltimateGame()
+        s["game"] = self.game
+        self.play_again_btn.setVisible(False)
+        self.new_btn.setVisible(True)
+        # init Go-style clocks (X moves first — X's clock starts now)
+        preset = s.get("clock")
+        if preset:
+            self.clock = {
+                "X": dict(preset, in_byo=False, byo=preset["byo_time"]),
+                "O": dict(preset, in_byo=False, byo=preset["byo_time"]),
+            }
+            self._time_loss = None
+            self._clock_tick_t = time.monotonic()
+            self._clock_timer.start(100)
+            self.clock_lbl.show()
+        else:
+            self.clock = None
+            self._time_loss = None
+            self._clock_timer.stop()
+            self.clock_lbl.hide()
+            self.byo_tag.hide()
+        self._update_clock_chips()
+        s["moves"] = []
+        s["history"] = [self._history_point()]
+        s["cvc_paused"] = False
+        self._chart_fit = False  # back to the sliding window
+        self._chart_anim.stop()
+        self.step_idx = 0
+        self.gen += 1
+        self.busy = False
+        self.analysis_busy = False
+        self.analysis_pending = False
+        self.cvc_timer.stop()
+        self.think_lbl.setText("")
+        self.think_lbl.setVisible(False)
+        self.speed_slider.setValue(int(s.get("cvc_speed", 0.4) * 10))
+        self.cvc_timer.setInterval(max(50, int(s.get("cvc_speed", 0.4) * 1000)))
+        self.assistant_switch.blockSignals(True)
+        self.assistant_switch.setChecked(s.get("assistant_enabled", True))
+        self.assistant_switch.blockSignals(False)
+        # blockSignals: setChecked would fire on_heat_toggled mid-setup and
+        # start a worker before the board/session are consistent
+        self.heat_switch.blockSignals(True)
+        self.heat_switch.setChecked(s.get("policy_heat", True))
+        self.heat_switch.blockSignals(False)
+        self.board.set_game(self.game)
+        self.board.reset_reveal()
+        self.analysis_list.clear()
+        self._render_history()
+        self.refresh()
+        self.after_move()
+        self.trigger_analysis()
+
+    def _history_point(self):
+        """Win-rate triplet for the current position (shared implementation:
+        SBA.history_point, so the TUI and Qt cannot drift apart)."""
+        return history_point(self.game)
+
+    def go_to_step(self, k):
+        """Jump to history step k (0..N) by replaying moves[:k]."""
+        s = self.session
+        moves = s["moves"]
+        k = max(0, min(k, len(moves)))
+        if k == self.step_idx:
+            return
+        self.cvc_timer.stop()
+        self.pvc_timer.stop()
+        s["cvc_paused"] = s["mode"] == "cvc" and k < len(moves)
+        self.game, k = replay_to(s, k)
+        s["game"] = self.game
+        self.step_idx = k
+        self.busy = False
+        self.gen += 1
+        self.board.set_game(self.game)
+        self.board.reset_reveal()
+        if self.clock is not None:
+            # rewinding leaves any timeout verdict behind: the rewound
+            # position is live again, so resume the clock from now
+            self._time_loss = None
+            self._clock_tick_t = time.monotonic()
+            if self.game.is_over():
+                self._clock_timer.stop()
+            else:
+                self._clock_timer.start(100)
+            self._update_clock_chips()
+        self._render_history()
+        self.refresh()
+        self.trigger_analysis()
+        self.update_cvc_controls()
+        if (
+            s["mode"] == "cvc"
+            and not s.get("cvc_paused", False)
+            and not self.game.is_over()
+            and is_ai_turn(self.session)
+        ):
+            self.cvc_timer.start()
+        elif s["mode"] == "pvc" and not self.game.is_over() and is_ai_turn(self.session):
+            self.pvc_timer.start(300)
+
+    def _render_history(self):
+        s = self.session
+        moves = s.get("moves", [])
+        history = s.get("history", [])
+        self.hist_x_series.clear()
+        self.hist_ref.clear()
+        self.hist_dot.clear()
+        for k, point in enumerate(history):
+            if point is None:
+                if k == 0:
+                    # opening: plot the 50% start while the analysis is still
+                    # in flight, so the curve begins at zero (user feedback)
+                    self.hist_x_series.append(0, 50.0)
+                continue  # Ultimate point still awaiting the assistant's search
+            x, d, o = point
+            self.hist_x_series.append(k, x * 100.0)
+        # Fixed x-scale with scrolling: the window is 30 steps wide; past
+        # that it slides so the latest step stays at the right edge. Once a
+        # game is over the whole recorded curve compresses into view instead
+        # (animated — see _chart_fit_all).
+        n_steps = max(1, len(history) - 1)
+        window = 30
+        if self.game is not None and self.game.is_over() and getattr(self, "_chart_fit", False):
+            ax_min, ax_max = 0, max(n_steps, 12)
+        elif n_steps <= window:
+            ax_min, ax_max = 0, window
+        else:
+            ax_min, ax_max = n_steps - window, n_steps
+        # 50% reference spans the whole window (2 fixed points) so the chart
+        # never looks empty in the opening moves, even before the X line has
+        # two points to connect.
+        self.hist_ref.append(ax_min, 50.0)
+        self.hist_ref.append(ax_max, 50.0)
+        if history:
+            self.hist_axis.setRange(ax_min, ax_max)
+            self.hist_axis.setTickCount(11)  # 0, 3, 6 … 30
+            self.hist_axis_y.setRange(0, 100)
+            if history[self.step_idx] is not None:
+                self.hist_dot.append(self.step_idx, history[self.step_idx][0] * 100.0)
+        # rebuild the history card list; clicking a row rewinds to that step
+        self.hist_list.blockSignals(True)
+        self.hist_list.clear()
+        self.hist_list.addItem(self._hist_item(0, None))
+        for k, mv in enumerate(moves, start=1):
+            self.hist_list.addItem(self._hist_item(k, mv))
+        self.hist_list.setCurrentRow(self.step_idx)
+        self.hist_list.blockSignals(False)
+
+    def _chart_fit_all(self):
+        """Game over: compress the whole recorded curve into view (the user's
+        'one complete chart'), animating the axis from the sliding window to
+        0..N so every step is visible at once."""
+        n_steps = max(1, len(self.session.get("history", [])) - 1)
+        target = float(max(n_steps, 12))
+        self._chart_fit = True
+        if not qtui.anim_enabled():
+            self.hist_axis.setRange(0, target)
+            return
+        anim = self._chart_anim
+        cur_min, cur_max = self.hist_axis.min(), self.hist_axis.max()
+        anim.stop()
+        self._chart_from = (float(cur_min), float(cur_max))
+        self._chart_to = (0.0, target)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.start()
+
+    def _on_chart_fit(self, t):
+        t = float(t)
+        fmin, fmax = self._chart_from
+        tmin, tmax = self._chart_to
+        self.hist_axis.setRange(fmin + (tmin - fmin) * t, fmax + (tmax - fmax) * t)
+
+    def _hist_item(self, k, mv):
+        """History card row: '07 · ✕ B2 (1,2)'; data carries the step index."""
+        if mv is None:
+            text = f"{k:02d} · {t('start', '開局')}"
+        else:
+            side = "✕" if (k - 1) % 2 == 0 else "○"
+            text = f"{k:02d} · {side} {move_text(mv)}"
+        item = QListWidgetItem(text)
+        item.setData(Qt.UserRole, k)
+        return item
+
+    def on_history_clicked(self, item):
+        k = item.data(Qt.UserRole)
+        if k is not None and k != self.step_idx:
+            self.go_to_step(k)
+
+    def refresh(self):
+        if self.game is None:
+            return
+        n_moves = len(self.session.get("moves", []))
+        self.step_lbl.setText(f"STEP {self.step_idx:02d}/{n_moves:02d}")
+        result = self.game.result()
+        if self._time_loss:
+            side = self._time_loss
+            winner = O if side == X else X
+            self.status_mark.setText("○" if winner == O else "✕")
+            self.status_mark.setStyleSheet(self._mark_sheet(winner))
+            self.status_text.setText(
+                t(f"{side} lost on time — {winner} wins!", f"{side} 超時判負 — {winner} 獲勝！")
+            )
+        elif result in (X, O):
+            self.status_mark.setText("✕" if result == X else "○")
+            self.status_text.setText(f"Player {result} wins! (玩家 {result} 獲勝！)")
+            self.status_mark.setStyleSheet(self._mark_sheet(result))
+        elif result == "D":
+            self.status_mark.setText("—")
+            self.status_text.setText(t("It's a draw!", "平局！"))
+            self.status_mark.setStyleSheet(
+                f"color: {qtui.PAL['bar_muted']}; font-size: 20px; font-weight: 700;"
+            )
+        else:
+            player = self.game.current
+            self.status_mark.setText("✕" if player == X else "○")
+            if self.busy:
+                action = t("thinking...", "思考中")
+            elif current_side_type(self.session) == "Human":
+                action = t("your move", "輪到你")
+            else:
+                action = t("AI thinking...", "AI 思考中")
+            self.status_text.setText(f"Player {player} · {action}")
+            moves = self.session.get("moves", [])
+            if self.step_idx < len(moves):
+                self.status_text.setText(
+                    f"{self.status_text.text()} · {t('history', '歷史')} "
+                    f"{self.step_idx}/{len(moves)}"
+                )
+            self.status_mark.setStyleSheet(self._mark_sheet(player))
+        game_text = "Normal" if isinstance(self.game, NormalGame) else "Ultimate"
+        mode_text = {"pvp": "PvP", "pvc": "PvC", "cvc": "CvC"}[self.session["mode"]]
+        x_type, o_type = side_types(self.session)
+        self.info_game.setText(f"{game_text} · {mode_text}")
+        self.info_x.setText(f"✕ {side_label(x_type)}")
+        self.info_o.setText(f"○ {side_label(o_type)}")
+        self.footer_lbl.setText(
+            f"GRID.UTTT │ MODE {mode_text} │ X: {str(x_type).upper()} ─ O: {str(o_type).upper()}"
+        )
+        self.board.update()
+        self.update_cvc_controls()
+
+    # -- moves -------------------------------------------------------------
+
+    def on_cell_click(self, move):
+        if self._time_loss:  # lost on time — the game is over
+            return
+        game = self.game
+        if game.is_over() or self.busy or is_ai_turn(self.session):
+            return
+        if move not in game.legal_moves():
+            return
+        self.apply_move(move)
+
+    def apply_move(self, move):
+        side = self.game.current
+        apply_move(self.game, move)
+        log.info(
+            "Move: %s -> %s [%s]",
+            side,
+            move_text(move),
+            "Normal" if isinstance(self.game, NormalGame) else "Ultimate",
+        )
+        s = self.session
+        moves = s["moves"]
+        if self.step_idx < len(moves):  # rewound: branch the history here
+            del moves[self.step_idx :]
+            del s["history"][self.step_idx + 1 :]
+        moves.append(move)
+        s["history"].append(self._history_point())
+        self.step_idx = len(moves)
+        self.gen += 1
+        self.board.set_game(self.game)
+        if self.clock is not None:
+            # the mover made it in time: their byo-yomi counter resets and the
+            # switch gap is not charged to the next player
+            sc = self.clock[side]
+            if sc["in_byo"]:
+                sc["byo"] = sc["byo_time"]
+            self._clock_tick_t = time.monotonic()
+            self._update_clock_chips()
+        self.board.animate_move(move)
+        self._render_history()
+        self.refresh()
+        self.trigger_analysis()
+        self.after_move()
+
+    def after_move(self):
+        if self.game.is_over():
+            self.cvc_timer.stop()
+            self.show_result()
+            return
+        if is_ai_turn(self.session):
+            if self.session["mode"] == "cvc":
+                if not self.session.get("cvc_paused", False):
+                    self.cvc_timer.start()
+                else:
+                    self.update_cvc_controls()
+            else:
+                self.pvc_timer.start(300)
+        else:
+            self.update_cvc_controls()
+
+    # -- clock (: Go-style main time + byo-yomi periods) ----------------
+
+    @staticmethod
+    def _fmt_main(seconds):
+        m, sec = divmod(max(0, int(seconds)), 60)
+        return f"{m}:{sec:02d}"
+
+    def _clock_tick(self):
+        if self.clock is None or self._time_loss or self.game is None or self.game.is_over():
+            return
+        now = time.monotonic()
+        dt = now - (self._clock_tick_t or now)
+        self._clock_tick_t = now
+        if self.session.get("cvc_paused", False):
+            return  # CvC paused: clocks hold
+        side = self.game.current
+        c = self.clock[side]
+        if not c["in_byo"]:
+            c["main"] -= dt
+            if c["main"] <= 0.0:
+                c["main"] = 0.0
+                c["in_byo"] = True  # main exhausted -> byo-yomi starts
+                c["byo"] = c["byo_time"]
+        else:
+            c["byo"] -= dt
+            if c["byo"] <= 0.0:
+                c["periods"] -= 1  # a byo period burned on this move
+                if c["periods"] <= 0:
+                    self._flag_timeout(side)
+                    return
+                c["byo"] = c["byo_time"]
+        self._update_clock_chips()
+
+    def stop_timers(self):
+        """Halt active game timers and invalidate pending worker replies."""
+        self.gen += 1
+        self.busy = False
+        self._clock_timer.stop()
+        self.cvc_timer.stop()
+        self.pvc_timer.stop()
+
+    def _flag_timeout(self, side):
+        """Timeout with no byo-yomi periods left: opponent wins on time."""
+        winner = "O" if side == "X" else "X"
+        self._time_loss = side
+        self.gen += 1
+        self.busy = False
+        self._clock_timer.stop()
+        self.cvc_timer.stop()
+        self.pvc_timer.stop()
+        self._update_clock_chips()
+        self.status_mark.setText("○" if winner == "O" else "✕")
+        self.status_mark.setStyleSheet(self._mark_sheet(winner))
+        self.status_text.setText(
+            t(f"{side} lost on time — {winner} wins!", f"{side} 超時判負 — {winner} 獲勝！")
+        )
+        self.play_again_btn.setVisible(True)
+        self.new_btn.setVisible(False)
+        log.info("Time out: %s loses on time", side)
+
+    def _update_clock_chips(self):
+        """one clock readout in the command bar — `✕ 3:00 │ ○ 2:41`,
+        the side to move in signal yellow; a byo-yomi side becomes a
+        yellow-filled tag (the endfield 'look at this' block)."""
+        if self.clock is None:
+            return
+        segs = []
+        byo_side = None
+        mark = {"X": ("✕", qtui.PAL["x"]), "O": ("○", qtui.PAL["o"])}
+        for side in ("X", "O"):
+            c = self.clock[side]
+            glyph, gcol = mark[side]
+            head = f'<font color="{gcol}">{glyph}</font>'
+            if c["in_byo"]:
+                segs.append(f"{head} 讀秒{max(0, c['periods'])} {max(0.0, c['byo']):0.1f}s")
+                byo_side = side
+            else:
+                segs.append(f"{head} {self._fmt_main(c['main'])}")
+        over = self.game is not None and self.game.is_over()
+        active = (
+            self.game.current
+            if self.game is not None and not self._time_loss and not over
+            else None
+        )
+        parts = []
+        for side, seg in zip(("X", "O"), segs, strict=False):
+            if side == active:
+                parts.append(f'<font color="{qtui.PAL["bar_signal"]}"><b>{seg}</b></font>')
+            else:
+                parts.append(f'<font color="{qtui.PAL["bar_muted"]}">{seg}</font>')
+        clock_html = " │ ".join(parts)
+        show_byo = byo_side is not None and not self._time_loss and not over
+        byo_text = ""
+        if show_byo:
+            c = self.clock[byo_side]
+            glyph = "✕" if byo_side == "X" else "○"
+            byo_text = f"{glyph} 讀秒 {max(0, c['periods'])} · {max(0.0, c['byo']):0.1f}s"
+        ui_key = (clock_html, show_byo, byo_text)
+        if getattr(self, "_last_clock_ui", None) == ui_key:
+            return
+        self._last_clock_ui = ui_key
+        self.clock_lbl.setText(clock_html)
+        if show_byo:
+            self.byo_tag.setText(byo_text)
+            self.byo_tag.show()
+        else:
+            self.byo_tag.hide()
+
+    def cvc_tick(self):
+        if self._time_loss:
+            return
+        if self.session["mode"] != "cvc":
+            self.cvc_timer.stop()
+            return
+        if self.session.get("cvc_paused", False):
+            self.cvc_timer.stop()
+            return
+        if self.game.is_over() or self.busy or not is_ai_turn(self.session):
+            return
+        self.run_ai()
+
+    def run_ai(self):
+        if self._time_loss:
+            return
+        if self.game is None or self.game.is_over() or self.busy or not is_ai_turn(self.session):
+            return
+        x_type, o_type = side_types(self.session)
+        ai_type = x_type if self.game.current == X else o_type
+        self.busy = True
+        self.refresh()
+        self._ai_started = time.monotonic()
+        trace = {"engine": ai_type}  # pre-filled: the live status shows the
+        # engine name while searching (the impl shell only setdefaults it)
+        self._last_trace = trace
+        worker = AIWorker(
+            self.game.clone(),
+            ai_type,
+            self.session["mcts"],
+            self.session.get("minimax_depth", 3),
+            trace=trace,
+        )
+        gen = self.gen
+        worker.progress.connect(lambda info, g=gen: self.on_ai_progress(info, g))
+        worker.move_ready.connect(lambda move, g=gen: self.on_ai_done(move, g))
+        worker.move_failed.connect(lambda msg, g=gen: self.on_ai_failed(msg, g))
+        worker.finished.connect(self._reap_sender)
+        self.workers.append(worker)
+        worker.start()
+
+    def on_ai_progress(self, info, gen=None):
+        """Liveness status (user feedback): just the sim counter ticking —
+        no probabilities; a moving counter is what proves the AI isn't stuck."""
+        if (gen is not None and gen != self.gen) or not self.busy or self.game is None:
+            return
+        player = self.game.current
+        mark = "✕" if player == X else "○"
+        engine = (getattr(self, "_last_trace", None) or {}).get("engine", "")
+        self.status_text.setText(
+            f"{mark} · {t('thinking...', '思考中')} · "
+            f"{info.get('it', 0)}/{info.get('iterations', 0)}"
+        )
+        self.think_lbl.setText(f"{engine} · {info.get('it', 0)}/{info.get('iterations', 0)}")
+        self.think_lbl.setVisible(True)
+
+    def _show_thinking_trace(self):
+        """Completion status (simplified): engine + wall time — enough
+        to see the AI finished and how long it took."""
+        engine = (getattr(self, "_last_trace", None) or {}).get("engine", "AI")
+        elapsed = time.monotonic() - getattr(self, "_ai_started", time.monotonic())
+        self.think_lbl.setText(f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s")
+        self.think_lbl.setVisible(True)
+
+    def on_ai_done(self, move, gen=None):
+        if self._time_loss or (gen is not None and gen != self.gen):
+            return  # position changed or timed out while thinking: drop it
+        self.busy = False
+        self._show_thinking_trace()
+        self.apply_move(move)
+
+    def on_ai_failed(self, message, gen=None):
+        if gen is not None and gen != self.gen:
+            return
+        self.busy = False
+        log.error("AI move failed: %s", message)
+        self.refresh()
+
+    def _reap_sender(self):
+        worker = self.sender()
+        if worker is not None:
+            self._reap(worker)
+
+    def _reap(self, worker):
+        if worker in self.workers:
+            self.workers.remove(worker)
+        worker.deleteLater()
+
+    def on_speed_changed(self, value):
+        self.session["cvc_speed"] = value / 10.0
+        self.speed_lbl.setText(t("Speed", "速度") + f": {value / 10.0:.1f}s")
+        self.cvc_timer.setInterval(value * 100)
+
+    def on_revert_clicked(self):
+        if self.session["mode"] == "pvc":
+            # PvC: rewind to the previous HUMAN decision point. Stepping a
+            # single ply would hand the turn back to the AI, which just
+            # re-moves and nothing changes (user-reported bug).
+            human_is_x = self.session.get("first_player", "human") == "human"
+            k = self.step_idx - 1
+            # X to move at even step counts; the human sits on X iff they
+            # moved first, so walk back to the nearest human-to-move step
+            while k > 0 and ((k % 2 == 0) != human_is_x):
+                k -= 1
+            self.go_to_step(k)
+            return
+        self.go_to_step(self.step_idx - 1)
+
+    def on_pause_clicked(self):
+        s = self.session
+        s["cvc_paused"] = not s.get("cvc_paused", False)
+        if s["cvc_paused"]:
+            self.cvc_timer.stop()
+        else:
+            if s["mode"] == "cvc" and not self.game.is_over() and is_ai_turn(self.session):
+                self.cvc_timer.start()
+        self.update_cvc_controls()
+
+    def _update_transport_icons(self):
+        """The transport glyphs are pixmaps baked with the icon-ink token."""
+        self.revert_btn.setIcon(qtui._media_icon("back"))
+        self.pause_btn.setIcon(qtui._media_icon(self._pause_icon))
+        self.next_btn.setIcon(qtui._media_icon("next"))
+
+    def _update_pause_icon(self):
+        paused = self.session.get("cvc_paused", False)
+        self._pause_icon = "play" if paused else "pause"
+        self._update_transport_icons()
+        self.pause_btn.setToolTip(t("Resume", "繼續") if paused else t("Pause", "暫停"))
+
+    def on_step_clicked(self):
+        if self.step_idx < len(self.session["moves"]):
+            self.go_to_step(self.step_idx + 1)
+        else:
+            self.run_ai()
+
+    def update_cvc_controls(self):
+        cvc = self.session is not None and self.session["mode"] == "cvc"
+        self.cvc_card.setVisible(cvc)
+        self.pause_btn.setVisible(cvc)
+        self.next_btn.setVisible(cvc)
+        if self.game is None:
+            return
+        rewound = self.step_idx < len(self.session.get("moves", []))
+        ai_turn = not self.game.is_over() and is_ai_turn(self.session)
+        self.revert_btn.setEnabled(self.step_idx > 0)
+        self.pause_btn.setEnabled(True)
+        self._update_pause_icon()
+        self.next_btn.setEnabled(rewound or (ai_turn and not self.busy))
+
+    # -- assistant ---------------------------------------------------------
+
+    def on_assistant_toggled(self, checked):
+        self.session["assistant_enabled"] = checked
+        self.hist_chart_view.setVisible(checked)
+        if checked:
+            self.trigger_analysis()
+        else:
+            self.analysis_list.clear()
+            self.win_bar.setVisible(False)
+            self.analysis_pct.setText("—")
+            self.analysis_list.addItem(t("Assistant disabled", "助手已關閉"))
+
+    def on_heat_toggled(self, checked):
+        """flip the AZ policy heat live — off clears the overlay, on
+        re-runs the analysis (the worker computes the priors)."""
+        self.session["policy_heat"] = checked
+        if not checked:
+            self.board.set_policy_heat(None)
+        else:
+            self.trigger_analysis()
+
+    def _set_scanning(self, on, step=None):
+        """Persistent assistant status: indeterminate rail + SCANNING deck tag."""
+        self.load_rail.setVisible(on)
+        if on:
+            self.scan_lbl.setText(
+                f"SCANNING // MOVE {step:02d}" if step is not None else "SCANNING"
+            )
+            self.scan_lbl.setVisible(True)
+        else:
+            self.scan_lbl.setVisible(False)
+
+    def trigger_analysis(self):
+        if not self.session.get("assistant_enabled", True):
+            return
+        if self.game is None or self.game.is_over():
+            return
+        if self.analysis_busy:
+            self.analysis_pending = True
+            return
+        self.analysis_busy = True
+        self._set_scanning(True, self.step_idx)
+        gen = self.gen
+        step = self.step_idx
+        gid = self.game_id
+        snapshot = self.game.clone()
+        # assistant budget is its own config knob (not the game AI's menu
+        # slider) — re-read per trigger so settings-page changes apply live
+        worker = AnalysisWorker(
+            snapshot,
+            int(cfg_engine("assistant_sims", 2000)),
+            policy_heat=bool(self.session.get("policy_heat", True)),
+        )
+        worker.result_ready.connect(
+            lambda items, rates, g=gen, st=step, gi=gid: self.on_analysis_done(
+                items, rates, g, st, gi
+            )
+        )
+        worker.heat_ready.connect(
+            lambda heat, g=gen, st=step, gi=gid: self.on_heat_ready(heat, g, st, gi)
+        )
+        worker.finished.connect(self._reap_sender)
+        self.workers.append(worker)
+        worker.start()
+
+    def on_analysis_done(self, items, rates, gen, step, gid):
+        self.analysis_busy = False
+        self._set_scanning(False)
+        if gid == self.game_id and gen == self.gen:
+            s = self.session or {}
+            history = s.get("history", [])
+            if 0 <= step < len(history) and history[step] is None:
+                history[step] = tuple(rates)
+                self._render_history()
+            if self.session.get("assistant_enabled", True):
+                self.render_analysis(items, rates)
+        if self.analysis_pending:
+            self.analysis_pending = False
+            self.trigger_analysis()
+
+    def on_heat_ready(self, heat, gen, step, gid):
+        """Apply the AZ policy heat only when the analysed position is still
+        the one on screen (same freshness rules as the Best Moves list)."""
+        if gen != self.gen or gid != self.game_id or step != self.step_idx:
+            return
+        self.board.set_policy_heat(heat)
+
+    def _on_bar_anim(self, t):
+        fx, fo = self._bar_from
+        tx, to = self._bar_to
+        cur = (fx + (tx - fx) * float(t), fo + (to - fo) * float(t))
+        self._bar_pos = cur
+        self._apply_bar(cur)
+
+    def _paint_hatch(self, lbl, e):
+        p = QPainter(lbl)
+        r = lbl.rect()
+        p.fillRect(r, QColor(qtui.PAL["hatch_base"]))
+        p.setPen(QPen(QColor(qtui.PAL["btn_hatch"]), 1))
+        x = r.left() - r.height()
+        while x < r.right():
+            p.drawLine(x, r.bottom(), x + r.height(), r.top())
+            x += 7
+        p.setPen(QColor(qtui.PAL["hatch_text"]))
+        p.setFont(lbl.font())
+        p.drawText(r, Qt.AlignCenter, lbl.text())
+        p.end()
+
+    def _apply_bar(self, v):
+        self.win_bar_lay.setStretchFactor(self.bar_x, int(v[0] * 1000))
+        self.win_bar_lay.setStretchFactor(self.bar_d, 0)
+        self.win_bar_lay.setStretchFactor(self.bar_o, int(v[1] * 1000))
+
+    def render_analysis(self, items, rates):
+        self.analysis_list.clear()
+        self.az_hatch.setVisible(not items)
+        self.analysis_list.setVisible(bool(items))
+        x, d, o = rates
+        # Readout spans the full distribution: X/D/O shares with the board marks,
+        # since mono "O" reads as zero.
+        tot3 = x + d + o
+        if tot3 > 0:
+            rx, rd, ro = x / tot3, d / tot3, o / tot3
+        else:
+            rx = rd = ro = 0.0
+        tot = x + o
+        if tot > 0:
+            x, o = x / tot, o / tot
+        self.win_bar.setVisible(True)
+        # slide the X/O bar to the new split instead of jumping
+        old_x, old_o = self._bar_pos
+        if qtui.anim_enabled() and (abs(old_x - x) > 0.005 or abs(old_o - o) > 0.005):
+            self._bar_anim.stop()
+            self._bar_from = (old_x, old_o)
+            self._bar_to = (x, o)
+            self._bar_anim.setStartValue(0.0)
+            self._bar_anim.setEndValue(1.0)
+            self._bar_anim.start()
+        else:
+            self._bar_pos = (x, o)
+            self._apply_bar((x, o))
+        segs = [f'<span style="color:{qtui.PAL["deck_ink"]};">✕ {rx:.0%}</span>']
+        if rd >= 0.005:
+            segs.append(f'<span style="color:{qtui.PAL["hatch_text"]};">= {rd:.0%}</span>')
+        segs.append(f'<span style="color:{qtui.PAL["o_ink"]};">○ {ro:.0%}</span>')
+        self.analysis_pct.setText(" · ".join(segs))
+        if not items:
+            self.analysis_list.addItem(t("No moves to analyze", "沒有可分析的棋步"))
+            return
+        for it in items[:5]:
+            pct = max(0.0, min(1.0, it["pct"]))
+            if isinstance(self.game, NormalGame):
+                verdict = "Win" if pct == 1.0 else ("Draw" if pct == 0.5 else "Loss")
+            else:
+                verdict = f"{pct:.0%}"
+            reason_code = it["reason"]
+            reason_en, reason_zh = REASON_TEXT.get(reason_code, (reason_code, reason_code))
+            item = QListWidgetItem(f"{move_text(it['move'])}  {verdict}  {t(reason_en, reason_zh)}")
+            item.setData(Qt.UserRole, it["move"])
+            self.analysis_list.addItem(item)
+
+    def on_analysis_clicked(self, item):
+        move = item.data(Qt.UserRole)
+        if move is not None:
+            self.board.flash(move)
+
+    # -- result ------------------------------------------------------------
+
+    def show_result(self):
+        result = self.game.result()
+        log.info(
+            "Game over: %s [%s]",
+            result,
+            "Normal" if isinstance(self.game, NormalGame) else "Ultimate",
+        )
+        self._clock_timer.stop()  # game over: clocks freeze (review)
+        self._update_clock_chips()
+        self.board.animate_win_line()  # strike line draws in
+        self._chart_fit_all()  # compress the whole curve into view
+        # No popup: a prominent "Play Again" button replaces New Game.
+        self.play_again_btn.setVisible(True)
+        self.new_btn.setVisible(False)

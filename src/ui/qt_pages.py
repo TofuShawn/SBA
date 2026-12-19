@@ -1,0 +1,531 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Menu and Settings pages.
+
+Split out of ui.qtui (H2). Theme reads (ACTIVE_THEME, THEME_LABELS, PAL)
+go through the live ``qtui`` module so the tests' direct module rebinds and
+live set_theme switches keep working (D47).
+"""
+
+from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from engines.ai import cfg_engine, save_engine_config
+from session.SBA import (
+    AI_OPTIONS,
+    ai_options_annotated,
+    ai_options_for,
+    new_session,
+    t,
+)
+from ui import qtui
+from ui.qt_widgets import EndfieldPage, NativeBanner, _deck_button
+
+
+class MenuPage(EndfieldPage):
+    start_requested = Signal(object)
+    settings_requested = Signal()
+    GIANT_TEXT = "UTTT"
+    BACKDROP = "static/backgrounds/survey-dark.svg"
+    IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("pageMenu")
+        self._build_ui()
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.addWidget(qtui.make_stripe())
+        # endfield pairing — wide-cap eyebrow on top, bold CN title below
+        root.addWidget(qtui.deck_label("// ULTIMATE TIC TAC TOE", size=11))
+        title = QLabel("終極井字棋")
+        title.setObjectName("title")
+        root.addWidget(title)
+        # real numbers only (endfield-ui rule): engines from AI_OPTIONS
+        root.addWidget(qtui.deck_label(f"{len(AI_OPTIONS)} ENGINES │ NATIVE C ENGINE", size=12))
+        root.addSpacing(2)
+        # Persistent diagnosis (not only the Start-time dialog): a package
+        # missing a native binary looks perfectly healthy until the moment it
+        # is used, and Normal mode only fails on the first move.
+        self.native_banner = NativeBanner()
+        root.addWidget(self.native_banner)
+        root.addWidget(qtui.deck_label("// GAME SETUP — 遊戲設定", size=11, accent=True))
+        root.addWidget(self._build_setup_card())
+        root.addStretch(1)
+        self._update_visibility()
+
+    def _field_row(self, label_text, widget):
+        """One muted label (fixed width) + its control, endfield style."""
+        row_widget = QWidget()
+        row_widget.setObjectName("fieldRow")
+        row = QHBoxLayout(row_widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        lab = QLabel(label_text)
+        lab.setObjectName("muted")
+        lab.setWordWrap(True)
+        lab.setMinimumWidth(320)
+        lab.setMaximumWidth(360)
+        row.addWidget(lab, 0)
+        row.addWidget(widget, 1)
+        return row_widget, lab
+
+    def _build_setup_card(self):
+        """The game-setup card: type/mode/first-player fields, engine levels,
+        the two strength sliders, the clock, assistant switches and the
+        start/settings row."""
+        card = QFrame()
+        card.setObjectName("card")
+        card_lay = QVBoxLayout(card)
+        card_lay.setSpacing(8)
+
+        self.game_type = qtui._deck_combo()
+        self.game_type.addItem("Normal Tic Tac Toe (普通井字棋)", "normal")
+        self.game_type.addItem("Ultimate Tic Tac Toe (終極井字棋)", "ultimate")
+        self.game_type.currentIndexChanged.connect(lambda _: self._update_visibility())
+        card_lay.addWidget(self._field_row(t("Game Type", "遊戲類型"), self.game_type)[0])
+
+        self.mode = qtui._deck_combo()
+        self.mode.addItem("PvP (玩家對玩家)", "pvp")
+        self.mode.addItem("Player vs Computer (玩家對電腦)", "pvc")
+        self.mode.addItem("Computer vs Computer (電腦對戰)", "cvc")
+        self.mode.currentIndexChanged.connect(lambda _: self._update_visibility())
+        card_lay.addWidget(self._field_row(t("Mode", "模式"), self.mode)[0])
+
+        self.first = qtui._deck_combo()
+        self.first.addItem(t("You move first — X", "你先手 — X"), "human")
+        self.first.addItem(t("Computer moves first — O", "電腦先手 — O"), "computer")
+        self.first.currentIndexChanged.connect(lambda _: self._update_visibility())
+        self.first_row, _ = self._field_row(t("First Player", "先手"), self.first)
+        card_lay.addWidget(self.first_row)
+
+        self.ai_x = qtui._deck_combo()
+        for key, label in ai_options_annotated("ultimate").items():
+            self.ai_x.addItem(label, key)
+        self.ai_x_row, _ = self._field_row(t("Player X — AI Level", "玩家 X — AI 等級"), self.ai_x)
+        card_lay.addWidget(self.ai_x_row)
+
+        self.ai_o = qtui._deck_combo()
+        for key, label in ai_options_annotated("ultimate").items():
+            self.ai_o.addItem(label, key)
+        self.ai_o_row, self.ai_o_label = self._field_row(
+            t("Player O — AI Level", "玩家 O — AI 等級"), self.ai_o
+        )
+        card_lay.addWidget(self.ai_o_row)
+
+        self.mcts = QSlider(Qt.Horizontal)
+        self.mcts.setRange(200, 30000)  # the C engine makes big budgets affordable
+        self.mcts.setSingleStep(100)
+        self.mcts.setValue(800)
+        card_lay.addWidget(
+            self._field_row(t("MCTS Strength", "MCTS 強度"), self._slider_row(self.mcts))[0]
+        )
+
+        self.mm_depth = QSlider(Qt.Horizontal)
+        self.mm_depth.setRange(2, 6)
+        self.mm_depth.setValue(4)
+        card_lay.addWidget(
+            self._field_row(
+                t("Minimax Depth (Ultimate)", "Minimax 深度（終極模式）"),
+                self._slider_row(self.mm_depth),
+            )[0]
+        )
+
+        # Go-style clock — main time, then byo-yomi periods (N × T s)
+        self.clock_preset = qtui._deck_combo()
+        self.clock_preset.addItem(t("No clock", "不計時"), "off")
+        self.clock_preset.addItem(t("Blitz: 3 min + 3×10s", "快棋：3 分 + 3×10 秒"), "blitz")
+        self.clock_preset.addItem(t("Rapid: 5 min + 3×20s", "快速：5 分 + 3×20 秒"), "rapid")
+        self.clock_preset.addItem(
+            t("Classical: 10 min + 5×30s", "古典：10 分 + 5×30 秒"), "classical"
+        )
+        card_lay.addWidget(
+            self._field_row(
+                t("Clock (main + byo-yomi)", "計時（主時限 + 讀秒）"), self.clock_preset
+            )[0]
+        )
+
+        self.assistant = QCheckBox(t("AI Assistant", "AI 助手"))
+        self.assistant.setChecked(True)
+        card_lay.addWidget(self.assistant)
+
+        # AZNet policy heat on the empty cells — dormant until a trained
+        # model exists (models/az_ultimate.pt), harmless when off, so default on.
+        self.policy_heat = QCheckBox(t("Assistant policy heat (AZ)", "助手策略熱圖（AZ）"))
+        self.policy_heat.setChecked(True)
+        card_lay.addWidget(self.policy_heat)
+
+        self.reduce_anim = QCheckBox(t("Reduce Motion (no animations)", "減少動態（停用動畫）"))
+        settings = QSettings("SBA", "SBA")
+        self.reduce_anim.setChecked(settings.value("reduce_motion", False, type=bool))
+        self.reduce_anim.toggled.connect(
+            lambda c: QSettings("SBA", "SBA").setValue("reduce_motion", c)
+        )
+        card_lay.addWidget(self.reduce_anim)
+
+        card_lay.addSpacing(10)
+
+        start_row = QHBoxLayout()
+        start_row.setSpacing(0)  # the pair interlocks across a shared seam
+        start_btn = _deck_button(t("Start Game", "開始遊戲"), primary=True, slant="r")
+        start_btn.clicked.connect(self._on_start)
+        start_row.addWidget(start_btn, 1)
+        settings_btn = _deck_button(t("Settings", "設定"), slant="l")
+        settings_btn.setObjectName("ghost")
+        settings_btn.clicked.connect(self.settings_requested.emit)
+        start_row.addWidget(settings_btn)
+        card_lay.addLayout(start_row)
+        return card
+
+    def _slider_row(self, slider):
+        wrapper = QWidget()
+        wrapper.setObjectName("fieldRow")
+        lay = QHBoxLayout(wrapper)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lab = QLabel(str(slider.value()))
+        lab.setObjectName("muted")
+        slider.valueChanged.connect(lambda v, lb=lab: lb.setText(str(v)))
+        lay.addWidget(slider, 1)
+        lay.addWidget(lab)
+        return wrapper
+
+    def _update_visibility(self):
+        mode = self.mode.currentData()
+        self.first_row.setVisible(mode == "pvc")
+        self.ai_x_row.setVisible(mode == "cvc")
+        self.ai_o_row.setVisible(mode in ("pvc", "cvc"))
+        # capability matrix (D65): the engine menus follow the board size —
+        # the MCTS family has no Normal backend
+        opts = ai_options_for(self.game_type.currentData())
+        # The labels, not just the keys: an engine this install cannot run is
+        # marked in the dropdown so the choice is visibly unavailable before
+        # Start, rather than failing in a worker after the board exists.
+        labelled = ai_options_annotated(self.game_type.currentData())
+        fallbacks = {"ultimate": ("Minimax", "MCTS"), "normal": ("Minimax", "Minimax")}[
+            self.game_type.currentData()
+        ]
+        for combo, fallback in ((self.ai_x, fallbacks[0]), (self.ai_o, fallbacks[1])):
+            cur = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            for key, label in labelled.items():
+                combo.addItem(label, key)
+            combo.setCurrentIndex(
+                max(0, list(opts).index(cur)) if cur in opts else list(opts).index(fallback)
+            )
+            combo.blockSignals(False)
+        if mode == "pvc":
+            label = (
+                t("Computer (X) — AI Level", "電腦 (X) — AI 等級")
+                if self.first.currentData() == "computer"
+                else t("Computer (O) — AI Level", "電腦 (O) — AI 等級")
+            )
+        else:
+            label = t("Player O — AI Level", "玩家 O — AI 等級")
+        self.ai_o_label.setText(label)
+
+    def _on_start(self):
+        s = new_session()
+        s["game_type"] = self.game_type.currentData()
+        s["mode"] = self.mode.currentData()
+        s["first_player"] = self.first.currentData()
+        s["ai_x"] = self.ai_x.currentData()
+        s["ai_o"] = self.ai_o.currentData()
+        if s["mode"] == "pvc":
+            s["ai_x"] = s["ai_o"]
+        s["mcts"] = self.mcts.value()
+        s["minimax_depth"] = self.mm_depth.value()
+        s["assistant_enabled"] = self.assistant.isChecked()
+        s["policy_heat"] = self.policy_heat.isChecked()
+        s["clock"] = qtui.CLOCK_PRESETS.get(self.clock_preset.currentData())
+        self.start_requested.emit(s)
+
+
+class SettingsPage(EndfieldPage):
+    back_requested = Signal()
+    BACKDROP = "static/backgrounds/survey-dark.svg"
+    IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
+
+    KEY_LABELS = {
+        "c_mcts": ("MCTS tree search in C", "C 完整 MCTS 樹搜尋"),
+        "c_minimax": ("Minimax backends in C", "C Minimax 後端"),
+        "c_rollout_pattern": (
+            "Pattern rollout (research, slower)",
+            "Pattern rollout（研究用，較慢）",
+        ),
+        "rollout_heuristic": ("Heuristic rollout (win/block)", "啟發式 rollout（贏/擋）"),
+        "tree_reuse": ("Reuse search tree between moves", "跨手重用搜尋樹"),
+        "dynamic_uct": ("Dynamic UCT exploration", "動態 UCT 探索"),
+        "opening_book": ("Opening book", "開局書"),
+        "micro_tablebase": ("Micro endgame tablebase", "micro 殘局表"),
+        "multithreaded": (
+            "Multithreaded MCTS (C root parallelization)",
+            "多執行緒 MCTS（C 樹根並行）",
+        ),
+        "symmetry": ("Symmetry reduction", "對稱性歸約"),
+        "use_lmr": ("Late move reductions", "LMR 剪枝"),
+        "use_killers": ("Killer move heuristic", "殺手棋啟發"),
+        "use_aspiration": ("Aspiration windows", "期望視窗"),
+        "use_eval_ordering": ("Eval-based root ordering", "根節點評估排序"),
+    }
+
+    # Functional grouping: (deck title, one-line explanation, [switch keys]).
+    # Everything here lives in the [engine] section of config.toml.
+    GROUPS = [
+        (
+            "C ENGINE BACKENDS",
+            "C 引擎後端",
+            "哪些演算法走原生 C 實作。關閉 c_mcts 後 MCTS 家族在 Ultimate 停用；"
+            "關閉 c_minimax 後 Minimax／Minimax Pro 停用（無 Python 回退）。",
+            ["c_mcts", "c_minimax", "c_rollout_pattern"],
+        ),
+        (
+            "MCTS SEARCH",
+            "MCTS 搜尋行為",
+            "影響 C 樹搜尋策略與棋力——C 引擎是唯一後端。"
+            "多執行緒 = C 樹根節點並行（threads 上限由 workers 決定）。",
+            ["rollout_heuristic", "tree_reuse", "dynamic_uct", "multithreaded"],
+        ),
+        (
+            "SEARCH AIDS",
+            "搜尋輔助結構",
+            "開局書、殘局表與對稱性歸約。",
+            ["opening_book", "micro_tablebase", "symmetry"],
+        ),
+        (
+            "MINIMAX PRUNING",
+            "MINIMAX PRO 剪枝",
+            "僅影響 Minimax Pro 引擎的搜尋加速。",
+            ["use_lmr", "use_killers", "use_aspiration", "use_eval_ordering"],
+        ),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("pageSettings")
+        self._build_ui()
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.addWidget(qtui.make_stripe())
+        top = QHBoxLayout()
+        title = QLabel("Settings — 設定")
+        title.setObjectName("title")
+        top.addWidget(title)
+        top.addStretch(1)
+        back = _deck_button(t("Back to Menu", "返回選單"))
+        back.setObjectName("ghost")
+        back.clicked.connect(self.back_requested.emit)
+        top.addWidget(back)
+        root.addLayout(top)
+        root.addWidget(self._build_interface_card())
+        root.addWidget(qtui.deck_label("ENGINE SWITCHES // config.toml"))
+        root.addWidget(self._build_switch_panel(), 1)
+        root.addLayout(self._build_button_row())
+
+    def _build_interface_card(self):
+        """Theme picker. One combo, applied the moment it changes:
+        qtui.set_theme repaints every open page, so no restart and no Save
+        are involved."""
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(qtui.deck_label("INTERFACE"))
+        sub = QLabel(t("Interface", "介面"))
+        sub.setObjectName("muted")
+        head.addSpacing(8)
+        head.addWidget(sub)
+        head.addStretch(1)
+        lay.addLayout(head)
+        hint = QLabel(
+            t(
+                "The theme switches live and is saved to config.toml.",
+                "佈景主題即時切換，並保存到 config.toml。",
+            )
+        )
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        row = QHBoxLayout()
+        lab = QLabel(t("Theme", "佈景主題"))
+        row.addWidget(lab)
+        self.theme_combo = qtui._deck_combo()
+        # activated (a user choice only): showing the live theme on page
+        # entry must not re-apply it
+        self.theme_combo.activated.connect(self._on_theme_chosen)
+        row.addWidget(self.theme_combo, 1)
+        lay.addLayout(row)
+        self.sync_theme_combo()
+        return card
+
+    def sync_theme_combo(self):
+        """List the switchable themes with the live one selected."""
+        combo = self.theme_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for name in qtui.switchable_themes():
+            combo.addItem(t(*qtui.THEME_LABELS.get(name, (name, name))), name)
+        combo.setCurrentIndex(max(0, combo.findData(qtui.ACTIVE_THEME)))
+        combo.blockSignals(False)
+
+    def _on_theme_chosen(self, index):
+        if not qtui.set_theme(self.theme_combo.itemData(index)):
+            self.sync_theme_combo()  # refused: show the theme still active
+
+    def _build_switch_panel(self):
+        """Scrollable panel: one card per GROUPS deck. The numeric knobs
+        (workers / assistant_sims / pro_time_ms) ride inside their decks."""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        panel = QWidget()
+        panel_lay = QVBoxLayout(panel)
+        panel_lay.setContentsMargins(4, 4, 12, 4)
+        panel_lay.setSpacing(12)
+
+        self._checks = {}
+        for deck, zh, hint, keys in self.GROUPS:
+            panel_lay.addWidget(self._build_group_card(deck, zh, hint, keys))
+
+        note = QLabel(
+            t(
+                "Applies immediately; saved to config.toml. Takes full effect on the next game.",
+                "立即生效並保存到 config.toml，下一局完全套用。",
+            )
+        )
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        panel_lay.addWidget(note)
+        panel_lay.addStretch(1)
+        scroll.setWidget(panel)
+        return scroll
+
+    def _build_group_card(self, deck, zh, hint, keys):
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(qtui.deck_label(deck))
+        sub = QLabel(zh)
+        sub.setObjectName("muted")
+        head.addSpacing(8)
+        head.addWidget(sub)
+        head.addStretch(1)
+        lay.addLayout(head)
+        hint_lbl = QLabel(hint)
+        hint_lbl.setObjectName("muted")
+        hint_lbl.setWordWrap(True)
+        lay.addWidget(hint_lbl)
+        for key in keys:
+            en, zh_key = self.KEY_LABELS.get(key, (key, key))
+            cb = QCheckBox(f"{en} — {zh_key}  [{key}]")
+            cb.setChecked(bool(cfg_engine(key, False)))
+            lay.addWidget(cb)
+            self._checks[key] = cb
+        if keys[0] == "c_mcts":
+            lay.addLayout(
+                self._build_spin_row(
+                    t("C search threads", "C 搜尋執行緒數") + "  [workers]",
+                    "workers_spin",
+                    1,
+                    16,
+                    1,
+                    int(cfg_engine("workers", 8)),
+                )
+            )
+            lay.addLayout(
+                self._build_spin_row(
+                    t("AI Assistant sims (Best Moves analysis)", "AI 助手模擬數（最佳著法分析）")
+                    + "  [assistant_sims]",
+                    "assistant_sims_spin",
+                    200,
+                    30000,
+                    100,
+                    int(cfg_engine("assistant_sims", 2000)),
+                )
+            )
+        if keys[0] == "use_lmr":
+            # the C Pro backend caps each move at this wall-clock budget;
+            # without a control here it was hard-wired to 8 s in cengine
+            lay.addLayout(
+                self._build_spin_row(
+                    t("Minimax Pro time cap (ms)", "Minimax Pro 每步時限（毫秒）")
+                    + "  [pro_time_ms]",
+                    "pro_time_spin",
+                    100,
+                    60000,
+                    500,
+                    int(cfg_engine("pro_time_ms", 8000)),
+                )
+            )
+        return card
+
+    def _build_spin_row(self, text, attr, lo, hi, step, value):
+        """Label + QSpinBox bound to `self.<attr>`; the three numeric engine
+        knobs are the same widget with different bounds."""
+        row = QHBoxLayout()
+        lbl = QLabel(text)
+        row.addWidget(lbl)
+        spin = QSpinBox()
+        spin.setRange(lo, hi)
+        spin.setSingleStep(step)
+        spin.setValue(value)
+        row.addWidget(spin)
+        row.addStretch(1)
+        setattr(self, attr, spin)
+        return row
+
+    def _build_button_row(self):
+        btn_row = QHBoxLayout()
+        save = _deck_button(t("Save Settings", "保存設定"), primary=True)
+        save.clicked.connect(self._on_save)
+        btn_row.addWidget(save)
+        reset = _deck_button(t("Restore Defaults", "恢復預設"))
+        reset.setObjectName("ghost")
+        reset.clicked.connect(self._on_reset)
+        btn_row.addWidget(reset)
+        btn_row.addStretch(1)
+        self.status_lbl = QLabel("")
+        self.status_lbl.setObjectName("muted")
+        btn_row.addWidget(self.status_lbl)
+        return btn_row
+
+    def refresh_values(self):
+        self.sync_theme_combo()
+        for key, cb in self._checks.items():
+            cb.setChecked(bool(cfg_engine(key, False)))
+        self.workers_spin.setValue(int(cfg_engine("workers", 8)))
+        self.assistant_sims_spin.setValue(int(cfg_engine("assistant_sims", 2000)))
+        self.pro_time_spin.setValue(int(cfg_engine("pro_time_ms", 8000)))
+
+    def _on_save(self):
+        save_engine_config({"engine": self._collect()})
+        self.status_lbl.setText(t("Saved to config.toml", "已保存到 config.toml"))
+
+    def _on_reset(self):
+        save_engine_config()  # scalar defaults; hand-managed tables are kept
+        self.refresh_values()
+        self.status_lbl.setText(t("Defaults restored", "已恢復預設"))
+
+    def _collect(self):
+        eng = {key: cb.isChecked() for key, cb in self._checks.items()}
+        eng["workers"] = self.workers_spin.value()
+        eng["assistant_sims"] = self.assistant_sims_spin.value()
+        eng["pro_time_ms"] = self.pro_time_spin.value()
+        return eng
