@@ -280,6 +280,7 @@ def test_alphazero_requires_a_trained_model(monkeypatch):
 def test_alphazero_requires_the_optional_torch_stack(monkeypatch):
     """torch is optional for the repo but mandatory for the AZ engine type;
     the assistant overlay still degrades to 'no heat' instead of raising."""
+    monkeypatch.setattr(ai, "_rust_weights_for", lambda game: None)
     monkeypatch.setattr(ai, "_az_module", lambda: None)
     g = RustUltimateGame()
     apply_move(g, (4, 4))

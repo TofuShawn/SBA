@@ -207,7 +207,8 @@ def test_az_policy_priors_guards(monkeypatch):
 
     gu = rust_game_from_bits(mx=0b000000111)
     assert gu.is_over() and ai.az_policy_priors(gu) is None
-    # no trained model in the repo (cached as None) -> "no heat"
+    # no trained model in the repo (neither Rust sidecar nor cached torch model) -> "no heat"
+    monkeypatch.setattr(ai, "_rust_weights_for", lambda game: None)
     monkeypatch.setitem(ai._AZ_MODELS, "ultimate", None)
     assert ai.az_policy_priors(RustUltimateGame()) is None
 
