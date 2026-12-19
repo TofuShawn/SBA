@@ -226,14 +226,16 @@ fn run_batch<B: Backend>(
         planes.extend_from_slice(&r.planes);
     }
     let mut all_rows = forward_rows(model, device, &planes, b).into_iter();
+    // Publish batch stats BEFORE waking callers via reply.send so callers
+    // observing the reply always see the completed batch and row counts.
+    stats.batches.fetch_add(1, Ordering::Release);
+    stats.real_rows.fetch_add(n_real as u64, Ordering::Release);
     for (r, count) in pending.drain(..).zip(counts) {
         let rows: Vec<(Vec<f32>, f32)> = all_rows.by_ref().take(count).collect();
         // A requester that died before recv makes this send fail — nothing to
         // do; the worker must keep serving the rest regardless.
         let _ = r.reply.send(rows);
     }
-    stats.batches.fetch_add(1, Ordering::Relaxed);
-    stats.real_rows.fetch_add(n_real as u64, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -298,8 +300,8 @@ mod tests {
                 });
             }
         });
-        assert!(stats.real_rows.load(std::sync::atomic::Ordering::Relaxed) >= 300);
-        assert!(stats.batches.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+        assert!(stats.real_rows.load(Ordering::Acquire) >= 300);
+        assert!(stats.batches.load(Ordering::Acquire) >= 2);
     }
 
     #[test]
@@ -317,8 +319,8 @@ mod tests {
             .collect();
         let rows = search::Evaluator::evaluate_batch(&mut handle, planes.clone()).unwrap();
         assert_eq!(rows.len(), 256);
-        assert_eq!(stats.batches.load(Ordering::Relaxed), 1);
-        assert_eq!(stats.real_rows.load(Ordering::Relaxed), 256);
+        assert_eq!(stats.batches.load(Ordering::Acquire), 1);
+        assert_eq!(stats.real_rows.load(Ordering::Acquire), 256);
         for i in [0usize, 1, 127, 255] {
             let x = Tensor::<B, 4>::from_data(
                 TensorData::new(planes[i].to_vec(), shape(&[1, 4, 9, 9])),
@@ -354,8 +356,8 @@ mod tests {
             .collect();
         let rows = search::Evaluator::evaluate_batch(&mut handle, planes).unwrap();
         assert_eq!(rows.len(), 100);
-        assert_eq!(stats.batches.load(Ordering::Relaxed), 1);
-        assert_eq!(stats.real_rows.load(Ordering::Relaxed), 100);
+        assert_eq!(stats.batches.load(Ordering::Acquire), 1);
+        assert_eq!(stats.real_rows.load(Ordering::Acquire), 100);
     }
 
     #[test]
