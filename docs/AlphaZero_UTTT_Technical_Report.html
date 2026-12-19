@@ -400,7 +400,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-5">
-  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py</span> 第 101–119 行 — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py</span> 第 112–130 行 — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def encode(game):
     """Return tensor [4, size, size]:
     plane 0 = X marks, plane 1 = O marks, plane 2 = turn (1.0 if X to move),
@@ -729,7 +729,7 @@ def solver_move(game, mcts_budget=800):
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-14">
-  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py</span> 第 143–181 行 — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py</span> 第 154–192 行 — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
   <pre><code class="language-python">class ResBlock(nn.Module):
     def __init__(self, channels):
         super().__init__()
@@ -837,7 +837,7 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/az/alphazero.py</span> 第 266–327 行 — mcts_search（一）：初始化、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-16"><span><span class="tag">src/az/alphazero.py</span> 第 259–320 行 — mcts_search（一）：初始化、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def mcts_search(
     game,
     model,
@@ -903,7 +903,7 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/az/alphazero.py</span> 第 328–373 行 — mcts_search（二）：批次推論、clone_apply 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-17"><span><span class="tag">src/az/alphazero.py</span> 第 321–366 行 — mcts_search（二）：批次推論、clone_apply 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
   <pre><code class="language-python">        # One batched forward, padded to a fixed shape so MIOpen keeps one kernel.
         if leaves:
             n_real = len(leaves)
@@ -980,7 +980,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 722–783 行 — self_play_game：兩階段 MCTS／C 引擎採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 715–755 行 — self_play_game：神經網路 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def self_play_game(
     make_game_fn,
     model,
@@ -988,35 +988,14 @@ p(a) \propto N(s,a)^{1/\tau}
     temp,
     dirichlet_eps=DIRICHLET_EPS,
     value_target="root_mean",
-    use_network=True,
 ):
     game = make_game_fn()
     states, targets, players, values = [], [], [], []
     while not game.is_over():
         legal = game.legal_moves()
-        if use_network:
-            root, counts = mcts_search(
-                game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
-            )
-        else:
-            # Stage 1: pure MCTS (heuristic rollouts, no network) so policy
-            # and value targets come from classical search quality. The
-            # native C tree search runs it ~37x faster; root stats
-            # carry (move, visits, wins, mover) exactly like MCTSNode.
-            from engines import cengine as _ce
-            from engines.cengine import _c_search_opts
-
-            root_mv, stats, _tree = _ce.mcts_search(game, sims, opts=_c_search_opts())
-            if stats:
-                counts = {(m // 9, m % 9): int(v) for m, v, w, _mo, _d in stats}
-                root = _CRootView(stats)
-            else:
-                # the pure-Python MCTS retired with the removal project —
-                # stage 1 needs the native engine, full stop
-                raise RuntimeError(
-                    "stage-1 pure-MCTS self-play requires the native engine"
-                    " (build it with `python dev.py build`)"
-                )
+        root, counts = mcts_search(
+            game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
+        )
         value = _root_value(root)
         n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
         n = n + 1e-8
@@ -1047,7 +1026,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 867–918 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 837–888 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
     """One game's worth of SGD steps on a replay batch.
 
@@ -1112,7 +1091,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1574–1663 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1553–1641 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
@@ -1132,7 +1111,6 @@ p(a) \propto N(s,a)^{1/\tau}
                 games,
                 game_type,
                 value_target,
-                use_network,
             ),
         )
 
@@ -1150,7 +1128,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
     done = 0
     pos_total = 0
-    stage = 2 if use_network else 1
+    stage = 2
     # every game still waiting for a result. A worker that dies mid-game
     # (GPU OOM, driver reset) never puts anything on the queue, so a bare
     # get() would block the whole run forever; the timeout turns that into
