@@ -78,12 +78,24 @@ jobs:
       - name: Resolve release tag
         id: tag
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
           else
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            TAG="$INPUT_TAG"
           fi
+          if [ -n "$TAG" ]; then
+            case "$TAG" in
+              *..*|*/*) echo "invalid release tag: $TAG"; exit 1 ;;
+            esac
+            printf '%s' "$TAG" | grep -Eq '^v[0-9A-Za-z._-]+$' || {
+              echo "invalid release tag: $TAG"; exit 1; }
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Package source + prebuilt engine
         shell: bash
@@ -130,7 +142,7 @@ jobs:
           print('packed: generated start.bat + engines')
           PY
           fi
-          sha256sum "$ZIP" > "$ZIP".sha256
+          (cd dist && sha256sum "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
 
       # The report promises verbatim code quotes with file names and line
       # numbers. Both checks exit 1 on a mismatch, so a report that drifted
@@ -204,18 +216,30 @@ jobs:
             echo "sba_engine.so missing — no search backend"; exit 1; }
           test -f bin/sba_game.so || {
             echo "sba_game.so missing — Ultimate cannot run"; exit 1; }
-          ldd bin/sba_engine.so bin/sba_game.so
+          ldd -r bin/sba_engine.so bin/sba_game.so
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.so'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.so'); print('game layer ok')"
 
       - name: Resolve release tag
         id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
           else
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            TAG="$INPUT_TAG"
           fi
+          if [ -n "$TAG" ]; then
+            case "$TAG" in
+              *..*|*/*) echo "invalid release tag: $TAG"; exit 1 ;;
+            esac
+            printf '%s' "$TAG" | grep -Eq '^v[0-9A-Za-z._-]+$' || {
+              echo "invalid release tag: $TAG"; exit 1; }
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Package source + prebuilt engine
         env:
@@ -271,7 +295,7 @@ jobs:
               add_exec(tf, 'bin/sba_game.so', 'bin/sba_game.so')
           PY
           gzip -9 -n "$TAR"
-          sha256sum "$TGZ" > "$TGZ".sha256
+          (cd dist && sha256sum "$(basename "$TGZ")" > "$(basename "$TGZ").sha256")
 
       - uses: actions/upload-artifact@v7
         with:
@@ -291,12 +315,22 @@ jobs:
 
       - name: Resolve release tag
         id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
           else
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            TAG="$INPUT_TAG"
           fi
+          case "$TAG" in
+            *..*|*/*) echo "invalid release tag: $TAG"; exit 1 ;;
+          esac
+          printf '%s' "$TAG" | grep -Eq '^v[0-9A-Za-z._-]+$' || {
+            echo "invalid release tag: $TAG"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Download release artifacts
         uses: actions/download-artifact@v7
@@ -309,16 +343,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           ls -lh dist/
           # written notes win (docs/releases/<tag>.md); tags without one
           # fall back to the auto-generated commit list
           if [ -f "docs/releases/${TAG}.md" ]; then
             gh release create "$TAG" dist/* \
+              --target "$TARGET_SHA" \
               --title "SBA $TAG" \
               --notes-file "docs/releases/${TAG}.md"
           else
             gh release create "$TAG" dist/* \
+              --target "$TARGET_SHA" \
               --title "SBA $TAG" \
               --generate-notes
           fi
