@@ -63,10 +63,10 @@ module = ["engines.cengine", "az.rustbridge"]
 check_untyped_defs = true
 
 [tool.ruff.lint.mccabe]
-# C901 is deliberately NOT in the lint gate selection above — max-complexity
-# only takes effect for the warn-only `dev.py complexity` report on src/ui
-# (findings print, nothing blocks). The GamePage split decides whether the
-# report graduates into a gate.
+# C901 is enforced as a scoped CI gate on src/ui/ (graduated after the H2
+# GamePage split); it stays out of the global lint selection above because
+# other modules have not been cleaned up yet. `dev.py complexity` also prints
+# the warn-only func_len.py report across src/.
 max-complexity = 10
 
 [tool.coverage.run]
