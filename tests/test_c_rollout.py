@@ -10,14 +10,15 @@ import threading
 import pytest
 
 
-from engines.cbridge import (
+from engines.cengine import (
+    _ENGINE_LIB,
+    _LEGACY_LIB,
     _c_rollout_state,
     _get_c_rollout,
     _get_c_rollout_pattern,
 )
 from engines.ai import get_ai_move, set_engine_config
 from engines import cengine as _ce
-from engines.cengine import _ENGINE_LIB, _LEGACY_LIB
 from az.rustbridge import RustUltimateGame
 from core.game import (
     O,

@@ -28,8 +28,8 @@
   - `Solver` — 完美解：普通模式讀持久化解表（`data/tt_normal.bin`，`--build-tables` 重建）；終極模式為 MCTS fallback
   - `AlphaZero` — 神經網路引導的 MCTS（僅終極模式）
 - **AI 助手面板**：分析目前局面，顯示最佳 3-5 步、勝率、一句話原因（win/block/fork/center/corner/positional），點擊可在棋盤上標示；可開啟**策略熱圖**（AZ policy 色塊疊空格，需已訓練模型）
-- **可調 AI 強度**：MCTS 迭代數（200-3000）與 Minimax 深度（2-6）
-- **引擎優化**（`config.toml` 可開關）：開局書、micro 殘局表、啟發式 rollout、樹重用、動態 UCT、漸進式加粗、提早終止、fork 評估、killer/LMR/aspiration、D4 對稱性、物件池、bitboard、多執行緒 MCTS
+- **可調 AI 強度**：MCTS 迭代數（200-30000）與 Minimax 深度（2-6）
+- **引擎優化**（`config.toml` 可開關）：開局書、micro 殘局表、啟發式 rollout、pattern rollout 變體（預設關）、樹重用、動態 UCT、killer/LMR/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS
 - **電腦對戰控制**：速度（0.1-2.0s）、自動播放、手動「下一步」
 - **先手選擇**：人機模式可選玩家（X）或電腦先手
 - **終末地工業 console 主題**：訊號黃 × 炭灰、deck 標籤、瞄準括號、落子蓋章與勝利線動畫（可「減少動態」）
@@ -57,8 +57,12 @@ pip install -r requirements.txt
 `dlopen`／`LoadLibrary` 只認它是共享庫，不看副檔名。缺失時只剩 Random
 與 Basic 可用：其餘引擎都需要原生後端（D65 起）。
 
-**選用 — AlphaZero**：神經網路引擎需要 `torch`（CPU 版即可，模型很小；
-`numpy` 已列入 `requirements.txt`）。只有要使用或訓練 AlphaZero 才需要安裝：
+**選用 — AlphaZero**：若已建置 Rust 原生程式（`python dev.py build`）並備有
+`models/az_ultimate.safetensors`（D74 起訓練僅輸出單一 `.safetensors` 權重），
+在終極模式對弈 AlphaZero 與顯示 UI 策略熱力圖皆可**免裝 `torch`** 直接透過
+`sba_debug serve` 執行。僅在需要**訓練／評估**（`--train-az`／`--eval-az`）或
+未建置 `sba_debug` 時使用 Python 後備，才需安裝
+`torch`（`numpy` 已列入 `requirements.txt`）：
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -73,9 +77,10 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 [`docs/tutorial-zh.md`](docs/tutorial-zh.md)（簡體）／
 [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md)（繁體）。
 
-python dev.py` 是任務入口（build / test / test-rust /
+`python dev.py` 是任務入口（build / test / test-rust /
 lint / format / clippy / clippy-core / cgate / bench-selfplay / self-test）；
-分支模型與環境需求見 [`docs/development.md`](docs/development.md)。
+分支模型與環境需求見 [`docs/development.md`](docs/development.md)，貢獻與 PR
+規範見 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 ---
 
@@ -160,7 +165,7 @@ python sba.py --eval-az --games 30 --sims 200
 `--dirichlet-eps 0.25`（根節點探索噪聲，0 停用）、`--lr 1e-3`（線性退火到 1/5）、
 `--workers 8`（多進程自對弈，每個 worker 一份 GPU 模型副本）、
 `--selfplay-engine auto|rust|python`（自對弈來源：Rust exe／Python mp.Pool；
-auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進程分攤對局）、
+Stage 1 強制走原生 `sba_selfplay --mode pure-mcts` — D74）、`--selfplay-procs N`（K 個 exe 進程分攤對局）、
 `--csv`（訓練曲線 CSV——每局一行：loss / LR / temp / eval 勝敗和 / checkpoint，
 預設 `<model>.csv`；新 run 覆寫、resume 續寫）、
 `--channels 128`、`--blocks 5`。自對弈前段 temp 從 1.0 線性退到 0.05，
@@ -169,9 +174,9 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 ## 設定
 
 所有引擎開關與參數集中在 **`config.toml`**（repo 根目錄）：啟發式 rollout、
-樹重用、動態 UCT、開局書、micro 殘局表、LMR/killer/aspiration、對稱性、
-物件池、bitboard、多執行緒 MCTS、UCT/RAVE 常數，以及 session 預設值
-（`mcts_budget`、`minimax_depth`）。缺省鍵自動回退程式碼預設；可用環境變數
+pattern rollout 變體、樹重用、動態 UCT、開局書、micro 殘局表、
+LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RAVE 常數，
+以及 session 預設值（`mcts_budget`、`minimax_depth`、`theme`）。缺省鍵自動回退程式碼預設；可用環境變數
 `SBA_CONFIG` 指向其他檔案，但該檔案同時會被讀取與寫回，因此必須位於
 **本倉庫或系統暫存目錄內**（與設定寫入共用同一道路徑防護）。
 
@@ -201,13 +206,14 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
   |   派發、AlphaZero 橋、快取重置                         |
   |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）：     |
   |   src/config.py            ROOT、config.toml、路徑防護 |
-  |   src/engines/cbridge.py   ctypes 邊界（即 DLL）       |
+  |   src/engines/cengine.py   ctypes 邊界（即 DLL）       |
   |   src/analysis/books.py    Basic 啟發式 + 開局書       |
   |   src/analysis/tablebase.py  Normal 求解 + Solver     |
   |   src/analysis/analysis.py  助手 + 勝率               |
   +---------+--------------------------------------------+
             |
-            |  lazy import（選了 AlphaZero 才載入 torch）
+            |  優先走 rustinfer（具 .safetensors + sba_debug 時免 torch），
+            |  其餘情境（訓練／後備）才 lazy import torch
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
@@ -219,21 +225,24 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
       規則層                   v
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
-  | NormalGame / UltimateGame / BitUltimateGame          |
-  | 唯一的事實來源：legal_moves() make_move()             |
-  | result() clone()                                     |
+  | NormalGame（3x3 規則與共用棋盤輔助）                 |
+  | Ultimate 規則已遷入 Rust：src/az/rustbridge.py       |
+  | （RustUltimateGame — D65 已退役 Python 版 Ultimate） |
   +------------------------------------------------------+
 
   側掛（不屬於任何層——從側面載入）
     config.toml -------------- > src/config.py  全部引擎開關 + session 預設（D11）
-    src/engines/cengine.py + dll > src/engines/cbridge.py  C 後端（D25-D30, D37）：
+    src/engines/*.c + dll --- > src/engines/cengine.py  C 後端（D25-D30, D37）：
                                               完整 MCTS 樹、rollout、minimax 家族
                                               都在 bin/sba_engine 原生庫（約 37 倍；由
                                               src/tools/build.py 構建；缺失則只剩
                                               Random/Basic 可用）
-    src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：
-                                              wave 搜尋 + 批次 burn 推論，
-                                              safetensors 記錄、K 進程分攤
+    src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：含二階段 wave 搜尋／
+                                              批次 burn 推論與一階段純 C MCTS（`--mode
+                                              pure-mcts`）、safetensors 記錄；並靜態連結
+                                              src/engines/*.c（`c_engines.rs`）
+                            > src/az/rustinfer.py     常駐 `sba_debug serve` 橋接：
+                                              讀 .safetensors 免 torch 對弈與 UI 熱力圖
     src/sba-game (Rust) --- > src/az/rustbridge.py  狀態層（D48）：
                                               clone/apply/legal/result 打包位元板，
                                               產物 bin/sba_game.dll|so
@@ -244,9 +253,12 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 
 閱讀要點：
 
-- **[1] `src/core/game.py`**：先讀 `UltimateGame` 的「落子位置決定對手下一步
-  macro」強制路由——整個專案的規則核心。
-- **[2] `src/engines/ai.py`（門面）**：引擎分居 `engines/cbridge.py`
+- **[1] `src/core/game.py` 與 `src/az/rustbridge.py`**：普通 3×3 規則位於
+  `game.py`（`NormalGame`），終極 9×9 規則位於 Rust 狀態層 `rustbridge.py`
+  （`RustUltimateGame`，由 `src/sba-game/` 承載；純 Python `UltimateGame` /
+  `BitUltimateGame` 已於 D65 退役）。建議先從「落子位置決定對手下一步 macro」
+  的強制路由規則讀起。
+- **[2] `src/engines/ai.py`（門面）**：引擎分居 `engines/cengine.py`
   （C 邊界）/ `analysis/tablebase.py` / `analysis/analysis.py` /
   `analysis/books.py`；按 `get_basic_move` → `minimax_*`（C 後端）→
   `analyze_position` 的順序跳讀；MCTS 家族的 python 樹已隨移除專案退役。
@@ -376,7 +388,7 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 - [NumPy](https://github.com/numpy/numpy) — AlphaZero 訓練用的陣列工具
 - [safetensors](https://github.com/huggingface/safetensors) — 自對弈記錄格式，以及交給 Rust exe 的權重交接格式
 - [burn + cubecl](https://github.com/tracel-ai/burn) — 自對弈 exe 背後的純 Rust 推論引擎（wgpu/Vulkan 後端）
-- 以及讓 exe 保持精簡的 Rust crate：[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
+- 以及讓 exe 保持精簡的 Rust crate：[ash](https://github.com/ash-rs/ash)（選用原生 Vulkan 推論後端）、[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### 算法出處
 
@@ -404,18 +416,18 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 `config.toml`、`.github/workflows/`）——皆以 **GNU GPL 第 3 版或任何更後版本
 （GPL-3.0-or-later）** 授權釋出，詳細條款請見 [LICENSE](LICENSE)。
 
-**文件與原創圖像**：技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
+**文件與原創圖像**——技術報告（`docs/AlphaZero_UTTT_Technical_Report.html`
 及其發佈的 HTML/PDF 版本）、教程（`docs/tutorial-zh*.md`）與 UI 背景
-圖檔（`static/backgrounds/*.svg`）以（[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)）
-授權。
-內嵌元件授權：
-Noto Sans TC（SIL OFL 1.1）
-highlight.js 主題（BSD-3-Clause）
-MathJax 3（Apache-2.0，建置期 SVG）
+圖檔（`static/backgrounds/*.svg`）——皆以 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+授權。內嵌元件保留各自授權：
+
+- Noto Sans TC（© 2014–2021 Adobe，SIL OFL 1.1，見 [docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt)）
+- highlight.js 主題（BSD-3-Clause）
+- MathJax 3（Apache-2.0，建置期 SVG）
 
 **工程記錄**——`docs/decisions.md`（決策記錄）、`docs/development.md`、
-`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——是專案的技術記錄，
-隨程式碼以 **GPL-3.0-or-later** 授權。
+`docs/PROPOSAL.md`、`CONTRIBUTING.md`、`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——
+是專案的技術記錄，隨程式碼以 **GPL-3.0-or-later** 授權。
 
 **訓練出的模型權重**——`.pt` 與 `.safetensors` 格式的權重檔，發佈
 以 **Apache License 2.0** 授權。
@@ -423,8 +435,9 @@ MathJax 3（Apache-2.0，建置期 SVG）
 
 ### 第三方授權
 
-內嵌的 UI 字體以 **SIL Open Font License 1.1** 授權散布，許可證全文隨字體附於
-`static/fonts/`：
+內嵌的 UI 與報告字體以 **SIL Open Font License 1.1** 授權散布，許可證全文隨字體附於
+`static/fonts/` 與 `docs/assets/fonts/`：
 
 - [Inter](https://github.com/rsms/inter) — © 2020 The Inter Project Authors（`static/fonts/Inter-*.ttf`）
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — © 2020 The JetBrains Mono Project Authors（`static/fonts/JetBrainsMono-*.ttf`）
+- [Noto Sans TC](https://github.com/notofonts/noto-cjk) — © 2014–2021 Adobe（保留字體名稱 `'Source'`，`docs/assets/fonts/NotoSansTC-VF.ttf`，[docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt)）

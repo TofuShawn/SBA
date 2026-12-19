@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Regenerate the committed SPIR-V blobs from the GLSL sources. Only needed when
+# editing a .comp file: the crate embeds the pinned .spv via include_bytes!, so
+# building the crate itself never requires glslc / a Vulkan SDK.
+set -euo pipefail
+cd "$(dirname "$0")"
+for f in pack_input conv_generic head_conv1x1 head_conv1x1_c128 pol_fc val_fc; do
+    glslc -fshader-stage=compute -O --target-env=vulkan1.1 "$f.comp" -o "$f.spv"
+done
+glslc -fshader-stage=compute -O --target-env=vulkan1.1 \
+    -DTILE_M=64 -DTILE_N=64 -DRTM=4 -DRTN=4 \
+    conv3x3_c128.comp -o conv3x3_c128_large.spv
+glslc -fshader-stage=compute -O --target-env=vulkan1.1 \
+    -DTILE_M=32 -DTILE_N=32 -DRTM=4 -DRTN=4 \
+    conv3x3_c128.comp -o conv3x3_c128_small.spv
+echo "compiled $(ls -1 ./*.spv | wc -l) shaders"

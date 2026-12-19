@@ -24,8 +24,9 @@ LICENSE.models (Apache License 2.0).
       https://github.com/TofuShawn/SBA
 
   Engineering records — docs/decisions.md, docs/development.md,
-  docs/releases/*.md and docs/rocm-wsl2.md are technical records of a GPL
-  project and are distributed under GPL-3.0-or-later with the code.
+  docs/PROPOSAL.md, CONTRIBUTING.md, docs/releases/*.md and docs/rocm-wsl2.md
+  are technical records of a GPL project and are distributed under
+  GPL-3.0-or-later with the code.
 
   Trained model weights — .pt and .safetensors weight files, if published.
   Apache License 2.0, full text in LICENSE.models. GPLv3 section 2 covers a

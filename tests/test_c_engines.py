@@ -108,64 +108,64 @@ def test_dispatch_raves_require_the_c_backend():
 
 def test_tree_reuse_switch_gates_the_c_mcts_path(monkeypatch):
     """tree_reuse=false must gate BOTH ends of the C reuse cycle: no prev
-    handed to cengine and no arena parked in _C_PREV (the D53 fix — the
+    handed to mcts_search and no arena parked in _C_PREV (the D53 fix — the
     switch used to be read by the Python tree only)."""
-    from engines import cbridge
+    from engines import cengine
 
     seen = []
-    real = _ce().mcts_search
+    real = cengine.mcts_search
 
     def spy(state, it, **kw):
         seen.append(kw.get("prev"))
         return real(state, it, **kw)
 
-    monkeypatch.setattr(_ce(), "mcts_search", spy)
+    monkeypatch.setattr(cengine, "mcts_search", spy)
     set_engine_config({"engine": {"tree_reuse": False}})
     try:
         g = _out_of_book()
-        assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
-        assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
+        assert cengine._c_mcts_move(g, 200) in g.legal_moves()
+        assert cengine._c_mcts_move(g, 200) in g.legal_moves()
         assert seen == [None, None]
-        assert cbridge._C_PREV.get("MCTS") is None
+        assert cengine._C_PREV.get("MCTS") is None
     finally:
         set_engine_config()
-        cbridge._C_PREV.clear()
+        cengine._C_PREV.clear()
     # switch on: the second search receives the first one's arena
     g = _out_of_book()
-    assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
-    assert cbridge._c_mcts_move(g, 200) in g.legal_moves()
+    assert cengine._c_mcts_move(g, 200) in g.legal_moves()
+    assert cengine._c_mcts_move(g, 200) in g.legal_moves()
     assert seen[2] is None and seen[3] is not None
-    cbridge._C_PREV.clear()
+    cengine._C_PREV.clear()
 
 
 def test_tree_reuse_switch_gates_the_c_rave_path(monkeypatch):
     """Same gate on the RAVE/GRAVE wrapper — it shares the _C_PREV slots
     and had the same unconditional-reuse bug."""
-    from engines import cbridge
+    from engines import cengine
 
     seen = []
-    real = _ce().rave_search
+    real = cengine.rave_search
 
     def spy(state, it, **kw):
         seen.append(kw.get("prev"))
         return real(state, it, **kw)
 
-    monkeypatch.setattr(_ce(), "rave_search", spy)
+    monkeypatch.setattr(cengine, "rave_search", spy)
     set_engine_config({"engine": {"tree_reuse": False}})
     try:
         g = _out_of_book()
-        assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
-        assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+        assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+        assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
         assert seen == [None, None]
-        assert cbridge._C_PREV.get("RAVE") is None
+        assert cengine._C_PREV.get("RAVE") is None
     finally:
         set_engine_config()
-        cbridge._C_PREV.clear()
+        cengine._C_PREV.clear()
     g = _out_of_book()
-    assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
-    assert cbridge._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+    assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
+    assert cengine._c_rave_grave_move(g, 200, grave=False) in g.legal_moves()
     assert seen[2] is None and seen[3] is not None
-    cbridge._C_PREV.clear()
+    cengine._C_PREV.clear()
 
 
 def test_c_minimax_pro_dispatch_and_normal_delegation(monkeypatch):
@@ -197,6 +197,38 @@ def test_c_minimax_pro_prefers_the_faster_win():
 
     g = rust_game_from_bits(px={2: 3}, mx=0b000000011, current=0, active=2)
     assert _ce().minimax_pro(g, 5) == (2, 2)
+
+
+def test_c_minimax_pro_tt_replacement_keeps_scores_exact():
+    """Depth-preferred TT replacement must not change the search value: a
+    tiny table (which now replaces shallow entries once it is at its cap)
+    and a huge one must agree on the score for the same position."""
+    import ctypes
+
+    ce = _ce()
+    lib = ce._load()
+    if lib is None:
+        pytest.skip("native engine not built")
+    g = _out_of_book()
+    ca, ma, player, active = ce._serialized_arrays(g)
+    scores = []
+    for tt_max in (4, 8, 64, 300000):
+        opts = ce.ProOpts(1, 1, 1, 1, 1, tt_max)
+        best = ctypes.c_int32(-1)
+        score = ctypes.c_double(0.0)
+        lib.sba_minimax_pro(
+            ca,
+            ma,
+            player,
+            active,
+            4,
+            8000,
+            ctypes.byref(opts),
+            ctypes.byref(best),
+            ctypes.byref(score),
+        )
+        scores.append(score.value)
+    assert len(set(scores)) == 1, scores
 
 
 def test_c_minimax_pro_time_limit_stays_sane():
@@ -333,7 +365,7 @@ def test_move_text_and_tt_key_shapes():
     """The UI-facing move labels and the position hash: int = Normal,
     tuple = ultimate (macro-badge prefix); the hash covers 81 micro cells
     + 9 macro badges with dots for empties."""
-    from engines.cbridge import _tt_key, move_text
+    from engines.cengine import _tt_key, move_text
 
     assert move_text(4) == "(2,2)"
     assert move_text((4, 4)) == "B5 (2,2)"
@@ -347,3 +379,18 @@ def test_move_text_and_tt_key_shapes():
     # (X played, so it is O's turn — the flip is unconditional on ultimate)
     assert len(key) == 84 and key.count(".") == 80
     assert key.endswith("|4O")
+
+
+def test_flat_mcts_zero_per_move_and_prev_tree_type_check():
+    """Regression: flat_mcts rejects per_move <= 0 instead of returning NaN-picked
+    move 0, and passing a GRAVE tree handle to sba_mcts_search is safely ignored."""
+    ce = _ce()
+    if not ce.available(engine=True):
+        pytest.skip("full engine DLL not built")
+    g = RustUltimateGame()
+    assert ce.flat_mcts(g, per_move=0) is None
+    grave_mv, grave_stats, grave_tree = ce.grave_search(g, 80, k=150)
+    assert grave_mv is not None and grave_stats and grave_tree is not None
+    # cross-type handle must be rejected by magic tag without crashing
+    mcts_mv, mcts_stats, _ = ce.mcts_search(g, 80, prev=grave_tree)
+    assert mcts_mv is not None and mcts_stats

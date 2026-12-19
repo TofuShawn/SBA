@@ -176,5 +176,5 @@
   "sims": 200,
   "torch": "2.10.0a0+rocm7.10.0a20251120",
   "weights": "models/az_ultimate.pt.archive",
-  "weights_sha": "d7519c9dee7d88dc9b1b44d3bfb1fc5cadc05cf73e151be4066636740db1b8b6"
+  "weights_sha": "55b8092a72fa609d09e27a64be603a376bec502050611a3df4927c38f096bf0d"
 }

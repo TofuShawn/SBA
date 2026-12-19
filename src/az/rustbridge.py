@@ -33,7 +33,7 @@ _ERR_OCCUPIED = -5
 # not part of the make_move order: the handle was already freed (caller bug)
 _ERR_CLOSED = -6
 
-# sba_game_apply error code -> the same text UltimateGame would raise
+# sba_game_apply error code -> the same text the retired Python UltimateGame raised
 _ERR_TEXT = {
     _ERR_OVER: "game is over",
     _ERR_RANGE: "cell out of range",
@@ -139,47 +139,30 @@ def _load():
             return None
         try:
             lib = _cdll(_LIB_PATH)
-            lib.sba_game_abi.argtypes = []
-            lib.sba_game_abi.restype = ctypes.c_int32
-            lib.sba_game_new.argtypes = []
-            lib.sba_game_new.restype = ctypes.c_void_p
-            lib.sba_game_load.argtypes = [ctypes.POINTER(SbaState)]
-            lib.sba_game_load.restype = ctypes.c_void_p
-            lib.sba_game_clone.argtypes = [ctypes.c_void_p]
-            lib.sba_game_clone.restype = ctypes.c_void_p
-            lib.sba_game_free.argtypes = [ctypes.c_void_p]
-            lib.sba_game_free.restype = None
-            lib.sba_game_apply.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32]
-            lib.sba_game_apply.restype = ctypes.c_int32
-            lib.sba_game_result.argtypes = [ctypes.c_void_p]
-            lib.sba_game_result.restype = ctypes.c_int32
-            lib.sba_game_macro_open.argtypes = [ctypes.c_void_p, ctypes.c_int32]
-            lib.sba_game_macro_open.restype = ctypes.c_int32
-            lib.sba_game_legal.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.c_int32,
-            ]
-            lib.sba_game_legal.restype = ctypes.c_int32
-            lib.sba_game_state.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbaState)]
-            lib.sba_game_state.restype = None
-            lib.sba_game_serialize.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.POINTER(ctypes.c_int32),
-                ctypes.POINTER(ctypes.c_int32),
-            ]
-            lib.sba_game_serialize.restype = ctypes.c_int32
-            lib.sba_game_planes.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]
-            lib.sba_game_planes.restype = ctypes.c_int32
-            lib.sba_game_clone_apply.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_int32,
-                ctypes.c_int32,
-                ctypes.POINTER(ctypes.c_int32),
-            ]
-            lib.sba_game_clone_apply.restype = ctypes.c_void_p
+            vp = ctypes.c_void_p
+            i32 = ctypes.c_int32
+            p_i32 = ctypes.POINTER(i32)
+            p_f32 = ctypes.POINTER(ctypes.c_float)
+            p_st = ctypes.POINTER(SbaState)
+            exports: tuple[tuple[str, list[object], object], ...] = (
+                ("sba_game_abi", [], i32),
+                ("sba_game_new", [], vp),
+                ("sba_game_load", [p_st], vp),
+                ("sba_game_clone", [vp], vp),
+                ("sba_game_free", [vp], None),
+                ("sba_game_apply", [vp, i32, i32], i32),
+                ("sba_game_result", [vp], i32),
+                ("sba_game_macro_open", [vp, i32], i32),
+                ("sba_game_legal", [vp, p_i32, i32], i32),
+                ("sba_game_state", [vp, p_st], None),
+                ("sba_game_serialize", [vp, p_i32, p_i32, p_i32, p_i32], i32),
+                ("sba_game_planes", [vp, p_f32], i32),
+                ("sba_game_clone_apply", [vp, i32, i32, p_i32], vp),
+            )
+            for name, argtypes, restype in exports:
+                fn = getattr(lib, name)
+                fn.argtypes = argtypes
+                fn.restype = restype
             if lib.sba_game_abi() != ABI:
                 return None
             _LIB = lib
@@ -212,11 +195,12 @@ def reset_cache():
 
 
 class RustUltimateGame:
-    """UltimateGame duck-type over the Rust bitboard state.
+    """Ultimate-game duck-type over the Rust bitboard state.
 
     The handle is the authoritative state; `current` / `active_macro`
     are Python mirrors updated in make_move so the search loops read
-    plain attributes exactly like UltimateGame (no ctypes call per read).
+    plain attributes (no ctypes call per read), matching the retired
+    pure-Python UltimateGame interface.
     """
 
     __slots__ = ("_h", "current", "active_macro")
@@ -291,6 +275,8 @@ class RustUltimateGame:
     def legal_moves(self):
         buf = (ctypes.c_int32 * 81)()
         n = _LIB.sba_game_legal(self._h, buf, 81)  # type: ignore[union-attr]  # _LIB is live: instances exist only after __init__/_load() succeeded
+        if n < 0:
+            raise RuntimeError(_ERR_TEXT.get(n, "sba_game_legal failed"))
         return [(v // 9, v % 9) for v in buf[:n]]
 
     # ------------------------------------------------- read-only surface
@@ -399,3 +385,15 @@ class RustUltimateGame:
         child.current = O if self.current == X else X
         child.active_macro = active.value if active.value >= 0 else None
         return child
+
+    def sba_bits(self):
+        """Return raw bitboard tuple (px, po, mx, mo, current, active) for IPC."""
+        st = self._state()
+        return (
+            list(st.px),
+            list(st.po),
+            int(st.mx),
+            int(st.mo),
+            int(st.current),
+            int(st.active),
+        )

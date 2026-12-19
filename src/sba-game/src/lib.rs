@@ -99,7 +99,7 @@ const LINES: [[usize; 3]; 8] = [
 
 /// The authoritative state (an opaque handle from the Python side).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SbaGame {
     px: [u16; 9], // X marks per micro board (bits 0..8)
     po: [u16; 9], // O marks per micro board
@@ -269,6 +269,77 @@ impl SbaGame {
         self.active
     }
 
+    /// If `target` adds at most one X mark and one O mark without removing
+    /// any existing marks, return the move code (`m*9+i`) that `self.current`
+    /// plays next to advance toward `target` (or `None` otherwise / if equal).
+    pub fn step_toward(&self, target: &SbaGame) -> Option<i32> {
+        let mut added_x = 0u32;
+        let mut added_o = 0u32;
+        let mut x_move = None;
+        let mut o_move = None;
+        for m in 0..9usize {
+            if (self.px[m] & !target.px[m]) != 0 || (self.po[m] & !target.po[m]) != 0 {
+                return None;
+            }
+            let dx = target.px[m] & !self.px[m];
+            let d_o = target.po[m] & !self.po[m];
+            added_x += dx.count_ones();
+            added_o += d_o.count_ones();
+            if added_x > 1 || added_o > 1 {
+                return None;
+            }
+            if dx != 0 {
+                x_move = Some((m as i32) * 9 + dx.trailing_zeros() as i32);
+            }
+            if d_o != 0 {
+                o_move = Some((m as i32) * 9 + d_o.trailing_zeros() as i32);
+            }
+        }
+        if self.current == 0 {
+            x_move
+        } else {
+            o_move
+        }
+    }
+
+    /// Side to move in C engine encoding: `X_WINS` (`1`) for X, `O_WINS` (`2`) for O.
+    pub fn current_player(&self) -> i32 {
+        if self.current == 0 {
+            X_WINS
+        } else {
+            O_WINS
+        }
+    }
+
+    /// Pack into the C search engine layout: `(cells[81], macro[9], player, active)`
+    /// with `player` 1=X / 2=O and `macro` 0=open / 1=X / 2=O / 3=draw.
+    pub fn to_c_parts(&self) -> ([i32; 81], [i32; 9], i32, i32) {
+        let mut cells = [0i32; 81];
+        for (k, slot) in cells.iter_mut().enumerate() {
+            let (m, i) = (k / 9, k % 9);
+            *slot = if self.px[m] >> i & 1 != 0 {
+                1
+            } else if self.po[m] >> i & 1 != 0 {
+                2
+            } else {
+                0
+            };
+        }
+        let mut mac = [0i32; 9];
+        for (m, slot) in mac.iter_mut().enumerate() {
+            *slot = if self.mx >> m & 1 != 0 {
+                1
+            } else if self.mo >> m & 1 != 0 {
+                2
+            } else if self.px[m] | self.po[m] == FULL9 {
+                3
+            } else {
+                0
+            };
+        }
+        (cells, mac, self.current_player(), self.active)
+    }
+
     /// The 4x9x9 encode tensor (324 floats, row-major, the layout
     /// alphazero.encode defines): plane 0 = X marks, plane 1 = O marks,
     /// plane 2 = 1.0 when X to move, plane 3 = the active macro block
@@ -297,6 +368,41 @@ impl SbaGame {
             }
         }
         planes
+    }
+
+    /// Construct a validated game directly from bitboard parts (FFI/server boundary).
+    pub fn from_parts(
+        px: [u16; 9],
+        po: [u16; 9],
+        mx: u16,
+        mo: u16,
+        current: u8,
+        active: i32,
+    ) -> Result<SbaGame, String> {
+        if current > 1 {
+            return Err(format!("invalid current player: {current}"));
+        }
+        if !(-1..9).contains(&active) {
+            return Err(format!("invalid active macro: {active}"));
+        }
+        if (mx | mo) & !FULL9 != 0 || (mx & mo) != 0 {
+            return Err(String::from("invalid macro bitmasks"));
+        }
+        if px
+            .iter()
+            .zip(po.iter())
+            .any(|(&x, &o)| ((x | o) & !FULL9) != 0 || (x & o) != 0)
+        {
+            return Err(String::from("invalid micro bitmasks"));
+        }
+        Ok(SbaGame {
+            px,
+            po,
+            mx,
+            mo,
+            current,
+            active,
+        })
     }
 }
 
@@ -332,26 +438,10 @@ pub extern "C" fn sba_game_load(st: *const SbaState) -> *mut SbaGame {
         return std::ptr::null_mut();
     }
     let st = unsafe { &*st };
-    if st.current > 1
-        || !(-1..9).contains(&st.active)
-        || (st.mx | st.mo) & !FULL9 != 0
-        || (st.mx & st.mo) != 0
-        || st
-            .px
-            .iter()
-            .zip(st.po.iter())
-            .any(|(&x, &o)| ((x | o) & !FULL9) != 0 || (x & o) != 0)
-    {
+    let Ok(game) = SbaGame::from_parts(st.px, st.po, st.mx, st.mo, st.current, st.active) else {
         return std::ptr::null_mut();
-    }
-    let g = Box::into_raw(Box::new(SbaGame {
-        px: st.px,
-        po: st.po,
-        mx: st.mx,
-        mo: st.mo,
-        current: st.current,
-        active: st.active,
-    }));
+    };
+    let g = Box::into_raw(Box::new(game));
     handle_track(g);
     g
 }
@@ -448,32 +538,12 @@ pub extern "C" fn sba_game_serialize(
         return -1;
     }
     with_live_ref(g, -1, |game| {
-        for k in 0..81usize {
-            let (m, i) = (k / 9, k % 9);
-            let v = if game.px[m] >> i & 1 != 0 {
-                1
-            } else if game.po[m] >> i & 1 != 0 {
-                2
-            } else {
-                0
-            };
-            unsafe { *out_cells.add(k) = v };
-        }
-        for m in 0..9usize {
-            let v = if game.mx >> m & 1 != 0 {
-                1
-            } else if game.mo >> m & 1 != 0 {
-                2
-            } else if game.px[m] | game.po[m] == FULL9 {
-                3
-            } else {
-                0
-            };
-            unsafe { *out_macro.add(m) = v };
-        }
+        let (cells, mac, player, active) = game.to_c_parts();
         unsafe {
-            *out_player = if game.current == 0 { 1 } else { 2 };
-            *out_active = game.active;
+            std::ptr::copy_nonoverlapping(cells.as_ptr(), out_cells, 81);
+            std::ptr::copy_nonoverlapping(mac.as_ptr(), out_macro, 9);
+            *out_player = player;
+            *out_active = active;
         }
         OK
     })

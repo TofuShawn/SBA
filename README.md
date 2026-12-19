@@ -35,11 +35,11 @@ analysis panel, and three play modes.
   win rates and a one-line reason (win/block/fork/center/corner/positional);
   clickable highlights on the board; optional **policy heat map** (AZ policy
   tinted over empty cells, needs a trained model)
-- **Adjustable AI strength**: MCTS iterations (200-3000) and Minimax depth (2-6)
+- **Adjustable AI strength**: MCTS iterations (200-30000) and Minimax depth (2-6)
 - **Engine optimizations** (toggleable in `config.toml`): opening book, micro
-  endgame table, heuristic rollout, tree reuse, dynamic UCT, progressive
-  widening, early termination, fork evaluation, killer/LMR/aspiration, D4
-  symmetry, object pool, bitboard, multithreaded MCTS
+  endgame table, heuristic rollout, pattern rollout variant (off by default),
+  tree reuse, dynamic UCT, killer/LMR/aspiration/eval root ordering, D4
+  symmetry, multithreaded MCTS
 - **CvC controls**: speed (0.1-2.0s), auto-play, manual "next move"
 - **First-player choice**: human (X) or computer first in PvC
 - **Arknights: Endfield field-console theme**: signal yellow × charcoal,
@@ -77,9 +77,13 @@ named after the build host, and `dlopen`/`LoadLibrary` only care that it is a
 shared object. Without it only Random and Basic work: every other engine needs
 the native backend (since D65).
 
-**Optional — AlphaZero**: the neural engine needs `torch` (CPU wheel is
-fine; the model is small; `numpy` is already in `requirements.txt`). Install
-only to use or train AlphaZero:
+**Optional — AlphaZero**: playing Ultimate AlphaZero and viewing UI policy
+priors can run **without `torch`** via the Rust `sba_debug serve` worker
+(`python dev.py build`) as long as `models/az_ultimate.safetensors` is present
+(training writes a single `.safetensors` file — D74). `torch` is only
+needed to **train or evaluate** (`--train-az` / `--eval-az`), or to fall back to
+Python inference when `sba_debug` is absent (`numpy` is already in
+`requirements.txt`):
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -98,7 +102,8 @@ below; a from-zero tutorial lives at
 Working on the repo? `python dev.py` is the task runner (build / test /
 test-rust / lint / format / clippy / clippy-core / cgate / bench-selfplay /
 self-test); the branch model and prerequisites live in
-[`docs/development.md`](docs/development.md).
+[`docs/development.md`](docs/development.md), and PR/licensing guidelines are
+in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ---
 
@@ -187,8 +192,8 @@ Training extras: `--ckpt-every 25` (checkpoint every N games),
 `--dirichlet-eps 0.25` (root exploration noise, 0 disables), `--lr 1e-3`
 (linear annealing to 1/5), `--workers 8` (multiprocess self-play, one GPU
 model copy per worker), `--selfplay-engine auto|rust|python`
-(self-play source: Rust exe / Python mp.Pool; auto probes the exe and
-downgrades when absent), `--selfplay-procs N` (K exe processes splitting the
+(self-play source: Rust exe / Python mp.Pool; Stage 1 requires native
+`sba_selfplay --mode pure-mcts` — D74), `--selfplay-procs N` (K exe processes splitting the
 games), `--csv` (training-curve CSV — one row per game: loss / LR / temp /
 eval result / checkpoint; defaults to `<model>.csv`; new runs overwrite,
 resume appends), `--channels 128`, `--blocks 5`. Self-play temp anneals
@@ -197,10 +202,11 @@ linearly from 1.0 to 0.05 — late games play near-strongest moves.
 ## Configuration
 
 All engine switches and parameters live in **`config.toml`** (repo root):
-MCTS rollout heuristic, tree reuse, dynamic UCT, opening book, micro
-tablebase, LMR/killer/aspiration, symmetry, object pool, bitboard,
-multithreaded MCTS, UCT/RAVE constants, and session defaults (`mcts_budget`,
-`minimax_depth`). Missing keys fall back to code defaults. `$SBA_CONFIG`
+MCTS rollout heuristic, pattern rollout variant, tree reuse, dynamic UCT,
+opening book, micro tablebase, LMR/killer/aspiration/eval root ordering, D4
+symmetry, multithreaded MCTS, UCT/RAVE constants, and session defaults
+(`mcts_budget`, `minimax_depth`, `theme`). Missing keys fall back to code
+defaults. `$SBA_CONFIG`
 points every entry at another file to override; because that file is both
 read and written, the override must live **inside this repo or the system
 temp directory** (the same path guard covers config saves).
@@ -232,13 +238,14 @@ temp directory** (the same path guard covers config saves).
   |   engine modules (the native C engine IS the search  |
   |   backend — the python trees retired):               |
   |   src/config.py            ROOT, config.toml, guard  |
-  |   src/engines/cbridge.py   ctypes boundary (the DLL) |
+  |   src/engines/cengine.py   ctypes boundary (the DLL) |
   |   src/analysis/books.py    Basic heuristic + books   |
   |   src/analysis/tablebase.py  Normal solve + Solver   |
   |   src/analysis/analysis.py  assistant + win rates    |
   +---------+--------------------------------------------+
             |
-            |  lazy import (loads torch only when selected)
+            |  rustinfer (torch-free when .safetensors + sba_debug exist),
+            |  or lazy torch import (training & fallback)
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
@@ -250,20 +257,23 @@ temp directory** (the same path guard covers config saves).
       RULES LAYER             v
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
-  | NormalGame / UltimateGame / BitUltimateGame          |
-  | the only ground truth: legal_moves() make_move()     |
-  | result() clone()                                     |
+  | NormalGame (3x3 rules & shared board helpers)        |
+  | Ultimate rules live in Rust: src/az/rustbridge.py  |
+  | (RustUltimateGame — D65 retired Python Ultimate)   |
   +------------------------------------------------------+
 
   SIDE CAR (no layer — loads in from the side)
     config.toml -------------- > src/config.py  every engine switch + session defaults (D11)
-    src/engines/cengine.py + dll > src/engines/cbridge.py  C backends (D25-D30, D37):
+    src/engines/*.c + dll --- > src/engines/cengine.py  C backends (D25-D30, D37):
                                               full MCTS tree, rollouts and the minimax
                                               family live in bin/sba_engine.dll (~37x; built via
                                               src/tools/build.py)
-    src/sba-core (Rust) --- > src/az/rustselfplay.py  the self-play exe (D55-D59):
-                                              wave search + batched burn inference,
-                                              safetensors records, K-process rounds
+    src/sba-core (Rust) --- > src/az/rustselfplay.py  self-play exe (D55-D59): stage-2 wave search +
+                                              batched burn inference and stage-1 C MCTS (`--mode
+                                              pure-mcts`), safetensors records; links
+                                              src/engines/*.c statically (`c_engines.rs`)
+                            > src/az/rustinfer.py     persistent `sba_debug serve` bridge:
+                                              torch-free play & UI priors over .safetensors
     src/sba-game (Rust) --- > src/az/rustbridge.py  state layer (D48):
                                               clone/apply/legal/result on packed
                                               bitboards in bin/sba_game.dll|so
@@ -275,16 +285,20 @@ temp directory** (the same path guard covers config saves).
 
 Reading-route highlights:
 
-- **[1] `src/core/game.py`** — start with `UltimateGame`'s "the played cell
-  routes the opponent into that macro" rule; the rules core of the project.
+- **[1] `src/core/game.py` & `src/az/rustbridge.py`** — Normal 3×3 rules live
+  in `game.py` (`NormalGame`), while Ultimate 9×9 rules live in the Rust state
+  layer `rustbridge.py` (`RustUltimateGame`, backed by `src/sba-game/`;
+  pure-Python `UltimateGame` / `BitUltimateGame` retired in D65). Start with
+  the "played cell routes the opponent into that macro" rule.
 - **[2] `src/engines/ai.py` (facade)** — the engines live across
-  `engines/cbridge.py` (the C boundary) / `analysis/tablebase.py` /
+  `engines/cengine.py` (the C boundary) / `analysis/tablebase.py` /
   `analysis/analysis.py` / `analysis/books.py`; skim in the order
   `get_basic_move` → `minimax_*` (the C backends) → `analyze_position`.
   The MCTS-family python trees retired with the removal project.
 - **[3] `src/az/alphazero.py`** — if you read one function, read
-  `self_play_game()`; the honest "why it loses to plain MCTS at equal
-  budget" conclusion lives in `docs/AlphaZero_UTTT_Technical_Report.html`.
+  `self_play_game()`; the D75 recipe overhaul and `s1v4` equal-budget wins
+  (70.0% at 800v800, 63.3% at 1600v1600 vs C MCTS) are documented in
+  `docs/AlphaZero_UTTT_Technical_Report.html`.
 - **[4] `src/session/SBA.py`** — the overview map; read last.
 - **[5] UI** — both front ends share [1]–[4]; `src/ui/qtui.py`'s
   `BoardWidget` self-painting is the most complex single point — grab
@@ -421,7 +435,7 @@ All three share one playout policy: the plain win/block heuristic kernel
 - [NumPy](https://github.com/numpy/numpy) — tensor utilities in the AlphaZero trainer
 - [safetensors](https://github.com/huggingface/safetensors) — the self-play record format, and the weight handoff to the Rust exe
 - [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind the self-play exe (wgpu/Vulkan backends)
-- and the Rust crates that keep the exe small: [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
+- and the Rust crates that keep the exe small: [ash](https://github.com/ash-rs/ash) (opt-in native Vulkan compute backend), [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### Algorithm sources
 
@@ -457,14 +471,14 @@ renditions, stylesheets included), the tutorials
 (`static/backgrounds/*.svg`) are licensed under **Creative Commons
 Attribution-NonCommercial 4.0** ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/));
 the full legal text ships in [LICENSE.docs](LICENSE.docs). Attribution:
-TofuShawn, *SBA — Basically Awful*. Embedded components keep their own
-licenses: Noto Sans TC (SIL OFL 1.1), the highlight.js theme
+TofuShawn, *SBA — Basically Awful*. Embedded components keep their own licenses: Noto Sans TC (SIL OFL 1.1 —
+[docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt)), the highlight.js theme
 (BSD-3-Clause), MathJax 3 (Apache-2.0, build-time SVG).
 
 **Engineering records** — `docs/decisions.md` (the decision log),
-`docs/development.md`, `docs/releases/*.md` and `docs/rocm-wsl2.md` — are
-technical records of a GPL project and stay under **GPL-3.0-or-later**
-with the code.
+`docs/development.md`, `docs/PROPOSAL.md`, `CONTRIBUTING.md`,
+`docs/releases/*.md` and `docs/rocm-wsl2.md` — are technical records of a
+GPL project and stay under **GPL-3.0-or-later** with the code.
 
 **Trained model weights** — `.pt` and `.safetensors` weight files, if and
 when they are published, are released under the **Apache License 2.0**; the
@@ -476,9 +490,10 @@ shipped today — `models/` is gitignored.
 
 ### Third-party licenses
 
-The bundled UI fonts are distributed under the **SIL Open Font License 1.1**;
+The bundled UI and report fonts are distributed under the **SIL Open Font License 1.1**;
 the full license texts ship in `static/fonts/` (`OFL-Inter.txt`,
-`OFL-JetBrainsMono.txt`):
+`OFL-JetBrainsMono.txt`) and `docs/assets/fonts/` (`OFL.txt`):
 
 - [Inter](https://github.com/rsms/inter) — © 2020 The Inter Project Authors (`static/fonts/Inter-*.ttf`)
 - [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — © 2020 The JetBrains Mono Project Authors (`static/fonts/JetBrainsMono-*.ttf`)
+- [Noto Sans TC](https://github.com/notofonts/noto-cjk) — © 2014–2021 Adobe, with Reserved Font Name 'Source' (`docs/assets/fonts/NotoSansTC-VF.ttf`, [docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt))

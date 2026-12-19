@@ -117,10 +117,11 @@ def test_make_game_returns_the_rust_layer():
 
 
 def test_self_play_smoke_runs_on_the_rust_layer():
-    """Full self-play game through make_game -> wrapper: the C tree search,
+    """Full self-play game through make_game -> wrapper: neural MCTS search,
     the encode fast path and the terminal scoring all accept the wrapper."""
+    net = alphazero.AZNet(9, channels=8, blocks=1).to(alphazero.DEVICE).eval()
     states, targets, zs = alphazero.self_play_game(
-        lambda: alphazero.make_game("ultimate"), None, sims=8, temp=1.0, use_network=False
+        lambda: alphazero.make_game("ultimate"), net, sims=8, temp=1.0
     )
     assert states and len(states) == len(targets) == len(zs)
     assert all(tuple(s.shape) == (4, 9, 9) for s in states)
@@ -187,3 +188,14 @@ def test_freed_handles_are_caught_not_reused():
     lib.sba_game_free(handle + 8)
     # and null comes back the same way
     assert lib.sba_game_apply(None, 4, 4) == rustbridge._ERR_CLOSED
+
+
+def test_legal_moves_raises_on_closed_handle():
+    """Regression: sba_game_legal returns -1 on a closed handle; legal_moves()
+    must raise instead of slicing buf[:-1] into 80 bogus (0, 0) moves."""
+    lib = rustbridge._load()
+    g = RustUltimateGame()
+    lib.sba_game_free(g._h)
+    with pytest.raises(RuntimeError):
+        g.legal_moves()
+    g._h = None

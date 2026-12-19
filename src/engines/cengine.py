@@ -27,6 +27,10 @@ import os
 import random
 import threading
 import weakref
+from typing import Any
+
+from config import _CFG_DEFAULTS, MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, cfg_engine
+from core.game import NormalGame, apply_move
 
 # this file lives in src/engines/, so three dirnames up to the repo root
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -84,13 +88,16 @@ class ProOpts(ctypes.Structure):
     ]
 
 
+# Derive fallback SearchOpts defaults from config._CFG_DEFAULTS so the two
+# tables never drift (config.toml's c_rollout_pattern maps to use_pattern).
+_ENGINE_DEFAULTS: Any = _CFG_DEFAULTS["engine"]
 DEFAULT_OPTS = {
-    "uct_c": 1.4,
-    "dynamic_uct": True,
-    "rollout_heuristic": True,
-    "micro_tablebase": True,
-    "symmetry": True,
-    "use_pattern": False,
+    "uct_c": _ENGINE_DEFAULTS["uct_c"],
+    "dynamic_uct": _ENGINE_DEFAULTS["dynamic_uct"],
+    "rollout_heuristic": _ENGINE_DEFAULTS["rollout_heuristic"],
+    "micro_tablebase": _ENGINE_DEFAULTS["micro_tablebase"],
+    "symmetry": _ENGINE_DEFAULTS["symmetry"],
+    "use_pattern": _ENGINE_DEFAULTS["c_rollout_pattern"],
 }
 
 
@@ -141,6 +148,36 @@ def _bind(lib, name, restype, argtypes):
     return fn
 
 
+def _bind_engine_exports(lib):
+    """Declare ABI signatures for the full sba_engine DLL."""
+    ptr = ctypes.POINTER(ctypes.c_int32)
+    dbl = ctypes.POINTER(ctypes.c_double)
+    void = ctypes.c_void_p
+    u64 = ctypes.c_uint64
+    i32 = ctypes.c_int32
+    opts_ptr = ctypes.POINTER(SearchOpts)
+    pro_ptr = ctypes.POINTER(ProOpts)
+    state_args = [ptr, ptr, i32, i32]
+    rollout_args = [ptr, ptr, i32, i32, u64]
+    tree_common = [opts_ptr, ptr, ptr, ptr, dbl, dbl, ptr, ptr, ctypes.POINTER(void), void]
+
+    exports = [
+        ("sba_rollout_pattern", i32, rollout_args),
+        ("sba_rollout_random", i32, rollout_args),
+        ("sba_rollout_trace", i32, state_args + [u64, ptr, ptr, opts_ptr]),
+        ("sba_mcts_search", i32, state_args + [i32, u64, *tree_common]),
+        ("sba_tree_free", i32, [void]),
+        ("sba_minimax_normal", i32, [ptr, i32, ptr, dbl]),
+        ("sba_minimax_ultimate", i32, state_args + [i32, opts_ptr, ptr]),
+        ("sba_flat_mcts", i32, state_args + [i32, u64, opts_ptr, ptr]),
+        ("sba_rave_search", i32, state_args + [i32, u64, i32, *tree_common]),
+        ("sba_grave_search", i32, state_args + [i32, u64, i32, *tree_common]),
+        ("sba_minimax_pro", i32, state_args + [i32, i32, pro_ptr, ptr, dbl]),
+    ]
+    for name, restype, argtypes in exports:
+        _bind(lib, name, restype, argtypes)
+
+
 def _load():
     """Load the engine library (or the legacy rollout-only DLL); idempotent and
     thread-safe (the UI runs the assistant and the AI move search in two
@@ -163,114 +200,16 @@ def _load():
         try:
             lib = _cdll(path)
             ptr = ctypes.POINTER(ctypes.c_int32)
-            dbl = ctypes.POINTER(ctypes.c_double)
-            void = ctypes.c_void_p
-            opts_ptr = ctypes.POINTER(SearchOpts)
-            rollout_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64]
-            state_args = [ptr, ptr, ctypes.c_int32, ctypes.c_int32]
-            _bind(lib, "sba_rollout", ctypes.c_int32, rollout_args)
+            _bind(
+                lib,
+                "sba_rollout",
+                ctypes.c_int32,
+                [ptr, ptr, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64],
+            )
             if os.path.splitext(os.path.basename(path))[0] == _ENGINE_STEM:
-                # the pattern / random / trace kernels only exist in the full
-                # engine. Binding them unconditionally made the documented
-                # legacy-DLL fallback die on the very first _bind with an
-                # AttributeError that `except OSError` could not catch.
-                _bind(lib, "sba_rollout_pattern", ctypes.c_int32, rollout_args)
-                _bind(lib, "sba_rollout_random", ctypes.c_int32, rollout_args)
-                _bind(
-                    lib,
-                    "sba_rollout_trace",
-                    ctypes.c_int32,
-                    state_args + [ctypes.c_uint64, ptr, ptr, opts_ptr],
-                )
-                # cells, macro, player, active, iterations, seed, opts,
-                # out_best, out_count, out_moves, out_visits, out_wins,
-                # out_mover, out_draws, out_tree, prev_tree   (16 args)
-                _bind(
-                    lib,
-                    "sba_mcts_search",
-                    ctypes.c_int32,
-                    state_args
-                    + [
-                        ctypes.c_int32,
-                        ctypes.c_uint64,
-                        opts_ptr,
-                        ptr,
-                        ptr,
-                        ptr,
-                        dbl,
-                        dbl,
-                        ptr,
-                        ptr,
-                        ctypes.POINTER(void),
-                        void,
-                    ],
-                )
-                _bind(lib, "sba_tree_free", ctypes.c_int32, [void])
-                _bind(lib, "sba_minimax_normal", ctypes.c_int32, [ptr, ctypes.c_int32, ptr, dbl])
-                _bind(
-                    lib,
-                    "sba_minimax_ultimate",
-                    ctypes.c_int32,
-                    state_args + [ctypes.c_int32, opts_ptr, ptr],
-                )
-                _bind(
-                    lib,
-                    "sba_flat_mcts",
-                    ctypes.c_int32,
-                    state_args + [ctypes.c_int32, ctypes.c_uint64, opts_ptr, ptr],
-                )
-                # rave/grave: cells, macro, player, active, iterations, seed,
-                # k, opts, out_best, out_count, out_moves, out_visits,
-                # out_wins, out_mover, out_draws, out_tree, prev (17 args)
-                _bind(
-                    lib,
-                    "sba_rave_search",
-                    ctypes.c_int32,
-                    state_args
-                    + [
-                        ctypes.c_int32,
-                        ctypes.c_uint64,
-                        ctypes.c_int32,
-                        opts_ptr,
-                        ptr,
-                        ptr,
-                        ptr,
-                        dbl,
-                        dbl,
-                        ptr,
-                        ptr,
-                        ctypes.POINTER(void),
-                        void,
-                    ],
-                )
-                _bind(
-                    lib,
-                    "sba_grave_search",
-                    ctypes.c_int32,
-                    state_args
-                    + [
-                        ctypes.c_int32,
-                        ctypes.c_uint64,
-                        ctypes.c_int32,
-                        opts_ptr,
-                        ptr,
-                        ptr,
-                        ptr,
-                        dbl,
-                        dbl,
-                        ptr,
-                        ptr,
-                        ctypes.POINTER(void),
-                        void,
-                    ],
-                )
-                _bind(
-                    lib,
-                    "sba_minimax_pro",
-                    ctypes.c_int32,
-                    state_args
-                    + [ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(ProOpts), ptr, dbl],
-                )
+                # legacy rollout-only DLLs lack the extra symbols; only bind
+                # them on the full engine so AttributeError still falls back.
+                _bind_engine_exports(lib)
                 # build the minimax micro tablebase at load instead of on
                 # the first search, so the atomic-CAS guard never sits on the hot path.
                 tb_boot = getattr(lib, "sba_minimax_tb_init", None)
@@ -342,6 +281,62 @@ def _serialized_arrays(state):
     return ca, ma, player, active
 
 
+def _build_opts(opts=None, use_pattern=False):
+    """Merge `opts` over `DEFAULT_OPTS`, force pattern if requested, return (cfg, SearchOpts)."""
+    cfg = dict(DEFAULT_OPTS)
+    if opts:
+        cfg.update({k: v for k, v in opts.items() if k in cfg})
+    if use_pattern:
+        cfg["use_pattern"] = True
+    return cfg, make_opts(cfg)
+
+
+def _tree_search_call(fn, state, mid_args, opts=None, use_pattern=False, prev=None):
+    """Shared ctypes wrapper for C tree searches (MCTS, RAVE, GRAVE).
+
+    Returns ``(best_move_idx_or_None, stats, _CTree_or_None)``.
+    """
+    lib = _load()
+    if lib is None or not _has_engine:
+        return None, [], None
+    _, c_opts = _build_opts(opts, use_pattern=use_pattern)
+    ca, ma, player, active = _serialized_arrays(state)
+    best = ctypes.c_int32(-1)
+    count = ctypes.c_int32(0)
+    moves = (ctypes.c_int32 * 81)()
+    visits = (ctypes.c_double * 81)()
+    wins = (ctypes.c_double * 81)()
+    mover = (ctypes.c_int32 * 81)()
+    draws = (ctypes.c_int32 * 81)()
+    out_tree = ctypes.c_void_p()
+    prev_handle = prev._handle if (prev is not None and prev._handle) else None
+    r = getattr(lib, fn)(
+        ca,
+        ma,
+        player,
+        active,
+        *mid_args,
+        ctypes.byref(c_opts),
+        ctypes.byref(best),
+        ctypes.byref(count),
+        moves,
+        visits,
+        wins,
+        mover,
+        draws,
+        ctypes.byref(out_tree),
+        prev_handle,
+    )
+    if r < 0:
+        if out_tree.value:
+            _free_tree(out_tree.value)
+        return None, [], None
+    stats = [(moves[k], visits[k], wins[k], mover[k], draws[k]) for k in range(count.value)]
+    mv = best.value if best.value >= 0 else None
+    tree = _CTree(out_tree.value) if out_tree.value else None
+    return mv, stats, tree
+
+
 def rollout_state(state, pattern=False, rng_seed=None, opts=None):
     """One native rollout to terminal; returns 'X' / 'O' / 'D' (None if the
     DLL is missing, or when a legacy DLL cannot serve an opts-driven policy:
@@ -349,11 +344,7 @@ def rollout_state(state, pattern=False, rng_seed=None, opts=None):
     lib = _load()
     if lib is None:
         return None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if pattern:
-        cfg["use_pattern"] = True
+    cfg, _ = _build_opts(opts, use_pattern=pattern)
     if not cfg["rollout_heuristic"]:
         if not _has_engine:
             return None
@@ -376,12 +367,7 @@ def rollout_trace(state, rng_seed=None, pattern=False, opts=None):
     lib = _load()
     if lib is None or not _has_engine:
         return None, []
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
+    _, c_opts = _build_opts(opts, use_pattern=pattern)
     ca, ma, player, active = _serialized_arrays(state)
     out_moves = (ctypes.c_int32 * 256)()
     out_len = ctypes.c_int32(0)
@@ -404,106 +390,22 @@ def mcts_search(state, iterations, use_pattern=False, rng_seed=None, prev=None, 
     assistant analysis and the AI move search can run concurrently without
     sharing writable memory. Handles are released by _CTree's finalizer.
     """
-    lib = _load()
-    if lib is None or not _has_engine:
-        return None, [], None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if use_pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
-    ca, ma, player, active = _serialized_arrays(state)
-    best = ctypes.c_int32(-1)
-    count = ctypes.c_int32(0)
-    moves = (ctypes.c_int32 * 81)()
-    visits = (ctypes.c_double * 81)()
-    wins = (ctypes.c_double * 81)()
-    mover = (ctypes.c_int32 * 81)()
-    draws = (ctypes.c_int32 * 81)()
-    out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if (prev is not None and prev._handle) else None
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
-    r = lib.sba_mcts_search(
-        ca,
-        ma,
-        player,
-        active,
-        iterations,
-        seed,
-        ctypes.byref(c_opts),
-        ctypes.byref(best),
-        ctypes.byref(count),
-        moves,
-        visits,
-        wins,
-        mover,
-        draws,
-        ctypes.byref(out_tree),
-        prev_handle,
+    return _tree_search_call(
+        "sba_mcts_search", state, (iterations, seed), opts=opts, use_pattern=use_pattern, prev=prev
     )
-    if r < 0:
-        if out_tree.value:
-            _free_tree(out_tree.value)
-        return None, [], None
-    stats = [(moves[k], visits[k], wins[k], mover[k], draws[k]) for k in range(count.value)]
-    mv = best.value if best.value >= 0 else None
-    tree = _CTree(out_tree.value) if out_tree.value else None
-    return mv, stats, tree
 
 
 def _rave_grave_search(
     state, iterations, k, grave, use_pattern=False, rng_seed=None, prev=None, opts=None
 ):
     """Native RAVE (grave=False) / GRAVE (grave=True) tree. Same
-    return contract as mcts_search: (best_move, stats, _CTree)."""
-    lib = _load()
-    if lib is None or not _has_engine:
-        return None, [], None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({kk: v for kk, v in opts.items() if kk in cfg})
-    if use_pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
-    ca, ma, player, active = _serialized_arrays(state)
-    best = ctypes.c_int32(-1)
-    count = ctypes.c_int32(0)
-    moves = (ctypes.c_int32 * 81)()
-    visits = (ctypes.c_double * 81)()
-    wins = (ctypes.c_double * 81)()
-    mover = (ctypes.c_int32 * 81)()
-    draws = (ctypes.c_int32 * 81)()
-    out_tree = ctypes.c_void_p()
-    prev_handle = prev._handle if (prev is not None and prev._handle) else None
+    return contract as mcts_search: (best_move_tuple, stats, _CTree)."""
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
-    fn = lib.sba_grave_search if grave else lib.sba_rave_search
-    r = fn(
-        ca,
-        ma,
-        player,
-        active,
-        iterations,
-        seed,
-        int(k),
-        ctypes.byref(c_opts),
-        ctypes.byref(best),
-        ctypes.byref(count),
-        moves,
-        visits,
-        wins,
-        mover,
-        draws,
-        ctypes.byref(out_tree),
-        prev_handle,
+    fn = "sba_grave_search" if grave else "sba_rave_search"
+    mv, stats, tree = _tree_search_call(
+        fn, state, (iterations, seed, int(k)), opts=opts, use_pattern=use_pattern, prev=prev
     )
-    if r < 0:
-        if out_tree.value:
-            _free_tree(out_tree.value)
-        return None, [], None
-    stats = [(moves[kk], visits[kk], wins[kk], mover[kk], draws[kk]) for kk in range(count.value)]
-    mv = best.value if best.value >= 0 else None
-    tree = _CTree(out_tree.value) if out_tree.value else None
     if mv is None:
         return None, stats, tree
     return (mv // 9, mv % 9), stats, tree
@@ -540,16 +442,13 @@ def minimax_ultimate(state, depth, opts=None):
     lib = _load()
     if lib is None or not _has_engine:
         return None
-    c_opts = make_opts(opts)
+    _, c_opts = _build_opts(opts)
     ca, ma, player, active = _serialized_arrays(state)
     best = ctypes.c_int32(-1)
     lib.sba_minimax_ultimate(
         ca, ma, player, active, depth, ctypes.byref(c_opts), ctypes.byref(best)
     )
-    mv = best.value
-    if mv < 0:
-        return None
-    return (mv // 9, mv % 9)
+    return None if best.value < 0 else (best.value // 9, best.value % 9)
 
 
 def minimax_pro(
@@ -594,10 +493,7 @@ def minimax_pro(
         ctypes.byref(best),
         ctypes.byref(score),
     )
-    mv = best.value
-    if mv < 0:
-        return None
-    return (mv // 9, mv % 9)
+    return None if best.value < 0 else (best.value // 9, best.value % 9)
 
 
 def flat_mcts(state, per_move, use_pattern=False, rng_seed=None, opts=None):
@@ -605,19 +501,265 @@ def flat_mcts(state, per_move, use_pattern=False, rng_seed=None, opts=None):
     lib = _load()
     if lib is None or not _has_engine:
         return None
-    cfg = dict(DEFAULT_OPTS)
-    if opts:
-        cfg.update({k: v for k, v in opts.items() if k in cfg})
-    if use_pattern:
-        cfg["use_pattern"] = True
-    c_opts = make_opts(cfg)
+    _, c_opts = _build_opts(opts, use_pattern=use_pattern)
     ca, ma, player, active = _serialized_arrays(state)
     best = ctypes.c_int32(-1)
     seed = rng_seed if rng_seed is not None else random.getrandbits(64)
     lib.sba_flat_mcts(
         ca, ma, player, active, per_move, seed, ctypes.byref(c_opts), ctypes.byref(best)
     )
-    mv = best.value
-    if mv < 0:
+    return None if best.value < 0 else (best.value // 9, best.value % 9)
+
+
+# ---------------------------------------------------------------
+# High-level dispatch wrappers (tree reuse, parallel MCTS, Pro opts)
+# ---------------------------------------------------------------
+
+_C_PREV: dict[str, Any] = {}  # ai_type -> previous C search tree buffer (tree reuse)
+
+# a popped tree is owned exclusively until write-back; the lock guards only
+# the cache bookkeeping, never the searches themselves (C arenas are reentrant).
+_TREE_REUSE_LOCK = threading.Lock()
+
+
+def move_text(move):
+    if isinstance(move, int):
+        r, c = divmod(move, 3)
+        return f"({r + 1},{c + 1})"
+    m, i = move
+    r, c = divmod(i, 3)
+    return f"B{m + 1} ({r + 1},{c + 1})"
+
+
+def _tt_key(game):
+    if isinstance(game, NormalGame):
+        return "".join(c or "." for c in game.board)
+    return (
+        "".join(c or "." for row in game.micro for c in row)
+        + "|"
+        + str(game.active_macro)
+        + game.current
+    )
+
+
+def _get_c_rollout():
+    """Compat wrapper — used by tests/test_c_rollout.py."""
+    return True if available() else None
+
+
+def _get_c_rollout_pattern():
+    """Compat wrapper — used by tests/test_c_rollout.py."""
+    _load()
+    if _lib is not None and _has_engine:
+        return getattr(_lib, "sba_rollout_pattern", None)
+    return None
+
+
+def _serialize_ultimate(state):
+    """Compat wrapper — used by tests; delegates to serialize_ultimate."""
+    return serialize_ultimate(state)
+
+
+def _c_rollout_state(state):
+    """One native rollout to terminal; returns X / O / 'D' (None if no DLL)."""
+    return rollout_state(state, opts=_c_search_opts())
+
+
+def _c_search_opts():
+    """Snapshot of every switch the C backends consume. Built once per
+    search rather than per simulation, so it stays off the hot path. Keeping
+    this the single source of truth is what stops a switch from being
+    "promised" in config.toml but ignored by the C tree."""
+    return {
+        "uct_c": float(cfg_engine("uct_c")),
+        "dynamic_uct": bool(cfg_engine("dynamic_uct")),
+        "rollout_heuristic": bool(cfg_engine("rollout_heuristic")),
+        "micro_tablebase": bool(cfg_engine("micro_tablebase")),
+        "symmetry": bool(cfg_engine("symmetry")),
+        "use_pattern": bool(cfg_engine("c_rollout_pattern")),
+    }
+
+
+def _pop_prev(key, reuse):
+    if not reuse:
         return None
-    return (mv // 9, mv % 9)
+    with _TREE_REUSE_LOCK:
+        return _C_PREV.pop(key, None)
+
+
+def _park_prev(key, tree, prev, reuse):
+    """Store `tree` in `_C_PREV[key]`, or restore `prev` if the slot stays empty."""
+    if not reuse:
+        return
+    if tree is not None:
+        with _TREE_REUSE_LOCK:
+            _C_PREV[key] = tree
+    elif prev is not None:
+        with _TREE_REUSE_LOCK:
+            if key not in _C_PREV:
+                _C_PREV[key] = prev
+
+
+def _emit_search_hooks(stats, best_move, budget, trace, on_progress):
+    if trace is not None:
+        root_visits = sum(s[1] for s in stats) or 1
+        top = sorted(stats, key=lambda s: -s[1])[:3]
+        trace["top"] = [
+            (move_text((s[0] // 9, s[0] % 9)), s[1] / root_visits, s[2] / s[1] if s[1] else 0.0)
+            for s in top
+        ]
+    if on_progress is not None:
+        packed = best_move[0] * 9 + best_move[1]
+        picked = next((s for s in stats if s[0] == packed), None)
+        on_progress(
+            {
+                "it": budget,
+                "iterations": budget,
+                "best_text": move_text(best_move),
+                "share": 1.0,
+                "wr": (picked[2] / picked[1]) if picked and picked[1] else 0.0,
+            }
+        )
+
+
+def _merge_mcts_results(results):
+    merged: dict[int, list[Any]] = {}
+    tree = None
+    for _mv_idx, stats, buf in results:
+        if buf is not None and tree is None:
+            tree = buf
+        for mi, v, w, mo, dr in stats:
+            e = merged.get(mi)
+            if e is None:
+                merged[mi] = [v, w, mo, dr]
+            else:
+                e[0] += v
+                e[1] += w
+                e[3] += dr
+    return [(mi, v[0], v[1], v[2], v[3]) for mi, v in merged.items()], tree
+
+
+def _pick_merged_move(game, stats, budget):
+    min_visits = max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)
+    cands = [s for s in stats if s[1] >= min_visits] or stats
+    best = max(cands, key=lambda s: s[2] / s[1] if s[1] else 0.0)
+    move_idx = best[0]
+    best_wr = best[2] / max(1, best[1])
+    for s in cands:
+        if s[2] / max(1, s[1]) != best_wr:
+            continue
+        g = game.clone()
+        apply_move(g, (s[0] // 9, s[0] % 9))
+        if g.result() == game.current:
+            return s[0]
+    return move_idx
+
+
+def _c_mcts_move(game, budget, on_progress=None, trace=None):
+    """Full-tree MCTS in C, with root parallelization + tree reuse.
+
+    - threads = min(workers, budget // 400): enough sims per thread for a
+      meaningful tree; each thread has its own arena so they scale across
+      cores (ctypes releases the GIL inside the C call).
+    - thread 0 carries the reused subtree from the previous search; the
+      other threads start fresh. Merging therefore never double-counts.
+    - the warm arena is POPPED under _TREE_REUSE_LOCK: the search
+      owns it exclusively, and a concurrent analysis misses the slot and
+      builds its own arena instead of reading a tree mid-search.
+    """
+    c_opts = _c_search_opts()
+    # the multithreaded switch gates root parallelization; workers caps it
+    threads = int(cfg_engine("workers", 8) or 1) if cfg_engine("multithreaded", False) else 1
+    threads = max(1, min(threads, max(1, budget // 400)))
+    # the switch gates BOTH ends of the reuse cycle: no prev passed in, and
+    # the fresh arena is dropped on return (the _CTree finalizer frees it) —
+    # storing it would pin a dead arena between moves
+    reuse = bool(cfg_engine("tree_reuse", True))
+    prev = _pop_prev("MCTS", reuse)
+    results: list[Any] = []
+    parked = False
+    try:
+        if threads <= 1:
+            results = [mcts_search(game, budget, opts=c_opts, prev=prev)]
+        else:
+            per = max(100, budget // threads)
+            slots: list[Any] = [None] * threads
+            errors: list[BaseException | None] = [None] * threads
+
+            def _work(k):
+                try:
+                    slots[k] = mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
+                except BaseException as exc:
+                    errors[k] = exc
+
+            workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join()
+            first_err = next((e for e in errors if e is not None), None)
+            if first_err is not None:
+                raise first_err
+            results = [r for r in slots if r]
+
+        stats, tree = _merge_mcts_results(results)
+        _park_prev("MCTS", tree, prev if not stats else None, reuse)
+        parked = True
+    finally:
+        if not parked:
+            _park_prev("MCTS", None, prev, reuse)
+    if not stats:
+        return None
+
+    single_mv = results[0][0] if threads <= 1 and len(results) == 1 else None
+    move_idx = single_mv if single_mv is not None else _pick_merged_move(game, stats, budget)
+    best_move = (move_idx // 9, move_idx % 9)
+    _emit_search_hooks(stats, best_move, budget, trace, on_progress)
+    return best_move
+
+
+def _c_rave_grave_move(game, budget, grave, on_progress=None, trace=None):
+    """Full RAVE/GRAVE tree in C. Single-threaded — root parallelization over
+    RAVE statistics is a separate project. Tree reuse rides the same _C_PREV
+    slots ('RAVE'/'GRAVE')."""
+    if not available(engine=True):
+        return None
+    key = "GRAVE" if grave else "RAVE"
+    # tree_reuse gates both ends here too (same contract as _c_mcts_move);
+    # the pop hands this thread exclusive ownership of the slot
+    reuse = bool(cfg_engine("tree_reuse", True))
+    prev = _pop_prev(key, reuse)
+    fn = grave_search if grave else rave_search
+    try:
+        res = fn(game, budget, k=int(cfg_engine("rave_k", 150)), opts=_c_search_opts(), prev=prev)
+    except BaseException:
+        _park_prev(key, None, prev, reuse)
+        raise
+    if res is None or res[0] is None:
+        _park_prev(key, None, prev, reuse)
+        return None
+    best_move, stats, tree = res
+    _park_prev(key, tree, None, reuse)
+    _emit_search_hooks(stats, best_move, budget, trace, on_progress)
+    return best_move
+
+
+def _c_minimax_pro(game, depth):
+    """Minimax Pro via the C backend; None -> Python fallback.
+
+    The four pruning switches are C-side capabilities too (sba_minimax_pro
+    reads o->use_*), but minimax_pro defaults them all to True. Passing them
+    explicitly is what keeps the MINIMAX PRUNING group on the settings page
+    from being a no-op whenever c_minimax is on.
+    """
+    if not available(engine=True):
+        return None
+    return minimax_pro(
+        game,
+        depth,
+        time_limit_ms=int(cfg_engine("pro_time_ms", 8000)),
+        use_lmr=bool(cfg_engine("use_lmr", True)),
+        use_killers=bool(cfg_engine("use_killers", True)),
+        use_aspiration=bool(cfg_engine("use_aspiration", True)),
+        use_eval_ordering=bool(cfg_engine("use_eval_ordering", True)),
+    )

@@ -95,6 +95,65 @@ pub fn spawn<B: Backend>(model: AzNet<B>, device: B::Device) -> (WorkerHandle, A
     (WorkerHandle { tx }, stats)
 }
 
+/// Single-caller direct Evaluator: owns `model` and `device` on the calling
+/// thread and runs exact `planes.len()` forward passes with zero 2 ms timer
+/// wait and zero 1->16 bucket padding. Used by single-stream `sba_debug`.
+pub struct DirectEvaluator<B: Backend> {
+    model: AzNet<B>,
+    device: B::Device,
+}
+
+impl<B: Backend> DirectEvaluator<B> {
+    pub fn new(model: AzNet<B>, device: B::Device) -> Self {
+        Self { model, device }
+    }
+}
+
+impl<B: Backend> search::Evaluator for DirectEvaluator<B> {
+    fn evaluate(&mut self, planes: [f32; 324]) -> Result<(Vec<f32>, f32), String> {
+        let mut rows = forward_rows(&self.model, &self.device, &[planes], 1);
+        if rows.len() != 1 {
+            return Err(format!("direct forward returned {} rows for 1", rows.len()));
+        }
+        Ok(rows.remove(0))
+    }
+
+    fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<Vec<(Vec<f32>, f32)>, String> {
+        let n = planes.len();
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(forward_rows(&self.model, &self.device, &planes, n))
+    }
+}
+
+/// Pack `planes` (zero-padded to `batch_rows >= planes.len()`), run one forward,
+/// and return raw `(logits[81], value)` pairs for `planes.len()` real rows.
+fn forward_rows<B: Backend>(
+    model: &AzNet<B>,
+    device: &B::Device,
+    planes: &[[f32; 324]],
+    batch_rows: usize,
+) -> Vec<(Vec<f32>, f32)> {
+    let n_real = planes.len();
+    debug_assert!(batch_rows >= n_real);
+    let mut flat = vec![0.0f32; batch_rows * 324];
+    for (row, p) in planes.iter().enumerate() {
+        flat[row * 324..(row + 1) * 324].copy_from_slice(p);
+    }
+    let x = Tensor::<B, 4>::from_data(TensorData::new(flat, shape(&[batch_rows, 4, 9, 9])), device);
+    // RAW LOGITS contract: no softmax here — search applies softmax after forward.
+    let (logits, values) = model.forward(x);
+    let logits = logits
+        .into_data()
+        .to_vec::<f32>()
+        .expect("f32 policy logits");
+    let values = values.into_data().to_vec::<f32>().expect("f32 values");
+    (0..n_real)
+        .map(|row| (logits[row * 81..(row + 1) * 81].to_vec(), values[row]))
+        .collect()
+}
+
 /// Smallest bucket >= n; beyond the buckets, round up to a multiple of 256.
 fn next_bucket(n: usize) -> usize {
     for &b in &BUCKETS {
@@ -160,42 +219,23 @@ fn run_batch<B: Backend>(
 ) {
     let n_real: usize = pending.iter().map(|r| r.planes.len()).sum(); // BEFORE the drain
     let b = next_bucket(n_real);
-    let mut flat = vec![0.0f32; b * 324];
-    let mut offsets = Vec::with_capacity(pending.len());
-    let mut row = 0usize;
+    let mut planes = Vec::with_capacity(n_real);
+    let mut counts = Vec::with_capacity(pending.len());
     for r in pending.iter() {
-        offsets.push(row);
-        for p in &r.planes {
-            flat[row * 324..(row + 1) * 324].copy_from_slice(p);
-            row += 1;
-        }
+        counts.push(r.planes.len());
+        planes.extend_from_slice(&r.planes);
     }
-    let x = Tensor::<B, 4>::from_data(TensorData::new(flat, shape(&[b, 4, 9, 9])), device);
-    // RAW LOGITS contract: no softmax here — search applies softmax to the
-    // returned row (mirror: Python applies softmax inside mcts_search after
-    // the forward, not in the network).
-    let (logits, values) = model.forward(x);
-    let logits = logits
-        .into_data()
-        .to_vec::<f32>()
-        .expect("f32 policy logits");
-    let values = values.into_data().to_vec::<f32>().expect("f32 values");
-    for (i, r) in pending.drain(..).enumerate() {
-        let start = offsets[i];
-        let rows: Vec<(Vec<f32>, f32)> = (0..r.planes.len())
-            .map(|j| {
-                (
-                    logits[(start + j) * 81..(start + j + 1) * 81].to_vec(),
-                    values[start + j],
-                )
-            })
-            .collect();
+    let mut all_rows = forward_rows(model, device, &planes, b).into_iter();
+    // Publish batch stats BEFORE waking callers via reply.send so callers
+    // observing the reply always see the completed batch and row counts.
+    stats.batches.fetch_add(1, Ordering::Release);
+    stats.real_rows.fetch_add(n_real as u64, Ordering::Release);
+    for (r, count) in pending.drain(..).zip(counts) {
+        let rows: Vec<(Vec<f32>, f32)> = all_rows.by_ref().take(count).collect();
         // A requester that died before recv makes this send fail — nothing to
         // do; the worker must keep serving the rest regardless.
         let _ = r.reply.send(rows);
     }
-    stats.batches.fetch_add(1, Ordering::Relaxed);
-    stats.real_rows.fetch_add(n_real as u64, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -260,8 +300,8 @@ mod tests {
                 });
             }
         });
-        assert!(stats.real_rows.load(std::sync::atomic::Ordering::Relaxed) >= 300);
-        assert!(stats.batches.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+        assert!(stats.real_rows.load(Ordering::Acquire) >= 300);
+        assert!(stats.batches.load(Ordering::Acquire) >= 2);
     }
 
     #[test]
@@ -279,8 +319,8 @@ mod tests {
             .collect();
         let rows = search::Evaluator::evaluate_batch(&mut handle, planes.clone()).unwrap();
         assert_eq!(rows.len(), 256);
-        assert_eq!(stats.batches.load(Ordering::Relaxed), 1);
-        assert_eq!(stats.real_rows.load(Ordering::Relaxed), 256);
+        assert_eq!(stats.batches.load(Ordering::Acquire), 1);
+        assert_eq!(stats.real_rows.load(Ordering::Acquire), 256);
         for i in [0usize, 1, 127, 255] {
             let x = Tensor::<B, 4>::from_data(
                 TensorData::new(planes[i].to_vec(), shape(&[1, 4, 9, 9])),
@@ -316,8 +356,50 @@ mod tests {
             .collect();
         let rows = search::Evaluator::evaluate_batch(&mut handle, planes).unwrap();
         assert_eq!(rows.len(), 100);
-        assert_eq!(stats.batches.load(Ordering::Relaxed), 1);
-        assert_eq!(stats.real_rows.load(Ordering::Relaxed), 100);
+        assert_eq!(stats.batches.load(Ordering::Acquire), 1);
+        assert_eq!(stats.real_rows.load(Ordering::Acquire), 100);
+    }
+
+    #[test]
+    fn direct_evaluator_matches_forward_single_and_batch() {
+        type B = DefaultBackend;
+        let device = default_device();
+        let model = AzNet::<B>::new(&device, 8, 1);
+        let mut direct = DirectEvaluator::new(model.clone(), device.clone());
+        let planes: Vec<[f32; 324]> = (0..5u32)
+            .map(|i| std::array::from_fn(|j| ((i * 29 + j as u32) % 83) as f32 / 83.0))
+            .collect();
+
+        let (sp, sv) = search::Evaluator::evaluate(&mut direct, planes[0]).unwrap();
+        let batch = search::Evaluator::evaluate_batch(&mut direct, planes.clone()).unwrap();
+        assert_eq!(batch.len(), 5);
+        for (i, row) in batch.iter().enumerate() {
+            let x = Tensor::<B, 4>::from_data(
+                TensorData::new(planes[i].to_vec(), shape(&[1, 4, 9, 9])),
+                &device,
+            );
+            let (p, v) = model.forward(x);
+            let (dp, dv) = (
+                p.into_data().to_vec::<f32>().unwrap(),
+                v.into_data().to_vec::<f32>().unwrap()[0],
+            );
+            let err = row
+                .0
+                .iter()
+                .zip(&dp)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(err < 1e-5, "row {i} err {err}");
+            assert!((row.1 - dv).abs() < 1e-5);
+        }
+        // single-row evaluate() vs exact 1-row forward matches to 1e-5
+        let err_single = sp
+            .iter()
+            .zip(&batch[0].0)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(err_single < 1e-5, "single vs batch[0] err {err_single}");
+        assert!((sv - batch[0].1).abs() < 1e-5);
     }
 
     #[test]

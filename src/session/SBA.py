@@ -42,7 +42,7 @@ from core.game import (  # noqa: E402
     NormalGame,
     apply_move,
 )
-from az import rustbridge  # noqa: E402
+from az import rustbridge, rustinfer  # noqa: E402
 from az.rustbridge import RustUltimateGame  # noqa: E402
 from engines import cengine  # noqa: E402
 from engines.ai import (  # noqa: E402
@@ -419,40 +419,57 @@ def native_report():
 # needs a third and fourth thing on top — the optional torch stack and a
 # trained checkpoint for THIS board size — and neither ships with the default
 # install: requirements.txt leaves torch out on purpose, and models/ is
-# gitignored, so a fresh clone has no az_ultimate.pt. The menu used to offer
-# AlphaZero anyway and say nothing, which meant the choice looked free until
-# the first AI move raised inside a worker thread.
+# gitignored, so a fresh clone has no az_ultimate.safetensors. The menu used to
+# offer AlphaZero anyway and say nothing, which meant the choice looked free
+# until the first AI move raised inside a worker thread.
 
-_AZ_MODEL_NAME = {"normal": "az_normal.pt", "ultimate": "az_ultimate.pt"}
+_AZ_MODEL_NAME = {"normal": "az_normal.safetensors", "ultimate": "az_ultimate.safetensors"}
 
 
 def alphazero_report(game_type):
     """Diagnose the AlphaZero engine for one board size. None when it can run.
 
-    Returns {'missing': [...], 'text': str, 'summary': str} like
-    native_report(). The torch probe is find_spec, not an import: torch takes
-    seconds to load, and this runs while the menu is being built.
+    Ultimate can run torch-free on the Rust inference binary whenever
+    `models/az_ultimate.safetensors` exists (D72); otherwise torch +
+    `models/az_<key>.safetensors` (or legacy `.pt`) are required. Uses
+    `find_spec` so menus never pay torch's multi-second import cost.
     """
     key = "normal" if game_type == "normal" else "ultimate"
-    model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    st_model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    legacy_pt = os.path.join(ROOT, "models", f"az_{key}.pt")
     has_torch = importlib.util.find_spec("torch") is not None
-    has_model = os.path.isfile(model)
-    if has_torch and has_model:
+    has_st = os.path.isfile(st_model)
+    has_legacy = os.path.isfile(legacy_pt)
+    has_rust_exe = key == "ultimate" and rustinfer.find_exe(root=ROOT) is not None
+
+    if (has_rust_exe and has_st) or (has_torch and (has_st or has_legacy)):
         return None
 
     missing, reasons = [], []
-    if not has_torch:
-        missing.append("torch")
-        reasons.append("  torch — AlphaZero's network needs it, and requirements.txt leaves it out")
-    if not has_model:
-        missing.append(_AZ_MODEL_NAME[key])
-        reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
+    if has_rust_exe:
+        if has_legacy and not has_torch:
+            missing.append("torch")
+            reasons.append(
+                "  torch — legacy az_ultimate.pt exists, install torch (or re-save as .safetensors)"
+            )
+        else:
+            missing.append("az_ultimate.safetensors")
+            reasons.append("  az_ultimate.safetensors — no trained checkpoint for ultimate yet")
+    else:
+        if not has_torch:
+            missing.append("torch")
+            reasons.append(
+                "  torch — AlphaZero's network needs it, and requirements.txt leaves it out"
+            )
+        if not (has_st or has_legacy):
+            missing.append(_AZ_MODEL_NAME[key])
+            reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
 
     if _is_checkout():
         fix = ["From this source tree:"]
-        if not has_torch:
+        if not has_torch and not has_rust_exe:
             fix.append("  pip install torch --index-url https://download.pytorch.org/whl/cpu")
-        if not has_model:
+        if (has_rust_exe and not has_st) or (not has_rust_exe and not (has_st or has_legacy)):
             fix.append("  python sba.py --train-az      (writes models/%s)" % _AZ_MODEL_NAME[key])
     else:
         fix = [
@@ -462,9 +479,46 @@ def alphazero_report(game_type):
 
     lines = ["AlphaZero is not available on this install."]
     lines += reasons
-    lines += ["", "Looked for:"] + ["  " + model] + [""] + fix
+    lines += ["", "Looked for:"] + ["  " + st_model] + [""] + fix
     summary = "AlphaZero unavailable — %s." % " / ".join(missing)
     return {"missing": missing, "text": "\n".join(lines), "summary": summary}
+
+
+def alphazero_model_label(game_type="ultimate"):
+    """Compact identity string for the active `.safetensors` model, or None.
+
+    Reads only the safetensors JSON header (no `torch` import) plus SHA256[:8]
+    so the UI can display e.g. ``128ch×5 · b5289b4b`` matching release checksums.
+    """
+    import hashlib
+    import json
+    import struct
+
+    key = "normal" if game_type == "normal" else "ultimate"
+    path = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw_len = fh.read(8)
+            if len(raw_len) < 8:
+                return None
+            header_len = struct.unpack("<Q", raw_len)[0]
+            header = (
+                json.loads(fh.read(header_len).decode("utf-8"))
+                if 0 < header_len <= 16_777_216
+                else {}
+            )
+            fh.seek(0)
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()[:8]
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    meta = header.get("__metadata__") if isinstance(header, dict) else None
+    ch = meta.get("channels") if isinstance(meta, dict) else None
+    blk = meta.get("blocks") if isinstance(meta, dict) else None
+    if ch and blk:
+        return f"{ch}ch×{blk} · {digest}"
+    return digest
 
 
 def side_label(kind):

@@ -1,0 +1,581 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""BoardWidget — the self-painted Normal / Ultimate board.
+
+Split out of ui.qtui (H2). Paint-time colours and the animation switch are
+read from the live ``qtui`` module (D47): tests and set_theme rebind
+``qtui.PAL`` / monkeypatch ``qtui.anim_enabled`` and every paint here must
+follow without a snapshot.
+"""
+
+import math
+
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QWidget
+
+from az.rustbridge import RustUltimateGame
+from core.game import EMPTY, O, X, NormalGame, micro_win_line
+from ui import qtui
+
+
+class BoardWidget(QWidget):
+    cell_clicked = Signal(object)
+
+    MARGIN = 14.0
+    GAP = 3.0
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.game = None
+        self.legal = set()
+        self.flash_cell = None
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._clear_flash)
+        # Reveal a won chunk by clicking it (more reliable than pointer
+        # tracking, which fought with event delivery on some setups).
+        self._revealed_macro = None
+        self._reveal_blend = 0.0
+        self._reveal_anim = QVariantAnimation(self)
+        self._reveal_anim.setDuration(180)
+        self._reveal_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._reveal_anim.valueChanged.connect(self._on_reveal_anim)
+        # mask fade-in: a newly won chunk eases its mask in instead of
+        # popping (history jumps / new games set every blend to 1.0)
+        self._mask_blend = {}
+        self._mask_anims = {}
+        self._won_cache = set()
+        # AZNet policy heat {(m, i): p} over the empty cells; cleared on
+        # every position change, re-applied by a fresh analysis
+        self._heat = {}
+        # stone "stamp" press + progressive win-line draw
+        self._stamp_cell = None
+        self._stamp_t = 1.0
+        self._stamp_anim = QVariantAnimation(self)
+        self._stamp_anim.setDuration(170)
+        self._stamp_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._stamp_anim.setStartValue(0.0)
+        self._stamp_anim.setEndValue(1.0)
+        self._stamp_anim.valueChanged.connect(self._on_stamp_anim)
+        self._stamp_anim.finished.connect(self._on_stamp_done)
+        self._win_t = 1.0
+        self._win_anim = QVariantAnimation(self)
+        self._win_anim.setDuration(260)
+        self._win_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._win_anim.setStartValue(0.0)
+        self._win_anim.setEndValue(1.0)
+        self._win_anim.valueChanged.connect(self._on_win_anim)
+        self.setMinimumSize(300, 300)
+
+    def _on_stamp_anim(self, v):
+        self._stamp_t = float(v)
+        self.update()
+
+    def _on_stamp_done(self):
+        self._stamp_cell = None
+        self._stamp_t = 1.0
+        self.update()
+
+    def animate_move(self, move):
+        """Stamp-press animation for a freshly placed stone; skipped
+        entirely when Reduce Motion is on."""
+        if not qtui.anim_enabled():
+            return
+        self._stamp_anim.stop()
+        self._stamp_cell = move
+        self._stamp_t = 0.0
+        self._stamp_anim.start()
+
+    def animate_win_line(self):
+        """Progressive draw-in of the game-ending strike line."""
+        if not qtui.anim_enabled():
+            self._win_t = 1.0
+            self.update()
+            return
+        self._win_anim.stop()
+        self._win_t = 0.0
+        self._win_anim.start()
+
+    def _on_win_anim(self, v):
+        self._win_t = float(v)
+        self.update()
+
+    def set_policy_heat(self, priors):
+        """AZNet policy priors over the legal moves, painted as a tint
+        on the empty cells (None/{} clears). Pure display state — neither
+        the rules nor the engines read it."""
+        self._heat = dict(priors) if priors else {}
+        self.update()
+
+    def set_game(self, game):
+        prev_won = self._won_cache
+        self.game = game
+        self.legal = set(game.legal_moves())
+        self.flash_cell = None
+        self._stamp_cell = None  # a new position invalidates a running stamp
+        self._stamp_anim.stop()
+        self._heat = {}  # stale priors never outlive their position
+        if isinstance(game, RustUltimateGame):
+            won = {m for m in range(9) if game.macro[m] in (X, O)}
+            for m in list(self._mask_anims):
+                if m not in won:
+                    self._finish_mask(m)
+            fresh = won - prev_won
+            if len(fresh) == 1:
+                # natural progression: exactly one chunk flipped — fade it in
+                for m in won:
+                    self._finish_mask(m)
+                self._start_mask_fade(next(iter(fresh)))
+            else:
+                # history jump / new game: every mask appears instantly
+                for m in won:
+                    self._finish_mask(m)
+            self._won_cache = won
+        else:
+            for m in list(self._mask_anims):
+                self._finish_mask(m)
+            self._reveal_anim.stop()
+            self._win_anim.stop()
+            self._won_cache = set()
+        self.update()
+
+    def _start_mask_fade(self, m):
+        if not qtui.anim_enabled():
+            self._mask_blend[m] = 1.0
+            return
+        anim = self._mask_anims.get(m)
+        if anim is None:
+            anim = QVariantAnimation(self)
+            anim.setDuration(240)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.valueChanged.connect(lambda v, mm=m: self._on_mask_anim(mm, v))
+            self._mask_anims[m] = anim
+        self._mask_blend[m] = 0.0
+        anim.stop()
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.start()
+
+    def _on_mask_anim(self, m, v):
+        self._mask_blend[m] = float(v)
+        self.update()
+
+    def _finish_mask(self, m):
+        anim = self._mask_anims.pop(m, None)
+        if anim is not None:
+            anim.stop()
+        self._mask_blend[m] = 1.0
+
+    def reset_reveal(self):
+        """Clear the won-chunk reveal (used on new game / history jumps)."""
+        self._reveal_anim.stop()
+        self._revealed_macro = None
+        self._reveal_blend = 0.0
+        self.update()
+
+    def _on_reveal_anim(self, value):
+        self._reveal_blend = float(value)
+        self.update()
+
+    def _toggle_reveal(self, m):
+        """Toggle a won chunk's reveal with one non-looping fade."""
+        self._revealed_macro = None if self._revealed_macro == m else m
+        end = 1.0 if self._revealed_macro is not None else 0.0
+        self._reveal_anim.stop()
+        if self._reveal_blend == end:
+            # Switching directly between two revealed chunks: the blend does
+            # not move, and QVariantAnimation emits nothing when start==end,
+            # so the repaint must happen here or the new chunk stays masked
+            # until the next toggle ("close the old mask first" bug).
+            self.update()
+            return
+        self._reveal_anim.setStartValue(self._reveal_blend)
+        self._reveal_anim.setEndValue(end)
+        self._reveal_anim.start()
+
+    def _macro_at(self, px, py):
+        if not isinstance(self.game, RustUltimateGame):
+            return None
+        n, cell, ox, oy = self._grid()
+        col = int((px - ox) // (cell + self.GAP))
+        row = int((py - oy) // (cell + self.GAP))
+        if not (0 <= row < n and 0 <= col < n):
+            return None
+        return (row // 3) * 3 + (col // 3)
+
+    def flash(self, move):
+        self.flash_cell = move
+        self.update()
+        self._flash_timer.start(900)
+
+    def _clear_flash(self):
+        self.flash_cell = None
+        self.update()
+
+    def _grid(self):
+        n = 9 if isinstance(self.game, RustUltimateGame) else 3
+        cell = (min(self.width(), self.height()) - 2 * self.MARGIN - (n - 1) * self.GAP) / n
+        grid = n * cell + (n - 1) * self.GAP
+        return n, cell, (self.width() - grid) / 2, (self.height() - grid) / 2
+
+    def _cell_rect(self, row, col, cell, ox, oy):
+        x = ox + col * (cell + self.GAP)
+        y = oy + row * (cell + self.GAP)
+        return QRectF(x, y, cell, cell)
+
+    def _macro_rect(self, m, cell, ox, oy):
+        """Return the QRectF of the whole 3x3 macro chunk for macro index m."""
+        mr, mc = divmod(m, 3)
+        x = ox + mc * 3 * (cell + self.GAP)
+        y = oy + mr * 3 * (cell + self.GAP)
+        size = cell * 3 + 2 * self.GAP
+        return QRectF(x, y, size, size)
+
+    def _move_at(self, px, py):
+        n, cell, ox, oy = self._grid()
+        col = int((px - ox) // (cell + self.GAP))
+        row = int((py - oy) // (cell + self.GAP))
+        if not (0 <= row < n and 0 <= col < n):
+            return None
+        if isinstance(self.game, NormalGame):
+            return row * 3 + col
+        m = (row // 3) * 3 + (col // 3)
+        i = (row % 3) * 3 + (col % 3)
+        return (m, i)
+
+    def mousePressEvent(self, event):
+        if self.game is None:
+            return
+        if isinstance(self.game, RustUltimateGame):
+            m = self._macro_at(event.position().x(), event.position().y())
+            if m is not None and self.game.macro[m] in (X, O):
+                self._toggle_reveal(m)
+                return
+        if self.game.is_over():
+            return
+        move = self._move_at(event.position().x(), event.position().y())
+        if move is not None and move in self.legal:
+            self.cell_clicked.emit(move)
+
+    def paintEvent(self, event):
+        if self.game is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        # Opaque plate sized to the board only (not the whole widget): the
+        # backdrop must not bleed through the 3px cell gaps, but the margins
+        # around the board stay transparent so the page reads as one canvas.
+        n, cell, ox, oy = self._grid()
+        span = n * cell + (n - 1) * self.GAP
+        plate_rect = QRectF(ox, oy, span, span).adjusted(-8.0, -8.0, 8.0, 8.0)
+        painter.fillRect(plate_rect, QColor(qtui.PAL["plate"]))
+        painter.setPen(QPen(QColor(qtui.PAL["frame"]), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(plate_rect.adjusted(0, 0, -1, -1))
+        if QColor(qtui.PAL["page_rule"]).alpha() > 0:
+            # IKB gallery plate: Klein-blue registration brackets around the
+            # board surface so the playfield sits framed on archival paper.
+            self._draw_brackets(
+                painter,
+                plate_rect.adjusted(-3.0, -3.0, 3.0, 3.0),
+                QColor(qtui.PAL["active_outline"]),
+                width=2.0,
+                tick=14.0,
+            )
+        if isinstance(self.game, RustUltimateGame):
+            self._paint_ultimate(painter)
+        else:
+            self._paint_normal(painter)
+
+    # -- shared helpers -----------------------------------------------------
+
+    def _paint_cell(self, painter, rect, mark, is_flash, cell_id=None):
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(qtui.PAL["cell_filled"] if mark else qtui.PAL["cell_empty"]))
+        painter.drawRect(rect)
+        if mark in (X, O):
+            stamping = cell_id is not None and cell_id == self._stamp_cell and self._stamp_t < 1.0
+            if stamping:
+                # stamp press: settle from 1.25x down onto the cell while
+                # fading in — mechanical, sharp, no bounce.
+                t = self._stamp_t
+                s = 1.25 - 0.25 * t
+                painter.save()
+                painter.setOpacity(min(1.0, 0.25 + 0.75 * t))
+                cx, cy = rect.center().x(), rect.center().y()
+                half = rect.width() / 2.0 * s
+                srect = QRectF(cx - half, cy - half, half * 2.0, half * 2.0)
+                self._paint_mark(painter, srect, mark)
+                painter.restore()
+            else:
+                self._paint_mark(painter, rect, mark)
+        if is_flash:
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(qtui.PAL["flash"]), 3))
+            painter.drawRect(rect.adjusted(1, 1, -1, -1))
+
+    def _paint_mark(self, painter, rect, player, color=None):
+        pad = rect.width() * 0.22
+        color = qtui._mark_color(player) if color is None else QColor(color)
+        pen = QPen(color, max(2.0, rect.width() * 0.09))
+        pen.setCapStyle(Qt.SquareCap)
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        if player == X:
+            painter.drawLine(
+                rect.left() + pad, rect.top() + pad, rect.right() - pad, rect.bottom() - pad
+            )
+            painter.drawLine(
+                rect.right() - pad, rect.top() + pad, rect.left() + pad, rect.bottom() - pad
+            )
+        else:
+            # Octagonal ring instead of a circle: mechanical Endfield emblem,
+            # and the shape alone separates O from the straight-stroke X.
+            cx, cy = rect.center().x(), rect.center().y()
+            radius = rect.width() / 2.0 - pad
+            poly = QPolygonF()
+            for k in range(8):
+                ang = math.radians(22.5 + 45.0 * k)
+                poly.append(QPointF(cx + radius * math.cos(ang), cy + radius * math.sin(ang)))
+            painter.drawPolygon(poly)
+
+    def _win_segment(self, line, centers, bounds):
+        """Extend a win line across `bounds`."""
+        pts = [centers[i] for i in line]
+        xs = [p.x() for p in pts]
+        x1, x2 = min(xs), max(xs)
+        y1 = next(p.y() for p in pts if p.x() == x1)
+        y2 = next(p.y() for p in pts if p.x() == x2)
+        if x1 == x2:  # vertical line
+            top = bounds.top() + bounds.height() * 0.04
+            bottom = bounds.bottom() - bounds.height() * 0.04
+            return (x1, top), (x1, bottom)
+        slope = (y2 - y1) / (x2 - x1)
+        margin = bounds.width() * (0.07 if abs(slope) > 0.5 else 0.04)
+        p1 = (bounds.left() + margin, y1 + (bounds.left() + margin - x1) * slope)
+        p2 = (bounds.right() - margin, y2 + (bounds.right() - margin - x2) * slope)
+        return p1, p2
+
+    def _paint_win_line(self, painter, line, centers, color, width, bounds, progress=1.0):
+        if line is None:
+            return
+        (x1, y1), (x2, y2) = self._win_segment(line, centers, bounds)
+        x2 = x1 + (x2 - x1) * progress
+        y2 = y1 + (y2 - y1) * progress
+        pen = QPen(QColor(color), width)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        painter.drawLine(x1, y1, x2, y2)
+
+    def _draw_brackets(self, painter, rect, color, width=2.0, tick=10.0):
+        """Targeting brackets (four L-shaped corner ticks) around a rect."""
+        pen = QPen(color, width)
+        pen.setCapStyle(Qt.SquareCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        x0, y0, x1, y1 = rect.left(), rect.top(), rect.right(), rect.bottom()
+        corners = (
+            ((x0, y0 + tick), (x0, y0), (x0 + tick, y0)),
+            ((x1 - tick, y0), (x1, y0), (x1, y0 + tick)),
+            ((x0, y1 - tick), (x0, y1), (x0 + tick, y1)),
+            ((x1 - tick, y1), (x1, y1), (x1, y1 - tick)),
+        )
+        for (ax, ay), (bx, by), (cx, cy) in corners:
+            painter.drawLine(ax, ay, bx, by)
+            painter.drawLine(bx, by, cx, cy)
+
+    # -- Normal ------------------------------------------------------------
+
+    def _paint_normal(self, painter):
+        n, cell, ox, oy = self._grid()
+        centers = []
+        for i in range(9):
+            r, c = divmod(i, 3)
+            rect = self._cell_rect(r, c, cell, ox, oy)
+            self._paint_cell(painter, rect, self.game.board[i], self.flash_cell == i, cell_id=i)
+            centers.append(rect.center())
+        painter.setPen(QPen(QColor(qtui.PAL["grid_line"]), 1.5))
+        for i in range(1, 3):
+            x = ox + i * (cell + self.GAP) - self.GAP / 2
+            y = oy + i * (cell + self.GAP) - self.GAP / 2
+            painter.drawLine(x, oy, x, oy + 3 * cell + 2 * self.GAP)
+            painter.drawLine(ox, y, ox + 3 * cell + 2 * self.GAP, y)
+        line = micro_win_line(self.game.board)
+        if line:
+            winner = self.game.board[line[0]]
+            bounds = QRectF(ox, oy, 3 * cell + 2 * self.GAP, 3 * cell + 2 * self.GAP)
+            self._paint_win_line(
+                painter,
+                line,
+                centers,
+                qtui._mark_color(winner),
+                cell * 0.12,
+                bounds,
+                progress=self._win_t,
+            )
+
+    # -- Ultimate ----------------------------------------------------------
+
+    def _paint_ultimate(self, painter):
+        n, cell, ox, oy = self._grid()
+        self._paint_macro_regions(painter, cell, ox, oy)
+        self._paint_micro_cells(painter, cell, ox, oy)
+        self._paint_policy_heat(painter, cell, ox, oy)
+        self._paint_grid(painter, cell, ox, oy)
+        self._paint_target_brackets(painter, cell, ox, oy)
+        self._paint_won_macros(painter, cell, ox, oy)
+
+    def _paint_macro_regions(self, painter, cell, ox, oy):
+        """Tint each macro chunk by state: won (X/O plate) or the active one."""
+        for m in range(9):
+            rect = self._macro_rect(m, cell, ox, oy)
+            if self.game.macro[m] == X:
+                painter.setBrush(QColor(qtui.PAL["macro_won_x"]))
+            elif self.game.macro[m] == O:
+                painter.setBrush(QColor(qtui.PAL["macro_won_o"]))
+            elif m == self.game.active_macro and self.game.macro_open(m):
+                painter.setBrush(QColor(qtui.PAL["macro_active"]))
+            else:
+                continue
+            painter.setPen(Qt.NoPen)
+            painter.drawRect(rect)
+
+    def _paint_micro_cells(self, painter, cell, ox, oy):
+        for m in range(9):
+            mr, mc = divmod(m, 3)
+            for i in range(9):
+                row = mr * 3 + i // 3
+                col = mc * 3 + i % 3
+                rect = self._cell_rect(row, col, cell, ox, oy)
+                self._paint_cell(
+                    painter, rect, self.game.micro[m][i], self.flash_cell == (m, i), cell_id=(m, i)
+                )
+
+    def _paint_policy_heat(self, painter, cell, ox, oy):
+        """AZNet policy heat — the empty cells tinted by prior mass, the
+        brightest cell being the net's top move (spatial view of the same
+        ranking the Best Moves list shows as text). Under the grid lines,
+        over the cell fills."""
+        if not self._heat:
+            return
+        pmax = max(self._heat.values()) or 1.0
+        painter.setPen(Qt.NoPen)
+        for (m, i), p in self._heat.items():
+            if p <= 0 or self.game.micro[m][i] != EMPTY:
+                continue
+            mr, mc = divmod(m, 3)
+            rect = self._cell_rect(mr * 3 + i // 3, mc * 3 + i % 3, cell, ox, oy)
+            c = QColor(qtui.PAL["active_outline"])
+            c.setAlpha(int(30 + 110 * (p / pmax)))
+            painter.setBrush(c)
+            painter.drawRect(rect)
+
+    def _paint_grid(self, painter, cell, ox, oy):
+        """Thin micro grid lines, heavy macro lines every three."""
+        painter.setPen(QPen(QColor(qtui.PAL["grid_line"]), 1))
+        for i in range(1, 9):
+            x = ox + i * (cell + self.GAP) - self.GAP / 2
+            y = oy + i * (cell + self.GAP) - self.GAP / 2
+            painter.drawLine(x, oy, x, oy + 9 * cell + 8 * self.GAP)
+            painter.drawLine(ox, y, ox + 9 * cell + 8 * self.GAP, y)
+        painter.setPen(QPen(QColor(qtui.PAL["macro_line"]), 2))
+        for i in (3, 6):
+            x = ox + i * (cell + self.GAP) - self.GAP / 2
+            y = oy + i * (cell + self.GAP) - self.GAP / 2
+            painter.drawLine(x, oy, x, oy + 9 * cell + 8 * self.GAP)
+            painter.drawLine(ox, y, ox + 9 * cell + 8 * self.GAP, y)
+
+    def _paint_target_brackets(self, painter, cell, ox, oy):
+        """Accent-colored targeting brackets on the chunk the player must play in
+        (Ultimate); drawn on top and slightly outside the chunk so cells
+        don't cover it."""
+        if self.game.active_macro is None or not self.game.macro_open(self.game.active_macro):
+            return
+        rect = self._macro_rect(self.game.active_macro, cell, ox, oy)
+        self._draw_brackets(
+            painter,
+            rect.adjusted(-2.5, -2.5, 2.5, 2.5),
+            QColor(qtui.PAL["active_outline"]),
+            2.5,
+            max(8.0, cell * 0.35),
+        )
+
+    def _paint_won_macros(self, painter, cell, ox, oy):
+        """Won macro chunks: a flat, opaque field label (no frosted glass — the
+        blurred-under-tint composite read as dirty mottling), plus the big
+        winner badge; clicking fades it into the real cells. `whole` is the
+        macro-level winning line (the "connected" chunks) for the accent tint."""
+        whole = micro_win_line(self.game.macro)
+        for m in range(9):
+            if self.game.macro[m] not in (X, O):
+                continue
+            winner = self.game.macro[m]
+            rect = self._macro_rect(m, cell, ox, oy)
+            blend = self._reveal_blend if m == self._revealed_macro else 0.0
+            mb = self._mask_blend.get(m, 1.0)  # win-moment fade-in
+            connected = whole is not None and m in whole
+            if blend < 1.0:
+                self._paint_won_macro_mask(painter, rect, winner, connected, blend, mb)
+            # accent-highlight the connected winning X/O marks — shown only
+            # after clicking (reveal)
+            self._paint_won_macro_inner_line(painter, m, cell, ox, oy, blend)
+            # accent outline marks the chunks that make the macro win line
+            if connected:
+                self._paint_won_macro_outline(painter, rect, cell, mb)
+
+    def _paint_won_macro_mask(self, painter, rect, winner, connected, blend, mb):
+        """Masked (not yet revealed) chunk: dark base, tint and winner badge."""
+        # flat dark base so nothing bleeds through, then the tint
+        painter.setPen(Qt.NoPen)
+        base = QColor(qtui.PAL["chart_base"])
+        base.setAlpha(int(255 * (1.0 - blend) * mb))
+        if base.alpha() > 0:
+            painter.setBrush(base)
+            painter.drawRect(rect)
+        if connected:
+            fill = QColor(qtui.PAL["win_accent"])
+        else:
+            fill = QColor(qtui.PAL["win_fill_x"] if winner == X else qtui.PAL["win_fill_o"])
+        fill.setAlpha(int(215 * (1.0 - blend) * mb))
+        if fill.alpha() > 0:
+            painter.setBrush(fill)
+            painter.drawRect(rect)
+        # ink on the colored plate — a yellow badge on a yellow O plate
+        # vanished; the accent plate names its own badge ink
+        badge_color = QColor(qtui.PAL["win_accent_mark"] if connected else qtui.PAL["win_mark"])
+        badge_color.setAlpha(int(255 * (1.0 - blend) * mb))
+        if badge_color.alpha() > 0:
+            pad = rect.width() * 0.18
+            badge = QRectF(
+                rect.left() + pad,
+                rect.top() + pad,
+                rect.width() - 2 * pad,
+                rect.height() - 2 * pad,
+            )
+            self._paint_mark(painter, badge, winner, badge_color)
+
+    def _paint_won_macro_inner_line(self, painter, m, cell, ox, oy, blend):
+        """Accent-highlight the revealed chunk's own winning micro line."""
+        line = micro_win_line(self.game.micro[m])
+        if line is None or blend <= 0:
+            return
+        conn = QColor(qtui.PAL["win_accent"])
+        conn.setAlpha(int(255 * blend))
+        mr, mc = divmod(m, 3)
+        for idx in line:
+            cmark = self.game.micro[m][idx]
+            row = mr * 3 + idx // 3
+            col = mc * 3 + idx % 3
+            crect = self._cell_rect(row, col, cell, ox, oy)
+            self._paint_mark(painter, crect, cmark, conn)
+
+    def _paint_won_macro_outline(self, painter, rect, cell, mb):
+        """Accent outline on the chunks that make up the macro winning line."""
+        edge = QColor(qtui.PAL["win_accent"])
+        edge.setAlpha(int(255 * mb))
+        painter.setPen(QPen(edge, max(2.0, cell * 0.06)))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(rect.adjusted(-1.0, -1.0, 1.0, 1.0))

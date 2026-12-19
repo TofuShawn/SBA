@@ -10,7 +10,8 @@ fallback retired with the removal project)."""
 from core.game import EMPTY, LINES, NormalGame, O, X, apply_move, count_threats
 from config import cfg_engine
 
-from engines.cbridge import _C_PREV, _TREE_REUSE_LOCK, _c_search_opts, _ce
+from engines import cengine as _ce
+from engines.cengine import _c_search_opts, _park_prev, _pop_prev
 from analysis.tablebase import _board_key, build_tablebase
 
 
@@ -102,17 +103,12 @@ def _c_ultt_analysis(game, mcts_budget):
     """
     if not (_ce.available(engine=True) and cfg_engine("c_mcts", True)):
         return None
-    prev = None
-    if cfg_engine("tree_reuse", True):
-        with _TREE_REUSE_LOCK:
-            prev = _C_PREV.pop("MCTS", None)
+    reuse = bool(cfg_engine("tree_reuse", True))
+    prev = _pop_prev("MCTS", reuse)
     try:
         _mv, stats, _tree = _ce.mcts_search(game, mcts_budget, opts=_c_search_opts(), prev=prev)
     finally:
-        if prev is not None:
-            with _TREE_REUSE_LOCK:
-                if "MCTS" not in _C_PREV:
-                    _C_PREV["MCTS"] = prev
+        _park_prev("MCTS", None, prev, reuse)
     if not stats:
         return None
     items = []

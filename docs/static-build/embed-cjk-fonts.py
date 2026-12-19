@@ -187,7 +187,12 @@ def main() -> int:
                     "src:url(data:font/woff2;base64,%s) format('woff2')}" % (css_name, weight, b64)
                 )
 
-    css = "<style>\n/* 內嵌 CJK（實例化＋子集化）：%s */\n%s\n" % (safe_label, "\n".join(faces))
+    css = (
+        "<style>\n"
+        "/* 內嵌 CJK（實例化＋子集化）：%s ｜ "
+        "Noto Sans TC © 2014-2021 Adobe, SIL OFL 1.1 (https://scripts.sil.org/OFL) */\n"
+        "%s\n" % (safe_label, "\n".join(faces))
+    )
     css += """
 /* 正文：英文 Times New Roman＋中文宋體（內嵌） */
 body, .page, .page p, .page li, .page td, .page th, .page .sub, .page .small, .page .cap,

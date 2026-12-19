@@ -9,14 +9,14 @@ result(), clone(), make_move(...), current.
 
 The CLI trains/evaluates the Ultimate model (recommended — Normal Tic Tac
 Toe is a solved game); the train()/load_model() functions also accept
-'normal' and will use models/az_normal.pt:
+'normal' and will use models/az_normal.safetensors:
 
     python alphazero.py train --games 400 --sims 80
 
 Evaluation vs random:
     python alphazero.py eval --games 30 --sims 200
 
-Models are saved to ./models/az_<game>.pt
+Models are saved to ./models/az_<game>.safetensors
 
 Maintenance notes:
 - The CLI targets Ultimate (decision D4); Normal support is kept in the
@@ -62,7 +62,23 @@ from az import rustselfplay
 from dataclasses import dataclass, replace
 
 import config
-from config import MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, TEMP_MIN, writable_path
+from config import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_C_PUCT,
+    DEFAULT_DIRICHLET_EPS,
+    DEFAULT_EVAL_AZ_SIMS,
+    DEFAULT_EVAL_OPENING_PLIES,
+    DEFAULT_EVAL_SIMS,
+    DEFAULT_TEMP_MOVES,
+    MIN_VISIT_DIVISOR,
+    MIN_VISIT_FLOOR,
+    TEMP_MIN,
+    VALUE_TARGETS,
+    normalize_value_target,
+    sampling_temp,
+    temp_at_game,
+    writable_path,
+)
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -186,8 +202,8 @@ class AZNet(nn.Module):
 # ---------------------------------------------------------------
 
 VIRTUAL_LOSS = 2.0  # applied during batched selection so parallel workers diverge
-BATCH_SIZE = 256  # default leaf-parallel batch size for network inference
-DIRICHLET_EPS = 0.25  # root-prior noise weight in self-play (standard AZ value)
+BATCH_SIZE = DEFAULT_BATCH_SIZE  # default leaf-parallel batch size for network inference
+DIRICHLET_EPS = DEFAULT_DIRICHLET_EPS  # root-prior noise weight in self-play (standard AZ value)
 
 
 class SearchNode:
@@ -244,22 +260,55 @@ class SearchNode:
         return best
 
 
-class _CRootView:
-    """Minimal root-like view over C MCTS stats so _root_value() consumes
-    the native search output unchanged (child.visits / child.wins).
+def _legal_priors(probs, state, moves):
+    """Slice ``probs`` to ``moves`` and renormalize over legal moves.
 
-    C MCTS stores wins in [0, visits] from the mover's (root side-to-move)
-    perspective, whereas SearchNode stores wins in [-visits, visits] from
-    the child's (opponent) perspective. Convert to child-frame [-v, v]."""
+    Falls back to uniform 1/len(moves) when the legal probability sum is
+    non-positive or non-finite, matching ``tree.rs::expand_with_priors``.
+    """
+    n = len(moves)
+    if n == 0:
+        return []
+    raw = [float(probs[move_index(state, m)]) for m in moves]
+    total = sum(raw)
+    if total > 0.0 and math.isfinite(total):
+        inv = 1.0 / total
+        return [p * inv for p in raw]
+    return [1.0 / n] * n
 
-    __slots__ = ("children",)
 
-    def __init__(self, stats):
-        from types import SimpleNamespace
+def _macro_won_mask(blk):
+    """Return [B, 9] bool tensor marking 3x3 macro boards with 3 in a row."""
+    b = blk > 0.5
+    rows = b.all(dim=3).any(dim=2)
+    cols = b.all(dim=2).any(dim=2)
+    d1 = b[:, :, 0, 0] & b[:, :, 1, 1] & b[:, :, 2, 2]
+    d2 = b[:, :, 0, 2] & b[:, :, 1, 1] & b[:, :, 2, 0]
+    return rows | cols | d1 | d2
 
-        self.children = [
-            SimpleNamespace(visits=v, wins=-(2.0 * w - v)) for _m, v, w, _mo, _d in stats
-        ]
+
+def legal_mask_from_states(states):
+    """Derive exact legal-move bool mask [B, size*size] from [B, 4, size, size].
+
+    Output indices match ``move_index(game, move)``: cell index ``0..8`` for
+    Normal (3x3) and macro-major ``m * 9 + i`` for Ultimate (9x9).
+    """
+    bsz, _ch, h, _w = states.shape
+    if h == 3:
+        return ((states[:, 0] == 0) & (states[:, 1] == 0)).reshape(bsz, 9)
+    # Reshape spatial [B, 9, 9] -> macro-major [B, 9, 3, 3] (m, ir, ic).
+    x_blk = states[:, 0].view(bsz, 3, 3, 3, 3).permute(0, 1, 3, 2, 4).reshape(bsz, 9, 3, 3)
+    o_blk = states[:, 1].view(bsz, 3, 3, 3, 3).permute(0, 1, 3, 2, 4).reshape(bsz, 9, 3, 3)
+    empty_blk = (x_blk == 0) & (o_blk == 0)
+    open_macro = ~(_macro_won_mask(x_blk) | _macro_won_mask(o_blk))
+    active_blk = (
+        (states[:, 3] > 0.5).view(bsz, 3, 3, 3, 3).permute(0, 1, 3, 2, 4).reshape(bsz, 9, 3, 3)
+    )
+    has_active = active_blk.reshape(bsz, 81).any(dim=1).view(bsz, 1, 1, 1)
+    allowed_blk = torch.where(
+        has_active, active_blk, open_macro.view(bsz, 9, 1, 1).expand_as(x_blk)
+    )
+    return (empty_blk & allowed_blk).reshape(bsz, 81)
 
 
 @torch.no_grad()
@@ -348,18 +397,16 @@ def mcts_search(
                 if node.untried:
                     # expand in full (idempotent: duplicate leaves skip)
                     moves = node.untried
+                    legal_p = _legal_priors(probs, node.state, moves)
                     if dirichlet_alpha is not None and node is root:
                         alpha = 10.0 / len(moves) if dirichlet_alpha == "auto" else dirichlet_alpha
                         eta = np.random.dirichlet([alpha] * len(moves))
                         node.priors = {
-                            m: (
-                                (1.0 - dirichlet_eps) * float(probs[move_index(node.state, m)])
-                                + dirichlet_eps * float(e)
-                            )
-                            for m, e in zip(moves, eta, strict=False)
+                            m: (1.0 - dirichlet_eps) * p + dirichlet_eps * float(e)
+                            for m, p, e in zip(moves, legal_p, eta, strict=False)
                         }
                     else:
-                        node.priors = {m: float(probs[move_index(node.state, m)]) for m in moves}
+                        node.priors = dict(zip(moves, legal_p, strict=False))
                     for m in moves:
                         if isinstance(node.state, rustbridge.RustUltimateGame):
                             # clone + apply in one FFI round trip
@@ -462,7 +509,7 @@ def alphazero_move(game, model, budget=800, batch_size=BATCH_SIZE):
 
 
 def model_path(game_type):
-    return os.path.join(MODEL_DIR, "az_%s.pt" % game_type)
+    return os.path.join(MODEL_DIR, "az_%s.safetensors" % game_type)
 
 
 def alphazero_model_dir():
@@ -481,18 +528,70 @@ def make_game(game_type):
 
 
 def _save_model(model, size, channels, blocks, path):
+    export_safetensors(model, path, size=size, channels=channels, blocks=blocks)
+
+
+def _infer_arch_from_sd(sd, default_channels=32, default_blocks=3):
+    pol_w = sd.get("pol_fc.weight")
+    size = (9 if int(pol_w.shape[0]) == 81 else 3) if pol_w is not None else 9
+    conv_w = sd.get("conv_in.weight")
+    channels = int(conv_w.shape[0]) if conv_w is not None else default_channels
+    block_ids = set()
+    for k in sd:
+        if k.startswith("blocks."):
+            parts = k.split(".")
+            if len(parts) >= 2 and parts[1].isdigit():
+                block_ids.add(int(parts[1]))
+    blocks = (max(block_ids) + 1) if block_ids else default_blocks
+    return size, channels, blocks
+
+
+def load_checkpoint(path, *, device=None, default_channels=32, default_blocks=3):
+    """Load an AZNet checkpoint from `.safetensors` (canonical) or legacy `.pt`.
+
+    Returns ``(model, size, channels, blocks)`` in eval mode on ``device``.
+    """
+    target = DEVICE if device is None else device
     safe = writable_path(path)
-    os.makedirs(os.path.dirname(safe) or ".", exist_ok=True)
-    torch.save(
-        {"state_dict": model.state_dict(), "size": size, "channels": channels, "blocks": blocks},
-        safe,
-    )
+    if safe.endswith(".safetensors"):
+        from safetensors import safe_open
+
+        with safe_open(safe, framework="pt", device="cpu") as fh:
+            meta = fh.metadata() or {}
+            sd = {k: fh.get_tensor(k) for k in fh.keys()}  # noqa: SIM118  # safe_open isn't iterable
+        inf_size, inf_ch, inf_blk = _infer_arch_from_sd(
+            sd, default_channels=default_channels, default_blocks=default_blocks
+        )
+        size = int(meta.get("size", inf_size))
+        channels = int(meta.get("channels", inf_ch))
+        blocks = int(meta.get("blocks", inf_blk))
+        model = AZNet(size, channels, blocks).to(target)
+        incompatible = model.load_state_dict(sd, strict=False)
+        bad_missing = [
+            k for k in incompatible.missing_keys if not k.endswith(".num_batches_tracked")
+        ]
+        if bad_missing or incompatible.unexpected_keys:
+            raise ValueError(
+                f"{safe}: incompatible weights (missing={bad_missing}, "
+                f"unexpected={incompatible.unexpected_keys})"
+            )
+    else:
+        ckpt = torch.load(safe, map_location="cpu", weights_only=True)
+        if not isinstance(ckpt, dict) or "state_dict" not in ckpt:
+            raise ValueError(f"{safe}: not a _save_model checkpoint (state_dict/size/...)")
+        size = ckpt["size"]
+        channels = ckpt.get("channels", default_channels)
+        blocks = ckpt.get("blocks", default_blocks)
+        model = AZNet(size, channels, blocks).to(target)
+        model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+    return model, size, channels, blocks
 
 
-def export_safetensors(model, path):
-    """Save eval weights for the Rust self-play exe (sba-core net.rs reads
-    these names 1:1). Returns the file's sha256 — records carry it so a
-    record can be traced to the weights that generated it."""
+def export_safetensors(model, path, *, size=None, channels=None, blocks=None):
+    """Save eval weights in the single canonical `.safetensors` format shared by
+    PyTorch and Rust (`sba-core` net.rs reads tensor names 1:1). Returns the
+    file's sha256 so self-play records trace to the exact weights used."""
     import hashlib
 
     from safetensors.torch import save_file
@@ -502,8 +601,16 @@ def export_safetensors(model, path):
         for k, v in model.state_dict().items()
         if v.dtype.is_floating_point  # int64 num_batches_tracked is torch-only
     }
+    meta = {"format_version": "1"}
+    if size is not None:
+        meta["size"] = str(int(size))
+    if channels is not None:
+        meta["channels"] = str(int(channels))
+    if blocks is not None:
+        meta["blocks"] = str(int(blocks))
     safe = writable_path(path)
-    save_file(sd, safe)
+    os.makedirs(os.path.dirname(safe) or ".", exist_ok=True)
+    save_file(sd, safe, metadata=meta)
     with open(safe, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
 
@@ -513,7 +620,7 @@ def _ckpt_path(save_path, game):
     scale curve needs EVERY ckpt_every point on disk — the old code
     overwrote one path and the 600/2000/6000 curve points were lost."""
     stem, ext = os.path.splitext(save_path)
-    return "%s_%04d%s" % (stem, game, ext or ".pt")
+    return "%s_%04d%s" % (stem, game, ext or ".safetensors")
 
 
 class _TrainingCsv:
@@ -536,6 +643,8 @@ class _TrainingCsv:
         "eval_d",
         "eval_l",
         "ckpt",
+        "loss_p",
+        "loss_v",
     ]
 
     def __init__(self, path, resume=False):
@@ -550,7 +659,20 @@ class _TrainingCsv:
         if not self._append:
             self._w.writerow(self.HEADER)
 
-    def write(self, stage, game, elapsed_s, lr, loss, positions, temp, ev=None, ckpt=""):
+    def write(
+        self,
+        stage,
+        game,
+        elapsed_s,
+        lr,
+        loss,
+        positions,
+        temp,
+        ev=None,
+        ckpt="",
+        loss_p=None,
+        loss_v=None,
+    ):
         self._w.writerow(
             [
                 stage,
@@ -564,6 +686,8 @@ class _TrainingCsv:
                 ev[1] if ev else "",
                 ev[2] if ev else "",
                 ckpt,
+                "" if loss_p is None else f"{loss_p:.4f}",
+                "" if loss_v is None else f"{loss_v:.4f}",
             ]
         )
         self._f.flush()
@@ -604,19 +728,31 @@ def _aug_state(state, t):
 def _aug_perms(size):
     """Policy-index permutations of the 8 D4 transforms of an NxN board.
 
-    Derived by simulating ``_aug_state`` on one-hot grids, so the policy
-    permutation is guaranteed to match the spatial tensor transform.
+    Derived by simulating ``_aug_state`` on one-hot grids in ``move_index``
+    order (flat ``0..8`` for 3x3; macro-major ``m * 9 + i`` for 9x9), so the
+    policy permutation matches the spatial tensor transform for both modes.
     """
     perms = []
     for t in range(8):
         perm = []
-        for i in range(size * size):
-            r, c = divmod(i, size)
+        for idx in range(size * size):
+            if size == 9:
+                m, cell = divmod(idx, 9)
+                mr, mc = divmod(m, 3)
+                ir, ic = divmod(cell, 3)
+                r, c = mr * 3 + ir, mc * 3 + ic
+            else:
+                r, c = divmod(idx, size)
             grid = torch.zeros(1, size, size)
             grid[0, r, c] = 1.0
             moved = _aug_state(grid, t)
             rr, cc = torch.nonzero(moved[0])[0].tolist()
-            perm.append(rr * size + cc)
+            if size == 9:
+                mr2, ir2 = divmod(rr, 3)
+                mc2, ic2 = divmod(cc, 3)
+                perm.append((mr2 * 3 + mc2) * 9 + (ir2 * 3 + ic2))
+            else:
+                perm.append(rr * size + cc)
         perms.append(perm)
     return perms
 
@@ -666,53 +802,39 @@ def self_play_game(
     temp,
     dirichlet_eps=DIRICHLET_EPS,
     value_target="root_mean",
-    use_network=True,
+    temp_moves=0,
 ):
     game = make_game_fn()
     states, targets, players, values = [], [], [], []
+    ply = 0
     while not game.is_over():
         legal = game.legal_moves()
-        if use_network:
-            root, counts = mcts_search(
-                game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
-            )
-        else:
-            # Stage 1: pure MCTS (heuristic rollouts, no network) so policy
-            # and value targets come from classical search quality. The
-            # native C tree search runs it ~37x faster; root stats
-            # carry (move, visits, wins, mover) exactly like MCTSNode.
-            from engines import cengine as _ce
-            from engines.ai import _c_search_opts
-
-            root_mv, stats, _tree = _ce.mcts_search(game, sims, opts=_c_search_opts())
-            if stats:
-                counts = {(m // 9, m % 9): int(v) for m, v, w, _mo, _d in stats}
-                root = _CRootView(stats)
-            else:
-                # the pure-Python MCTS retired with the removal project —
-                # stage 1 needs the native engine, full stop
-                raise RuntimeError(
-                    "stage-1 pure-MCTS self-play requires the native engine"
-                    " (build it with `python dev.py build`)"
-                )
+        root, counts = mcts_search(
+            game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
+        )
         value = _root_value(root)
         n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
         n = n + 1e-8
-        if temp > 0.01:
-            p = n ** (1.0 / temp)
+        # Standard AlphaZero: train on raw visit proportions (temp=1.0); apply
+        # sampling temperature ONLY when selecting the move to play.
+        target_p = n / n.sum()
+        eff_temp = sampling_temp(ply, temp, temp_moves, TEMP_MIN)
+        if eff_temp > 0.01:
+            sample_p = n ** (1.0 / eff_temp)
+            sample_p = sample_p / sample_p.sum()
         else:
-            p = np.zeros_like(n)
-            p[int(np.argmax(n))] = 1.0
-        p = p / p.sum()
+            sample_p = np.zeros_like(n)
+            sample_p[int(np.argmax(n))] = 1.0
         states.append(encode(game))
         target = np.zeros(size_of(game) ** 2, dtype=np.float32)
-        for mv, pr in zip(legal, p, strict=False):
+        for mv, pr in zip(legal, target_p, strict=False):
             target[move_index(game, mv)] = pr
         targets.append(target)
         players.append(game.current)
         values.append(value)
-        idx = int(np.random.choice(len(legal), p=p))
+        idx = int(np.random.choice(len(legal), p=sample_p))
         apply_move(game, legal[idx])
+        ply += 1
     result = game.result()
     if value_target == "root_mean":
         zs = list(values)
@@ -761,12 +883,12 @@ def _mp_play_game(
     games,
     game_type,
     value_target,
-    use_network,
+    temp_moves=0,
 ):
     model = AZNet(size, channels, blocks).to(DEVICE)
     model.load_state_dict(weights)
     model.eval()
-    temp = max(TEMP_MIN, 1.0 - idx / games)
+    temp = temp_at_game(idx - 1, games)
     try:
         states, targets, zs = self_play_game(
             lambda: make_game(game_type),
@@ -775,7 +897,7 @@ def _mp_play_game(
             temp,
             dirichlet_eps,
             value_target=value_target,
-            use_network=use_network,
+            temp_moves=temp_moves,
         )
         _MP_RESULTS_Q.put((idx, (states, targets, zs)))
     except Exception as e:  # noqa: BLE001 - keep the run alive
@@ -813,49 +935,72 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
     """
     model.train()
     total_loss = 0.0
-    weights = np.array([len(g[0]) for g in replay], dtype=np.float64)
-    w_sum = weights.sum()
-    if w_sum <= 0:
+    total_lp = 0.0
+    total_lv = 0.0
+    lengths = np.array([len(g[0]) for g in replay], dtype=np.int64)
+    total_pos = int(lengths.sum())
+    if total_pos <= 0:
         model.eval()
-        return 0.0
-    probs = weights / w_sum
-    n_games = len(replay)
+        return 0.0, 0.0, 0.0
+    # Uniform over POSITIONS: sample a flat index into the concatenated replay
+    # and map it back to (game, position) with a cumulative offset. The old
+    # loop drew a game ∝ its length and then a position inside it — the same
+    # marginal distribution, but 128 Python-level draws per step instead of
+    # one vectorised call. Offsets are rebuilt per step because the replay
+    # changes between games.
+    offsets = np.zeros(len(lengths), dtype=np.int64)
+    if len(lengths) > 1:
+        np.cumsum(lengths[:-1], out=offsets[1:])
     for _ in range(steps_per_game):
         # Fixed batch size (with replacement when replay is small) keeps one
         # tensor shape per process: MIOpen only looks up kernels once.
-        # Weight game choice by position count so short games are not overweighted.
-        g_choices = np.random.choice(n_games, 128, replace=True, p=probs)
+        flat = np.random.randint(0, total_pos, 128)
+        gi = np.searchsorted(offsets, flat, side="right") - 1
+        pi = flat - offsets[gi]
         states_batch = []
         targets_batch = []
         zs_batch = []
-        for gi in g_choices:
-            g_states, g_targets, g_zs = replay[int(gi)]
-            pi = random.randrange(len(g_states))
-            st_i = g_states[pi]
-            tg_i = g_targets[pi]
+        for g_idx, p_idx in zip(gi.tolist(), pi.tolist(), strict=True):
+            g_states, g_targets, g_zs = replay[g_idx]
+            st_i = g_states[p_idx]
+            tg_i = g_targets[p_idx]
             if augment:
                 t = random.randrange(8)
                 if t:
                     st_i, tg_i = _augment_sample(st_i, tg_i, t, size)
             states_batch.append(st_i)
             targets_batch.append(tg_i)
-            zs_batch.append(g_zs[pi])
+            zs_batch.append(g_zs[p_idx])
         batch = torch.stack(states_batch).to(DEVICE)
         target = torch.stack([torch.as_tensor(tg) for tg in targets_batch]).to(DEVICE)
         z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
         optimizer.zero_grad()
         pred_p, pred_v = model(batch)
-        logp = F.log_softmax(pred_p, dim=1)
+        legal_mask = legal_mask_from_states(batch)
+        has_legal = legal_mask.any(dim=1, keepdim=True)
+        safe_mask = torch.where(has_legal, legal_mask, torch.ones_like(legal_mask))
+        masked_logits = pred_p.masked_fill(~safe_mask, -1e9)
+        logp = F.log_softmax(masked_logits, dim=1)
         if policy_loss == "kl":
-            loss_p = (target * (target.clamp_min(1e-8).log() - logp)).sum(dim=1).mean()
+            kl_terms = torch.where(
+                target > 0,
+                target * (target.clamp_min(1e-8).log() - logp),
+                torch.zeros_like(logp),
+            )
+            loss_p = kl_terms.sum(dim=1).mean()
         else:
-            loss_p = -(logp * target).sum(dim=1).mean()
+            ce_terms = torch.where(target > 0, -(logp * target), torch.zeros_like(logp))
+            loss_p = ce_terms.sum(dim=1).mean()
         loss_v = F.mse_loss(pred_v[:, 0], z)
         (loss_p + loss_v).backward()
         optimizer.step()
-        total_loss += float((loss_p + loss_v).detach())
+        lp = float(loss_p.detach())
+        lv = float(loss_v.detach())
+        total_lp += lp
+        total_lv += lv
+        total_loss += lp + lv
     model.eval()
-    return total_loss
+    return total_loss, total_lp, total_lv
 
 
 def _absorb_records(replay, records, *, replay_cap):
@@ -872,6 +1017,60 @@ def _absorb_records(replay, records, *, replay_cap):
             replay.pop(0)
         total += len(states)
     return total
+
+
+def _make_eval_openings(cfg, make_game_fn):
+    """Fixed paired openings for the in-training gauge.
+
+    A fixed seed so every eval checkpoint across the run faces the exact same
+    openings (cuts variance vs unseeded empty-board repeats).
+    """
+    rng = random.Random(2026)
+    openings = []
+    for _ in range(cfg.eval_games):
+        g = make_game_fn()
+        seq = []
+        for _p in range(max(0, cfg.eval_opening_plies)):
+            if g.is_over():
+                break
+            mv = rng.choice(g.legal_moves())
+            seq.append(mv)
+            apply_move(g, mv)
+        openings.append(seq)
+    return openings
+
+
+def _make_evaluate(cfg, model, eval_openings, make_game_fn):
+    """Return the in-training gauge: paired openings, same-budget AZ vs eval_ai."""
+
+    def evaluate():
+        from engines.ai import get_ai_move
+
+        wins = draws = losses = 0
+        for opening in eval_openings:
+            for az_first in (True, False):
+                game = make_game_fn()
+                for mv in opening:
+                    if game.is_over():
+                        break
+                    apply_move(game, mv)
+                while not game.is_over():
+                    az_turn = game.current == X if az_first else game.current == O
+                    if az_turn:
+                        apply_move(game, alphazero_move(game, model, cfg.eval_az_sims))
+                    else:
+                        apply_move(game, get_ai_move(game, cfg.eval_ai, cfg.eval_sims))
+                r = game.result()
+                az_won = (r == X and az_first) or (r == O and not az_first)
+                if az_won:
+                    wins += 1
+                elif r == "D":
+                    draws += 1
+                else:
+                    losses += 1
+        return wins, draws, losses
+
+    return evaluate
 
 
 def train(cfg, ctx=None, hooks=None):
@@ -896,7 +1095,6 @@ def train(cfg, ctx=None, hooks=None):
         games,
         sims,
         eval_every,
-        eval_games,
         lr,
         seed,
         save,
@@ -917,6 +1115,9 @@ def train(cfg, ctx=None, hooks=None):
         save_path,
         eval_ai,
         eval_sims,
+        eval_az_sims,
+        eval_opening_plies,
+        temp_moves,
         csv_path,
         selfplay_engine,
         selfplay_exe,
@@ -927,7 +1128,6 @@ def train(cfg, ctx=None, hooks=None):
         cfg.games,
         cfg.sims,
         cfg.eval_every,
-        cfg.eval_games,
         cfg.lr,
         cfg.seed,
         cfg.save,
@@ -948,6 +1148,9 @@ def train(cfg, ctx=None, hooks=None):
         cfg.save_path,
         cfg.eval_ai,
         cfg.eval_sims,
+        cfg.eval_az_sims,
+        cfg.eval_opening_plies,
+        cfg.temp_moves,
         cfg.csv_path,
         cfg.selfplay_engine,
         cfg.selfplay_exe,
@@ -960,13 +1163,9 @@ def train(cfg, ctx=None, hooks=None):
         torch.manual_seed(seed)
     size = 3 if game_type == "normal" else 9
     if resume:
-        ckpt = torch.load(resume, map_location="cpu", weights_only=True)
-        size = ckpt["size"]
-        channels = ckpt.get("channels", 128)
-        blocks = ckpt.get("blocks", 5)
-        model = AZNet(size, channels, blocks).to(DEVICE)
-        model.load_state_dict(ckpt["state_dict"])
-        model.eval()
+        model, size, channels, blocks = load_checkpoint(
+            resume, device=DEVICE, default_channels=128, default_blocks=5
+        )
         if not quiet:
             print(
                 "[%s] resumed from %s (channels=%d blocks=%d)"
@@ -975,7 +1174,7 @@ def train(cfg, ctx=None, hooks=None):
             )
     else:
         model = AZNet(size, channels, blocks).to(DEVICE)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     def make_game_fn():
         return make_game(game_type)
@@ -1024,53 +1223,48 @@ def train(cfg, ctx=None, hooks=None):
             progress.start()
             task = progress.add_task(f"train {game_type} @ {sims} sims/move", total=games)
 
-    def evaluate():
-        # in-training gauge: AZ@100 vs a classical MCTS opponent (C tree) —
-        # Random loses its meaning once the network plays at all
-        from engines.ai import get_ai_move
-
-        wins = draws = losses = 0
-        for _ in range(eval_games):
-            for az_first in (True, False):
-                game = make_game_fn()
-                while not game.is_over():
-                    az_turn = game.current == X if az_first else game.current == O
-                    if az_turn:
-                        apply_move(game, alphazero_move(game, model, 100))
-                    else:
-                        apply_move(game, get_ai_move(game, eval_ai, eval_sims))
-                r = game.result()
-                az_won = (r == X and az_first) or (r == O and not az_first)
-                if az_won:
-                    wins += 1
-                elif r == "D":
-                    draws += 1
-                else:
-                    losses += 1
-        return wins, draws, losses
+    eval_openings = _make_eval_openings(cfg, make_game_fn)
+    evaluate = _make_evaluate(cfg, model, eval_openings, make_game_fn)
 
     replay = deque(maxlen=replay_cap)
-    # Self-play engine arbitration (Phase A): the rust exe when available
-    # (or forced), the python paths otherwise. Announced once so the UI can
-    # label the run; `workers` is the TUI's field value for BOTH engines
-    # (under rust it maps onto the exe's --threads, see Task 10's label).
+    # Self-play engine arbitration (Route B):
+    # - Stage 1 (pure-MCTS) on Ultimate ALWAYS runs inside native sba_selfplay
+    #   (--mode pure-mcts); no duplicate Python C-wrapper path remains.
+    # - Stage 2 (neural) prefers rust when built/requested, and keeps the
+    #   PyTorch ROCm 256-batch channel for training throughput + Normal 3x3.
     engine, exe = rustselfplay.resolve_engine(selfplay_engine, selfplay_exe)
-    if engine == "rust" and not exe:
+    if stage == 1:
+        if game_type != "ultimate":
+            raise ValueError("stage 1 pure-MCTS self-play supports ultimate only")
+        if selfplay_engine == "python":
+            raise ValueError(
+                "stage 1 pure-MCTS self-play runs via native sba_selfplay only "
+                "(use --selfplay-engine auto or rust)"
+            )
+        if engine != "rust" or not exe:
+            raise RuntimeError(
+                "stage 1 pure-MCTS self-play requires sba_selfplay "
+                "(build sba-core via `python dev.py build` or pass --selfplay-exe)"
+            )
+    elif engine == "rust" and not exe:
         raise RuntimeError(
             "selfplay-engine=rust: no sba_selfplay exe found "
             "(build sba-core via `python dev.py build` or pass --selfplay-exe)"
         )
     if on_event:
         on_event({"type": "selfplay_engine", "engine": engine, "workers": workers})
-    # the exe only does stage-2 root-mean self-play; asking for rust with
-    # anything else is a caller error, auto/downgrade falls back and announces it.
-    if engine == "rust" and (stage != 2 or value_target != "root_mean"):
+    # sba_selfplay supports both stage 1 (pure C MCTS) and stage 2 (network)
+    # on Ultimate boards with root_mean or terminal value targets; only Normal
+    # or unknown combinations reject/downgrade (stage 2 only).
+    rust_unsupported = (
+        game_type != "ultimate" or stage not in (1, 2) or value_target not in VALUE_TARGETS
+    )
+    if engine == "rust" and rust_unsupported:
         if selfplay_engine == "rust":
             raise ValueError(
-                "--selfplay-engine rust is incompatible with --stage %d / "
-                "--value-target %s: the exe always plays network self-play "
-                "with root-mean z (use the python engine, or stage 2 + "
-                "root_mean)" % (stage, value_target)
+                "--selfplay-engine rust is incompatible with --game-type %s / "
+                "--stage %d / --value-target %s (rust exe supports ultimate "
+                "stage 1-2 with root_mean or terminal)" % (game_type, stage, value_target)
             )
         engine = "python"
         if on_event:
@@ -1078,7 +1272,7 @@ def train(cfg, ctx=None, hooks=None):
                 {
                     "type": "selfplay_engine",
                     "engine": "python",
-                    "reason": "stage/value_target unsupported by rust path",
+                    "reason": "game_type/stage/value_target unsupported by rust path",
                 }
             )
 
@@ -1092,7 +1286,7 @@ def train(cfg, ctx=None, hooks=None):
         positions_total += _absorb_records(replay, records, replay_cap=replay_cap)
         # Linear LR annealing: full rate early, a 5x drop by the final game.
         optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - it / games)
-        total_loss = _optimize_step(
+        total_loss, total_lp, total_lv = _optimize_step(
             model, optimizer, replay, steps_per_game, augment, size, policy_loss
         )
         ckpt_at = ""
@@ -1121,8 +1315,8 @@ def train(cfg, ctx=None, hooks=None):
             w, d, loss = ev
             if not quiet:
                 line = (
-                    "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f"
-                    " - %.0fs - AZ@100 vs %s@%d"
+                    "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f (p=%.3f v=%.3f)"
+                    " - %.0fs - AZ@%d vs %s@%d (open=%d)"
                     % (
                         it,
                         games,
@@ -1130,17 +1324,21 @@ def train(cfg, ctx=None, hooks=None):
                         d,
                         loss,
                         total_loss / steps_per_game,
+                        total_lp / steps_per_game,
+                        total_lv / steps_per_game,
                         el,
+                        eval_az_sims,
                         eval_ai,
                         eval_sims,
+                        eval_opening_plies,
                     )
                 )
                 if progress:
                     progress.console.print(line)
                 else:
                     print(
-                        "[%s] game %d/%d  win=%d draw=%d loss=%d  loss=%.3f  (%.0fs)"
-                        "  [eval: AZ@100 vs %s@%d]"
+                        "[%s] game %d/%d  win=%d draw=%d loss=%d  loss=%.3f (p=%.3f v=%.3f)  (%.0fs)"
+                        "  [eval: AZ@%d vs %s@%d open=%d]"
                         % (
                             game_type,
                             it,
@@ -1149,9 +1347,13 @@ def train(cfg, ctx=None, hooks=None):
                             d,
                             loss,
                             total_loss / steps_per_game,
+                            total_lp / steps_per_game,
+                            total_lv / steps_per_game,
                             el,
+                            eval_az_sims,
                             eval_ai,
                             eval_sims,
+                            eval_opening_plies,
                         ),
                         flush=True,
                     )
@@ -1166,6 +1368,8 @@ def train(cfg, ctx=None, hooks=None):
                 temp,
                 ev,
                 ckpt_at,
+                loss_p=total_lp / steps_per_game,
+                loss_v=total_lv / steps_per_game,
             )
 
         if progress:
@@ -1179,6 +1383,8 @@ def train(cfg, ctx=None, hooks=None):
                     "stage": stage,
                     "lr": optimizer.param_groups[0]["lr"],
                     "loss": total_loss / steps_per_game,
+                    "loss_p": total_lp / steps_per_game,
+                    "loss_v": total_lv / steps_per_game,
                     "positions": positions_total,
                     "temp": temp,
                     "eval": ev,
@@ -1202,12 +1408,17 @@ def train(cfg, ctx=None, hooks=None):
                 # round schedule endpoint (ruling: computed once before the
                 # first run_round call, reused by the retry so both calls of
                 # this round interpolate to the same end temperature)
-                temp_end = max(TEMP_MIN, 1.0 - (r_end - 1) / games)
+                temp_end = temp_at_game(r_end - 1, games)
                 out_dir = writable_path(tempfile.mkdtemp(prefix=f"selfplay-r{it}-", dir=logs_dir))
-                weights_path = writable_path(os.path.join(out_dir, "weights.safetensors"))
+                weights_path = (
+                    writable_path(os.path.join(out_dir, "weights.safetensors"))
+                    if use_network
+                    else None
+                )
                 retry_dir = out_dir + "-retry"
                 try:
-                    export_safetensors(model, weights_path)
+                    if use_network:
+                        export_safetensors(model, weights_path)
                     round_args = rustselfplay.RoundArgs(
                         weights_path=weights_path,
                         out_dir=out_dir,
@@ -1219,10 +1430,19 @@ def train(cfg, ctx=None, hooks=None):
                         # starts one past the previous round's last absolute game
                         # index — no seed stream is ever replayed across rounds
                         seed_base=(seed or 0) + (it - 1),
-                        temp_start=max(TEMP_MIN, 1.0 - (it - 1) / games),
+                        temp_start=temp_at_game(it - 1, games),
                         temp_end=temp_end,
                         temp_min=TEMP_MIN,
+                        temp_moves=temp_moves,
+                        c_puct=DEFAULT_C_PUCT,
                         dirichlet_eps=dirichlet_eps,
+                        mode="network" if use_network else "pure-mcts",
+                        value_target=value_target,
+                        uct_c=float(config.cfg_engine("uct_c", 1.4)),
+                        dynamic_uct=bool(config.cfg_engine("dynamic_uct", True)),
+                        rollout_heuristic=bool(config.cfg_engine("rollout_heuristic", True)),
+                        symmetry=bool(config.cfg_engine("symmetry", True)),
+                        use_pattern=bool(config.cfg_engine("c_rollout_pattern", False)),
                     )
                     res = rustselfplay.run_round(
                         round_args,
@@ -1243,28 +1463,37 @@ def train(cfg, ctx=None, hooks=None):
                     # carry), never a Python recomputation of the schedule
                     round_temps = res.get("temps") or {}
                     first_idx = rustselfplay.record_indices(out_dir)
-                    retry_idx = []
-                    retry_temps = {}
+                    first_set = set(first_idx)
+                    retry_records = []
+                    retry_temps = []
                     if res["crashed"]:
                         if on_event:
                             on_event({"type": "worker_lost", "game": it})
-                        # one re-dispatch for the missing games (spec §5.4): a
-                        # fresh round dir, advanced seed base; records land
-                        # beside the first attempt's
-                        done_n = len(first_idx) if first_idx else res["games_done"]
-                        missing = max(0, round_games_n - done_n)
-                        if missing > 0:
-                            round_args = replace(
+                        # one re-dispatch per missing contiguous index span so
+                        # K-process gaps never duplicate or skip seeds
+                        missing_indices = [k for k in range(round_games_n) if k not in first_set]
+                        if not first_idx and res["games_done"] > 0:
+                            missing_indices = list(
+                                range(min(res["games_done"], round_games_n), round_games_n)
+                            )
+                        spans = []
+                        for k in missing_indices:
+                            if spans and k == spans[-1][0] + spans[-1][1]:
+                                spans[-1] = (spans[-1][0], spans[-1][1] + 1)
+                            else:
+                                spans.append((k, 1))
+                        for span_i, (span_start, span_len) in enumerate(spans):
+                            span_dir = retry_dir if span_i == 0 else f"{retry_dir}-{span_i}"
+                            span_args = replace(
                                 round_args,
-                                out_dir=retry_dir,
-                                games=missing,
-                                seed_base=(seed or 0) + (it - 1) + done_n,
-                                # Retry base is absolute: this round's completed games
-                                # already advanced, so the schedule point matches temp.
-                                temp_start=max(TEMP_MIN, 1.0 - (it - 1 + done_n) / games),
+                                out_dir=span_dir,
+                                games=span_len,
+                                seed_base=(seed or 0) + (it - 1) + span_start,
+                                temp_start=temp_at_game(it - 1 + span_start, games),
+                                temp_end=temp_at_game(it - 1 + span_start + span_len - 1, games),
                             )
                             res = rustselfplay.run_round(
-                                round_args,
+                                span_args,
                                 exe=exe,
                                 on_event=on_event,
                                 timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
@@ -1273,23 +1502,33 @@ def train(cfg, ctx=None, hooks=None):
                                 raise RuntimeError(
                                     "rust self-play died twice: %s" % res["stderr_tail"]
                                 )
-                            retry_temps = res.get("temps") or {}
-                            retry_idx = rustselfplay.record_indices(retry_dir)
+                            sp_temps = res.get("temps") or {}
+                            sp_idx = rustselfplay.record_indices(span_dir)
+                            sp_recs = rustselfplay.load_records(span_dir)
+                            for j, rec in enumerate(sp_recs):
+                                retry_records.append(rec)
+                                retry_temps.append(
+                                    sp_temps.get(sp_idx[j]) if j < len(sp_idx) else None
+                                )
+                            if span_i > 0:
+                                shutil.rmtree(span_dir, ignore_errors=True)
                     # record_indices pairs position-for-position with
                     # load_records, so each record finds its exe-reported temp
-                    records = rustselfplay.load_records(out_dir) + (
-                        rustselfplay.load_records(retry_dir) if retry_idx else []
-                    )
+                    records = rustselfplay.load_records(out_dir) + retry_records
+                    if not records:
+                        raise RuntimeError(
+                            "rust self-play produced no records for round starting at game %d" % it
+                        )
                     for pos, (g_states, g_targets, g_zs) in enumerate(records):
                         if pos < len(first_idx):
                             temp = round_temps.get(first_idx[pos])
                         else:
-                            temp = retry_temps.get(retry_idx[pos - len(first_idx)])
+                            temp = retry_temps[pos - len(first_idx)]
                         if temp is None:
                             # no exe-reported temp for this record (an exe older
                             # than the game_done temp field): keep the historical
                             # round-schedule estimate for exactly that game
-                            temp = max(TEMP_MIN, 1.0 - (it - 1) / games)
+                            temp = temp_at_game(it - 1, games)
                         _absorb_game([(g_states, g_targets, g_zs)], it, temp)
                         it += 1
                 finally:
@@ -1309,13 +1548,13 @@ def train(cfg, ctx=None, hooks=None):
             hooks.progress = progress
             hooks.task = task
             return _train_multiprocess(
-                replace(cfg, size=size, use_network=use_network, save_path=save_path),
+                replace(cfg, size=size, save_path=save_path),
                 ctx,
                 hooks,
             )
         else:
             for it in range(1, games + 1):
-                temp = max(TEMP_MIN, 1.0 - it / games)
+                temp = temp_at_game(it - 1, games)
                 states, targets, zs = self_play_game(
                     make_game_fn,
                     model,
@@ -1323,7 +1562,7 @@ def train(cfg, ctx=None, hooks=None):
                     temp,
                     dirichlet_eps,
                     value_target=value_target,
-                    use_network=use_network,
+                    temp_moves=temp_moves,
                 )
                 _absorb_game([(states, targets, zs)], it, temp)
 
@@ -1351,9 +1590,9 @@ class TrainCfg:
     with the tunables train()'s keyword signature carried, so `train(cfg,
     ctx)` and `_train_multiprocess(cfg, ctx, hooks)` finally share one shape.
 
-    Keyword construction is the point. `size`, `use_network` and `save_path`
-    are derivation targets: train() fills them in (from game_type / resume /
-    the stage recipe) before handing the cfg to the multiprocess path.
+    Keyword construction is the point. `size` and `save_path`
+    are derivation targets: train() fills them in (from game_type / resume)
+    before handing the cfg to the multiprocess path.
     """
 
     games: int = 300
@@ -1362,8 +1601,8 @@ class TrainCfg:
     lr: float = 1e-3
     save: bool = True
     quiet: bool = False
-    steps_per_game: int = 5
-    replay_cap: int = 500
+    steps_per_game: int = 1
+    replay_cap: int = 3000
     size: int = 9
     channels: int = 128
     blocks: int = 5
@@ -1372,7 +1611,6 @@ class TrainCfg:
     workers: int = 1
     game_type: str = "ultimate"
     value_target: str = "root_mean"
-    use_network: bool = True
     policy_loss: str = "kl"
     augment: bool = True
     save_path: str | None = None
@@ -1382,12 +1620,18 @@ class TrainCfg:
     stage: int = 2
     resume: str | None = None
     eval_ai: str = "MCTS"
-    eval_sims: int = 800
+    eval_sims: int = DEFAULT_EVAL_SIMS
+    eval_az_sims: int = DEFAULT_EVAL_AZ_SIMS
+    eval_opening_plies: int = DEFAULT_EVAL_OPENING_PLIES
+    temp_moves: int = DEFAULT_TEMP_MOVES
     csv_path: str | None = None
     selfplay_engine: str = "auto"
     selfplay_exe: str | None = None
     round_games: int = 32
     selfplay_procs: int = 1  # exe processes per rust round (stream overlap attempt)
+
+    def __post_init__(self):
+        self.value_target = normalize_value_target(self.value_target)
 
 
 @dataclass
@@ -1445,7 +1689,6 @@ def _train_multiprocess(cfg, ctx, hooks=None):
         workers,
         game_type,
         value_target,
-        use_network,
         policy_loss,
         augment,
         save_path,
@@ -1466,7 +1709,6 @@ def _train_multiprocess(cfg, ctx, hooks=None):
         cfg.workers,
         cfg.game_type,
         cfg.value_target,
-        cfg.use_network,
         cfg.policy_loss,
         cfg.augment,
         cfg.save_path,
@@ -1495,7 +1737,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                 games,
                 game_type,
                 value_target,
-                use_network,
+                cfg.temp_moves,
             ),
         )
 
@@ -1513,7 +1755,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
 
     done = 0
     pos_total = 0
-    stage = 2 if use_network else 1
+    stage = 2
     # every game still waiting for a result. A worker that dies mid-game
     # (GPU OOM, driver reset) never puts anything on the queue, so a bare
     # get() would block the whole run forever; the timeout turns that into
@@ -1563,7 +1805,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                     else:
                         replay.pop(0)
                 optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - done / games)
-                total_loss = _optimize_step(
+                total_loss, total_lp, total_lv = _optimize_step(
                     model, optimizer, replay, steps_per_game, augment, size, policy_loss
                 )
                 ckpt_at = ""
@@ -1590,20 +1832,27 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                     ev = evaluate()
                     w, d, loss = ev
                     if not quiet:
-                        line = "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f - %.0fs" % (
-                            done,
-                            games,
-                            w,
-                            d,
-                            loss,
-                            total_loss / steps_per_game,
-                            el,
+                        line = (
+                            "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f "
+                            "(p=%.3f v=%.3f) - %.0fs"
+                            % (
+                                done,
+                                games,
+                                w,
+                                d,
+                                loss,
+                                total_loss / steps_per_game,
+                                total_lp / steps_per_game,
+                                total_lv / steps_per_game,
+                                el,
+                            )
                         )
                         if progress:
                             progress.console.print(line)
                         else:
                             print(
-                                "[%s] game %d/%d  win=%d draw=%d loss=%d  loss=%.3f  (%.0fs)"
+                                "[%s] game %d/%d  win=%d draw=%d loss=%d  "
+                                "loss=%.3f (p=%.3f v=%.3f)  (%.0fs)"
                                 % (
                                     game_type,
                                     done,
@@ -1612,6 +1861,8 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                                     d,
                                     loss,
                                     total_loss / steps_per_game,
+                                    total_lp / steps_per_game,
+                                    total_lv / steps_per_game,
                                     el,
                                 ),
                                 flush=True,
@@ -1626,9 +1877,11 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                         optimizer.param_groups[0]["lr"],
                         total_loss / steps_per_game,
                         pos_total,
-                        max(TEMP_MIN, 1.0 - idx / games),
+                        temp_at_game(idx - 1, games),
                         ev,
                         ckpt_at,
+                        loss_p=total_lp / steps_per_game,
+                        loss_v=total_lv / steps_per_game,
                     )
                 if on_event:
                     on_event(
@@ -1639,8 +1892,10 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                             "stage": stage,
                             "lr": optimizer.param_groups[0]["lr"],
                             "loss": total_loss / steps_per_game,
+                            "loss_p": total_lp / steps_per_game,
+                            "loss_v": total_lv / steps_per_game,
                             "positions": pos_total,
-                            "temp": max(TEMP_MIN, 1.0 - idx / games),
+                            "temp": temp_at_game(idx - 1, games),
                             "eval": ev,
                             "elapsed": time.time() - start,
                         }
@@ -1671,11 +1926,11 @@ def _train_multiprocess(cfg, ctx, hooks=None):
 def load_model(game_type):
     path = model_path(game_type)
     if not os.path.exists(path):
-        return None
-    ckpt = torch.load(path, map_location="cpu", weights_only=True)
-    model = AZNet(ckpt["size"], ckpt.get("channels", 32), ckpt.get("blocks", 3)).to(DEVICE)
-    model.load_state_dict(ckpt["state_dict"])
-    model.eval()
+        legacy = os.path.join(MODEL_DIR, "az_%s.pt" % game_type)
+        if not os.path.exists(legacy):
+            return None
+        path = legacy
+    model, _size, _channels, _blocks = load_checkpoint(path, device=DEVICE)
     return model
 
 
@@ -1724,8 +1979,27 @@ def main(argv=None):
     tr.add_argument(
         "--eval-sims",
         type=int,
-        default=800,
-        help="sim budget of the in-training eval opponent (default: 800)",
+        default=DEFAULT_EVAL_SIMS,
+        help="sim budget of the in-training eval opponent (default: 200)",
+    )
+    tr.add_argument(
+        "--eval-az-sims",
+        type=int,
+        default=DEFAULT_EVAL_AZ_SIMS,
+        help="sim budget of AlphaZero during in-training eval (default: 200)",
+    )
+    tr.add_argument(
+        "--eval-opening-plies",
+        type=int,
+        default=DEFAULT_EVAL_OPENING_PLIES,
+        help="paired random opening plies per eval pair (default: 2, 0=empty board)",
+    )
+    tr.add_argument(
+        "--temp-moves",
+        type=int,
+        default=DEFAULT_TEMP_MOVES,
+        help="per-ply exploration cutoff: sample at temp=1.0 for first N plies "
+        "(default: 16; 0=legacy per-game schedule)",
     )
     tr.add_argument(
         "--csv",
@@ -1739,7 +2013,7 @@ def main(argv=None):
         "--lr",
         type=float,
         default=1e-3,
-        help="Adam learning rate, linearly annealed to 1/5 by the last game (default: 1e-3)",
+        help="AdamW learning rate, linearly annealed to 1/5 by the last game (default: 1e-3)",
     )
     tr.add_argument(
         "--seed", type=int, default=None, help="random seed for reproducible runs (default: None)"
@@ -1790,15 +2064,26 @@ def main(argv=None):
         help="exe processes per rust round, disjoint seed ranges merged into "
         "one round (default: 1). Round game threads split across them.",
     )
-    tr.add_argument("--replay-cap", type=int, default=500, help="replay buffer cap (default: 500)")
     tr.add_argument(
-        "--weight-decay", type=float, default=1e-4, help="Adam L2 weight decay (default: 1e-4)"
+        "--steps-per-game",
+        type=int,
+        default=1,
+        help="optimizer steps per completed game (default: 1)",
+    )
+    tr.add_argument(
+        "--replay-cap", type=int, default=3000, help="replay buffer cap (default: 3000)"
+    )
+    tr.add_argument(
+        "--weight-decay",
+        type=float,
+        default=1e-4,
+        help="AdamW decoupled weight decay (default: 1e-4)",
     )
     tr.add_argument(
         "--value-target",
-        choices=("outcome", "root_mean"),
+        choices=("outcome", "terminal", "root_mean"),
         default="root_mean",
-        help="value target: final outcome or MCTS root mean value",
+        help="value target: final outcome/terminal or MCTS root mean value",
     )
     tr.add_argument(
         "--policy-loss",
@@ -1821,7 +2106,7 @@ def main(argv=None):
         "--model-path",
         type=str,
         default=None,
-        help="where to save the model (default: models/az_<game>.pt)",
+        help="where to save the model (default: models/az_<game>.safetensors)",
     )
     ev = sub.add_parser(
         "eval",
@@ -1853,9 +2138,10 @@ def main(argv=None):
                 ckpt_every=args.ckpt_every,
                 dirichlet_eps=args.dirichlet_eps,
                 workers=args.workers,
+                steps_per_game=args.steps_per_game,
                 replay_cap=args.replay_cap,
                 weight_decay=args.weight_decay,
-                value_target=args.value_target,
+                value_target=normalize_value_target(args.value_target),
                 policy_loss=args.policy_loss,
                 augment=not args.no_augment,
                 stage=args.stage,
@@ -1863,6 +2149,9 @@ def main(argv=None):
                 save_path=args.model_path,
                 eval_ai=args.eval_ai,
                 eval_sims=args.eval_sims,
+                eval_az_sims=args.eval_az_sims,
+                eval_opening_plies=args.eval_opening_plies,
+                temp_moves=args.temp_moves,
                 csv_path=args.csv,
                 selfplay_engine=args.selfplay_engine,
                 selfplay_exe=args.selfplay_exe,

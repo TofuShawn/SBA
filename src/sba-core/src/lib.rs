@@ -6,12 +6,16 @@
 //! (batched inference), search.rs (re-export shim). Bins: bench_burn, sba_selfplay,
 //! sba_debug.
 
+pub mod c_engines;
 pub mod net;
 pub mod records;
 pub mod runner;
 pub mod search;
 pub mod tree;
+#[cfg(feature = "vulkan")]
+pub mod vulkan;
 pub mod wave;
+pub mod weights;
 pub mod worker;
 
 pub use net::{infer_arch, read_f32s, shape, AzNet, ResBlock};

@@ -57,6 +57,9 @@ def fake_rust(monkeypatch, tmp_path):
         calls.append(
             {
                 "exe": kw["exe"],
+                "weights_path": args.weights_path,
+                "mode": args.mode,
+                "value_target": args.value_target,
                 "games": args.games,
                 "seed_base": args.seed_base,
                 "out_dir": args.out_dir,
@@ -339,11 +342,43 @@ def test_train_rust_second_crash_raises(fake_rust, monkeypatch):
         )
 
 
-def test_train_explicit_rust_stage1_raises(fake_rust):
-    # explicit --selfplay-engine rust + stage 1 is a caller error: the exe
-    # always plays network self-play with root-mean z (no stage-1 rollouts,
-    # no alternative value target), so the request is rejected up front
-    with pytest.raises(ValueError, match=r"--selfplay-engine rust.*--stage 1.*--value-target"):
+def test_train_rust_stage1_and_terminal_use_native_exe(fake_rust):
+    # stage=1 dispatches via mode="pure-mcts" with weights_path=None; terminal
+    # value_target also executes inside the native exe without Python fallback.
+    events = []
+    model = alphazero.train(
+        alphazero.TrainCfg(
+            games=2,
+            sims=4,
+            eval_every=100,
+            eval_games=1,
+            eval_sims=32,
+            lr=1e-4,
+            steps_per_game=1,
+            channels=8,
+            blocks=1,
+            save=False,
+            quiet=True,
+            replay_cap=10,
+            stage=1,
+            value_target="terminal",
+            selfplay_engine="rust",
+            round_games=2,
+        ),
+        hooks=alphazero.TrainHooks(on_event=events.append),
+    )
+    assert model is not None
+    assert len(fake_rust) == 1
+    assert fake_rust[0]["mode"] == "pure-mcts"
+    assert fake_rust[0]["value_target"] == "terminal"
+    assert fake_rust[0]["weights_path"] is None
+    assert [e["game"] for e in events if e["type"] == "game"] == [1, 2]
+
+
+def test_train_explicit_rust_normal_raises(fake_rust):
+    # sba_selfplay supports Ultimate only; explicit --selfplay-engine rust on
+    # normal is rejected up front instead of failing inside the spawned exe.
+    with pytest.raises(ValueError, match=r"--selfplay-engine rust.*--game-type normal"):
         alphazero.train(
             alphazero.TrainCfg(
                 games=2,
@@ -357,18 +392,17 @@ def test_train_explicit_rust_stage1_raises(fake_rust):
                 blocks=1,
                 save=False,
                 quiet=True,
-                stage=1,
+                game_type="normal",
                 selfplay_engine="rust",
                 round_games=2,
             )
         )
-    assert fake_rust == []  # no round ever dispatched to the exe
+    assert fake_rust == []
 
 
-def test_train_auto_stage1_downgrades_to_python(fake_rust):
-    # rust resolved via auto + stage 1: silently falls back to the python
-    # paths (which do support stage 1), announced with a reason event — the
-    # rust announcement itself still fired first
+def test_train_auto_normal_downgrades_to_python(fake_rust):
+    # rust resolved via auto + normal: silently falls back to Python with a
+    # reason event after the rust announcement fires first.
     events = []
     model = alphazero.train(
         alphazero.TrainCfg(
@@ -384,22 +418,23 @@ def test_train_auto_stage1_downgrades_to_python(fake_rust):
             save=False,
             quiet=True,
             replay_cap=10,
-            stage=1,
+            game_type="normal",
+            eval_ai="Random",
             selfplay_engine="auto",
             round_games=2,
         ),
         hooks=alphazero.TrainHooks(on_event=events.append),
     )
     assert model is not None
-    assert fake_rust == []  # the round loop never dispatched to the exe
+    assert fake_rust == []
     engines = [e for e in events if e["type"] == "selfplay_engine"]
     assert engines[0] == {"type": "selfplay_engine", "engine": "rust", "workers": 1}
     assert engines[1] == {
         "type": "selfplay_engine",
         "engine": "python",
-        "reason": "stage/value_target unsupported by rust path",
+        "reason": "game_type/stage/value_target unsupported by rust path",
     }
-    assert [e["game"] for e in events if e["type"] == "game"] == [1, 2]  # python path ran
+    assert [e["game"] for e in events if e["type"] == "game"] == [1, 2]
 
 
 def test_auto_downgrades_to_python_without_exe(monkeypatch):
@@ -412,3 +447,131 @@ def test_main_parses_selfplay_flags():
     # on garbage is the negative case)
     with pytest.raises(SystemExit):
         alphazero.main(["train", "--selfplay-engine", "bogus"])
+
+
+def test_train_rust_retry_fills_middle_gap_without_duplicating_seeds(monkeypatch, tmp_path):
+    """Regression: if procs > 1 lands [0, 3] (missing [1, 2]), retry must target
+    start=1 len=2 (seed_base + 1) instead of duplicating seed 2 and skipping 1."""
+    from safetensors.numpy import save_file
+
+    calls = []
+
+    def fake_run_round(args, **kw):
+        calls.append((args.seed_base, args.games, args.out_dir))
+        os.makedirs(args.out_dir, exist_ok=True)
+        indices = [0, 3] if len(calls) == 1 else list(range(args.games))
+        for idx in indices:
+            save_file(
+                {
+                    "states": np.zeros((1, 4, 9, 9), dtype=np.float32),
+                    "policy": np.full((1, 81), 1.0 / 81, dtype=np.float32),
+                    "z": np.zeros((1,), dtype=np.float32),
+                },
+                os.path.join(args.out_dir, f"g{idx:05d}.safetensors"),
+            )
+        return {
+            "games_done": len(indices),
+            "crashed": len(calls) == 1,
+            "stderr_tail": "boom" if len(calls) == 1 else "",
+            "temps": {idx: 1.0 for idx in indices},
+        }
+
+    monkeypatch.setattr(rustselfplay, "run_round", fake_run_round)
+    monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: "/fake/exe")
+    monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("rust", "/fake/exe"))
+    monkeypatch.setattr(alphazero, "MODEL_DIR", str(tmp_path / "models"))
+    alphazero.train(
+        alphazero.TrainCfg(
+            games=4,
+            sims=2,
+            eval_every=100,
+            eval_games=1,
+            eval_sims=32,
+            lr=1e-4,
+            steps_per_game=1,
+            channels=8,
+            blocks=1,
+            save=False,
+            quiet=True,
+            replay_cap=10,
+            seed=10,
+            value_target="outcome",
+            selfplay_engine="rust",
+            round_games=4,
+            selfplay_procs=2,
+        )
+    )
+    assert [(s, g) for s, g, _ in calls] == [(10, 4), (11, 2)]
+
+
+def test_stage1_requires_native_sba_selfplay(monkeypatch):
+    """Route B: Stage 1 pure-MCTS Ultimate self-play runs solely in sba_selfplay."""
+    with pytest.raises(ValueError, match="native sba_selfplay only"):
+        alphazero.train(
+            alphazero.TrainCfg(
+                games=1,
+                sims=2,
+                eval_every=100,
+                eval_games=1,
+                eval_sims=32,
+                channels=8,
+                blocks=1,
+                save=False,
+                quiet=True,
+                stage=1,
+                selfplay_engine="python",
+            )
+        )
+    monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("python", None))
+    with pytest.raises(RuntimeError, match="requires sba_selfplay"):
+        alphazero.train(
+            alphazero.TrainCfg(
+                games=1,
+                sims=2,
+                eval_every=100,
+                eval_games=1,
+                eval_sims=32,
+                channels=8,
+                blocks=1,
+                save=False,
+                quiet=True,
+                stage=1,
+                selfplay_engine="auto",
+            )
+        )
+
+
+def test_train_rust_empty_records_raises_instead_of_looping(monkeypatch, tmp_path):
+    """Regression: zero landed records must raise RuntimeError rather than
+    spinning forever in `while it <= games:`."""
+    monkeypatch.setattr(
+        rustselfplay,
+        "run_round",
+        lambda args, **kw: {
+            "games_done": args.games,
+            "crashed": False,
+            "stderr_tail": "",
+            "temps": {},
+        },
+    )
+    monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: "/fake/exe")
+    monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("rust", "/fake/exe"))
+    monkeypatch.setattr(alphazero, "MODEL_DIR", str(tmp_path / "models"))
+    with pytest.raises(RuntimeError, match="produced no records"):
+        alphazero.train(
+            alphazero.TrainCfg(
+                games=2,
+                sims=2,
+                eval_every=100,
+                eval_games=1,
+                eval_sims=32,
+                lr=1e-4,
+                steps_per_game=1,
+                channels=8,
+                blocks=1,
+                save=False,
+                quiet=True,
+                selfplay_engine="rust",
+                round_games=2,
+            )
+        )

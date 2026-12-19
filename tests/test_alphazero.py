@@ -113,13 +113,11 @@ def test_mcts_root_dirichlet_noise(monkeypatch):
 
 
 def test_train_ckpt_every_saves(monkeypatch, tmp_path):
-    """D46: ckpt_every writes NUMBERED checkpoints (the scale curve needs
-    every point on disk) and the final save still lands on the canonical
-    path; a numbered file round-trips through weights_only=True."""
-    import torch
-
-    target = tmp_path / "az_ultimate.pt"
-    ck2 = tmp_path / "az_ultimate_0002.pt"
+    """D46: ckpt_every writes NUMBERED `.safetensors` checkpoints (the scale
+    curve needs every point on disk) and the final save lands on the canonical
+    path; a numbered file round-trips cleanly through load_checkpoint."""
+    target = tmp_path / "az_ultimate.safetensors"
+    ck2 = tmp_path / "az_ultimate_0002.safetensors"
     monkeypatch.setattr(alphazero, "model_path", lambda game_type: str(target))
     monkeypatch.setattr(
         alphazero,
@@ -141,9 +139,10 @@ def test_train_ckpt_every_saves(monkeypatch, tmp_path):
     )
     assert target.exists()  # final canonical save
     assert ck2.exists()  # the game-2 curve point
-    ck = torch.load(str(ck2), map_location="cpu", weights_only=True)
-    assert ck["channels"] == 32 and ck["blocks"] == 2
-    assert len(ck["state_dict"]) > 0
+    assert not (tmp_path / "az_ultimate.pt").exists()
+    model, size, channels, blocks = alphazero.load_checkpoint(str(ck2))
+    assert (size, channels, blocks) == (9, 32, 2)
+    assert len(model.state_dict()) > 0
 
 
 def test_train_parallel_workers(monkeypatch):
@@ -208,7 +207,8 @@ def test_az_policy_priors_guards(monkeypatch):
 
     gu = rust_game_from_bits(mx=0b000000111)
     assert gu.is_over() and ai.az_policy_priors(gu) is None
-    # no trained model in the repo (cached as None) -> "no heat"
+    # no trained model in the repo (neither Rust sidecar nor cached torch model) -> "no heat"
+    monkeypatch.setattr(ai, "_rust_weights_for", lambda game: None)
     monkeypatch.setitem(ai._AZ_MODELS, "ultimate", None)
     assert ai.az_policy_priors(RustUltimateGame()) is None
 
@@ -220,7 +220,7 @@ def test_training_csv_curve(tmp_path):
     import csv as _csv
 
     csv_p = tmp_path / "curve.csv"
-    model_p = tmp_path / "m.pt"
+    model_p = tmp_path / "m.safetensors"
     alphazero.train(
         alphazero.TrainCfg(
             games=2,

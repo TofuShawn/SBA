@@ -122,8 +122,35 @@ def task_clean(_args):
     return 0
 
 
+CHECK_STEPS = (
+    "lint",
+    "format",
+    "fmt",
+    "mypy",
+    "cgate",
+    "clippy",
+    "clippy-core",
+    "test-rust",
+    "test",
+    "self-test",
+)
+
+
+def task_check(_args):
+    """Run every pre-commit gate in order; stop on first failure."""
+    for i, name in enumerate(CHECK_STEPS, 1):
+        print(f"\n==> [{i}/{len(CHECK_STEPS)}] dev.py {name}")
+        rc = TASKS[name][1]([])
+        if rc:
+            print(f"check failed at `{name}` (exit {rc})")
+            return rc
+    print(f"\nAll {len(CHECK_STEPS)} checks passed.")
+    return 0
+
+
 TASKS = {
     "build": ("compile every native (C DLL + Rust cdylib + sba-core bench)", task_build),
+    "check": ("run all 10 pre-commit gates in order (fail-fast)", task_check),
     "clean": ("delete bin/ (every compiled artifact lives there)", task_clean),
     "test": (
         "pytest suite (args forwarded: dev.py test tests/test_ai.py -q)",

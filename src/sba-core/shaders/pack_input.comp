@@ -1,0 +1,36 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Pack NCHW input planes [N,4,9,9] into NHWC4 [N,9,9,4] for the conv_in kernel.
+#version 460
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { float res[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // total pixels = N * 81
+    uint p1;
+    uint p2;
+    uint p3;
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.p0) return;
+    uint n = idx / 81u;
+    uint p = idx - n * 81u;
+    uint s = n * 324u + p;
+    uint d = idx * 4u;
+    dst[d + 0u] = src[s];
+    dst[d + 1u] = src[s + 81u];
+    dst[d + 2u] = src[s + 162u];
+    dst[d + 3u] = src[s + 243u];
+}

@@ -41,7 +41,7 @@ const CHARTS = {
     xTitle: '自對弈局數', yTitle: '總損失 (Lp + Lv)',
     xMin: 0, xMax: 6000, yMin: 0, yMax: 3.6,
     series: [
-      { label: '800 局訓練 (3.37 → 1.29)', color: '#3b82f6', dash: '7 5', points: [[0, 3.37], [800, 1.29]] },
+      { label: '800 局訓練 (3.37 → 1.29)', color: '#60a5fa', dash: '7 5', points: [[0, 3.37], [800, 1.29]] },
       { label: '6000 局訓練 (2.846 → 0.094)', color: '#14b8a6', dash: '7 5', points: [[0, 2.846], [6000, 0.094]] },
     ],
   },
@@ -50,15 +50,15 @@ const CHARTS = {
     yTitle: '勝率 %', yMin: 60, yMax: 100,
     xLabels: ['400 局', '800 局', '6000 局'],
     series: [
-      { label: '對隨機勝率 %（含 rollout, w=0.5）', color: '#3b82f6', dash: null, points: [[0, 97.5], [1, 90], [2, 96.3]] },
+      { label: '對隨機勝率 %（含 rollout, w=0.5）', color: '#14b8a6', dash: null, points: [[0, 97.5], [1, 90], [2, 96.3]] },
     ],
   },
   chartRollout: {
     type: 'bar', height: 320,
     yTitle: '勝率 %', yMin: 0, yMax: 100,
     bars: [
-      { label: '純網路 w=0（400 局）', value: 76, color: '#94a3b8' },
-      { label: '純網路 w=0（800 局）', value: 76, color: '#94a3b8' },
+      { label: '純網路 w=0（400 局）', value: 76, color: '#64748b' },
+      { label: '純網路 w=0（800 局）', value: 76, color: '#64748b' },
       { label: '含 rollout w=0.5（400 局）', value: 97.5, color: '#14b8a6' },
     ],
   },
@@ -66,9 +66,9 @@ const CHARTS = {
     type: 'bar', height: 320,
     yTitle: '加速比（對串行）', yMin: 0, yMax: 3.2,
     bars: [
-      { label: '1 worker（串行）', value: 1.0, color: '#94a3b8' },
-      { label: '2 workers', value: 1.5, color: '#93c5fd' },
-      { label: '4 workers', value: 2.43, color: '#3b82f6' },
+      { label: '1 worker（串行）', value: 1.0, color: '#64748b' },
+      { label: '2 workers', value: 1.5, color: '#60a5fa' },
+      { label: '4 workers', value: 2.43, color: '#2dd4bf' },
       { label: '8 workers', value: 2.96, color: '#14b8a6' },
     ],
   },
@@ -106,8 +106,8 @@ const decode = (s) => s
   .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
   .replace(/&amp;/g, '&');
 
-// 粗略估算文字寬度（CJK 算 1em、其餘算 0.55em），只用來置中與判斷是否旋轉
-const textWidth = (s, size) => [...s].reduce((w, c) => w + (/[\u2e80-\u9fff\uff00-\uffef]/.test(c) ? size : size * 0.55), 0);
+// 粗略估算文字寬度（CJK 算 1.08em、其餘算 0.68em），只用來置中與判斷是否旋轉
+const textWidth = (s, size) => [...s].reduce((w, c) => w + (/[\u2e80-\u9fff\uff00-\uffef]/.test(c) ? size * 1.08 : size * 0.68), 0);
 
 const tickLabel = (v) => {
   if (v === 0) return '0';
@@ -127,11 +127,11 @@ function svgOpen(spec, id) {
 function legendBlock(spec, seriesMeta, plotBottom) {
   if (spec.type === 'bar' || spec.legend === false) return { svg: '', height: 0 };
   const items = seriesMeta.map((s) => ({ color: s.color, label: s.label }));
-  const gap = 24, size = 11.5;
-  const widths = items.map((it) => textWidth(it.label, size) + 26);
+  const gap = 36, size = 11.5;
+  const widths = items.map((it) => textWidth(it.label, size) + 34);
   const total = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
   let x = Math.max(24, (720 - total) / 2);
-  const y = plotBottom + 40;
+  const y = plotBottom + (spec.xTitle ? 58 : 42);
   let svg = '';
   items.forEach((it, i) => {
     svg += `<line x1="${x}" y1="${y - 4}" x2="${x + 18}" y2="${y - 4}" stroke="${it.color}" stroke-width="2" stroke-dasharray="6 4"/>`;
@@ -143,7 +143,7 @@ function legendBlock(spec, seriesMeta, plotBottom) {
 }
 
 function lineChartSvg(spec, id) {
-  const M = { l: 68, r: 28, t: 16, b: 46 };
+  const M = { l: 68, r: 28, t: 16, b: spec.xTitle ? 68 : 54 };
   const W = 720, H = spec.height;
   const pw = W - M.l - M.r, ph = H - M.t - M.b;
   const xMin = spec.xMin ?? 0;
@@ -190,7 +190,7 @@ function lineChartSvg(spec, id) {
     }
   }
   // 軸標題
-  if (spec.xTitle) g += `<text x="${M.l + pw / 2}" y="${H - 6}" font-size="12" style="fill:${MUTED}" text-anchor="middle">${esc(spec.xTitle)}</text>`;
+  if (spec.xTitle) g += `<text x="${M.l + pw / 2}" y="${M.t + ph + 38}" font-size="12" style="fill:${MUTED}" text-anchor="middle">${esc(spec.xTitle)}</text>`;
   if (spec.yTitle) g += `<text x="16" y="${M.t + ph / 2}" font-size="12" style="fill:${MUTED}" text-anchor="middle" transform="rotate(-90 16 ${M.t + ph / 2})">${esc(spec.yTitle)}</text>`;
 
   const lg = legendBlock(spec, spec.series, M.t + ph);

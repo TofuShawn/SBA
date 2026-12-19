@@ -15,8 +15,11 @@ the historical `from ai import ...` imports keep working.
 """
 
 import logging
+import os
 import random
 import threading
+
+from az import rustinfer
 
 from config import (
     _CFG_DEFAULTS,
@@ -26,14 +29,14 @@ from config import (
     set_engine_config,
 )
 from core.game import NormalGame
-from engines.cbridge import (
+from engines import cengine as _ce
+from engines.cengine import (
     _C_PREV,
     _TREE_REUSE_LOCK,
     _c_mcts_move,
     _c_minimax_pro,
     _c_rave_grave_move,
     _c_search_opts,
-    _ce,
     move_text,
 )
 from analysis.books import _BOOK_ENGINES, ULTIMATE_BOOK, get_basic_move, opening_book_move
@@ -73,6 +76,9 @@ def reset_engine_caches():
     """
     with _TREE_REUSE_LOCK:
         _C_PREV.clear()
+    with _AZ_LOCK:
+        _AZ_MODELS.clear()
+    rustinfer.reset()
 
 
 # ---------------------------------------------------------------
@@ -111,27 +117,42 @@ def load_az_model(game):
         return _AZ_MODELS[key]
 
 
+def _rust_weights_for(game):
+    """Return the Ultimate .safetensors path when Rust inference can serve `game`."""
+    if isinstance(game, NormalGame) or not rustinfer.available():
+        return None
+    st_path = rustinfer.safetensors_path("ultimate")
+    return st_path if os.path.isfile(st_path) else None
+
+
 def alphazero_move(game, budget=800):
-    """The AlphaZero engine — torch and a trained model are hard
-    requirements now that the python MCTS fallback is gone."""
+    """Pick an AlphaZero move via Rust inference (Phase 1) or torch fallback."""
+    weights = _rust_weights_for(game)
+    if weights is not None:
+        return rustinfer.search_move(game, weights, sims=budget)
     az = _az_module()
     if az is None:
-        raise RuntimeError("AlphaZero needs the optional torch stack installed")
+        raise RuntimeError(
+            "AlphaZero needs either the Rust inference binary + az_ultimate.safetensors, "
+            "or the optional torch stack installed"
+        )
     model = load_az_model(game)
     if model is None:
         key = "normal" if isinstance(game, NormalGame) else "ultimate"
-        raise RuntimeError(f"AlphaZero needs a trained model (models/az_{key}.pt)")
+        raise RuntimeError(f"AlphaZero needs a trained model (models/az_{key}.safetensors)")
     return az.alphazero_move(game, model, budget)
 
 
 def az_policy_priors(game):
     """AZNet policy priors over the legal moves of the current position:
-    {(m, i): p} renormalised across legal moves (mover's view). None when
-    the board is Normal, the game is over, no trained model exists, or the
-    optional torch/numpy deps are absent — callers treat that as "no heat"
-    (the assistant board overlay)."""
+    {(m, i): p} renormalised across legal moves (mover's view). Uses Rust
+    inference when available (torch-free); falls back to torch or returns
+    None when unavailable — callers treat None as "no heat"."""
     if isinstance(game, NormalGame) or game.is_over():
         return None
+    weights = _rust_weights_for(game)
+    if weights is not None:
+        return rustinfer.policy_priors(game, weights)
     az = _az_module()
     if az is None:
         return None
@@ -177,6 +198,15 @@ def get_ai_move(game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=Non
       {'engine', 'budget', 'depth', 'picked_text', 'top': [(text, share, wr)],
       'note'} so UIs can display what the engine considered.
     """
+    if game.is_over():
+        # no move exists on a finished board: return None instead of letting
+        # Random/Basic/Solver index an empty list, or MCTS report a misleading
+        # "Ultimate boards only". Callers already treat None as "no move".
+        if trace is not None:
+            trace.setdefault("engine", ai_type)
+            trace["picked_text"] = ""
+            trace["note"] = "game over"
+        return None
     move = _get_ai_move_impl(game, ai_type, mcts_budget, minimax_depth, on_progress, trace)
     if move is None:
         # last-resort fallback: never hand the UI a None move on a live board
@@ -184,7 +214,7 @@ def get_ai_move(game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=Non
         move = random.choice(legal) if legal else None
     if trace is not None:
         trace.setdefault("engine", ai_type)
-        trace["picked_text"] = move_text(move)
+        trace["picked_text"] = move_text(move) if move is not None else ""
     return move
 
 

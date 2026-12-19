@@ -1,0 +1,287 @@
+# Copyright (c) 2026 TofuShawn
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Persistent Rust inference bridge for runtime AlphaZero play and priors.
+
+Drives ``sba_debug serve --weights <path.safetensors>`` over stdin/stdout JSONL so
+playing Ultimate AlphaZero and rendering the assistant policy-prior heatmap run on
+the pure-Rust burn/wgpu (or cpu) stack without importing ``torch`` or ``numpy``.
+"""
+
+import atexit
+import contextlib
+import json
+import os
+import queue
+import subprocess
+import threading
+
+from az import rustselfplay
+from config import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_C_PUCT,
+    MIN_VISIT_DIVISOR,
+    MIN_VISIT_FLOOR,
+    ROOT,
+    cfg_engine,
+)
+
+_MODEL_STEMS = {"normal": "az_normal", "ultimate": "az_ultimate"}
+_READY_TIMEOUT = 30.0
+_REQ_TIMEOUT = 120.0
+_STDERR_KEEP = 8192
+_STDOUT_EOF = object()
+
+_CLIENT_LOCK = threading.Lock()
+_CLIENT = None
+
+
+def safetensors_path(game_type="ultimate", root=None):
+    """Canonical .safetensors weight path for ``game_type``."""
+    base = ROOT if root is None else root
+    stem = _MODEL_STEMS.get(game_type, f"az_{game_type}")
+    return os.path.join(base, "models", f"{stem}.safetensors")
+
+
+def find_exe(root=None):
+    """Locate the Rust inference server binary, or None if not built."""
+    return rustselfplay.find_exe(name="sba_debug", root=root)
+
+
+def available(root=None):
+    """True when the Rust inference executable is present."""
+    return find_exe(root=root) is not None
+
+
+def _file_sig(path):
+    st = os.stat(path)
+    return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+
+
+def _board_payload(game):
+    px, po, mx, mo, current, active = game.sba_bits()
+    return {
+        "px": px,
+        "po": po,
+        "mx": mx,
+        "mo": mo,
+        "current": current,
+        "active": active,
+    }
+
+
+def _readline_with_timeout(proc, line_q, timeout, stderr_tail_fn=None):
+    try:
+        item = line_q.get(timeout=timeout)
+    except queue.Empty as exc:
+        raise RuntimeError(f"Rust inference server timed out after {timeout:.0f}s") from exc
+    if item is _STDOUT_EOF:
+        rc = proc.poll()
+        stderr = stderr_tail_fn() if stderr_tail_fn is not None else ""
+        detail = f" ({stderr})" if stderr else ""
+        raise RuntimeError(f"Rust inference server exited unexpectedly (rc={rc}){detail}")
+    return item
+
+
+class RustInferClient:
+    """Thread-safe persistent client for ``sba_debug serve``."""
+
+    def __init__(self, weights_path, *, exe=None, popen=None):
+        self.exe = exe or find_exe()
+        if not self.exe:
+            raise RuntimeError("sba_debug executable not built (`python dev.py build`)")
+        self.weights_path = os.path.abspath(weights_path)
+        self.sig = _file_sig(self.weights_path)
+        self._lock = threading.Lock()
+        self._closed = False
+        spawn = popen or subprocess.Popen
+        self.proc = spawn(
+            [self.exe, "serve", "--weights", self.weights_path],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        self._lines = queue.Queue()
+        self._stderr_buf = ""
+        self._stderr_lock = threading.Lock()
+        self._reader = threading.Thread(
+            target=self._pump_stdout, name="sba-infer-stdout", daemon=True
+        )
+        self._drainer = threading.Thread(
+            target=self._drain_stderr, name="sba-infer-stderr", daemon=True
+        )
+        self._reader.start()
+        self._drainer.start()
+        try:
+            raw = _readline_with_timeout(self.proc, self._lines, _READY_TIMEOUT, self._stderr_tail)
+            banner = json.loads(raw)
+        except Exception:
+            self.close()
+            raise
+        if not isinstance(banner, dict) or banner.get("type") != "ready":
+            self.close()
+            raise RuntimeError(f"unexpected Rust inference banner: {banner!r}")
+
+    def _pump_stdout(self):
+        try:
+            if self.proc.stdout is not None:
+                for line in self.proc.stdout:
+                    self._lines.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._lines.put(_STDOUT_EOF)
+
+    def _drain_stderr(self):
+        try:
+            if self.proc.stderr is not None:
+                while True:
+                    chunk = self.proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    with self._stderr_lock:
+                        self._stderr_buf = (self._stderr_buf + chunk)[-_STDERR_KEEP:]
+        except (OSError, ValueError):
+            pass
+
+    def _stderr_tail(self):
+        self._drainer.join(timeout=0.5)
+        with self._stderr_lock:
+            return self._stderr_buf.strip()[-400:]
+
+    def matches(self, weights_path):
+        try:
+            return (
+                not self._closed
+                and self.proc.poll() is None
+                and _file_sig(weights_path) == self.sig
+            )
+        except OSError:
+            return False
+
+    def request(self, payload, timeout=_REQ_TIMEOUT):
+        """Send one JSON request and wait for its JSON reply."""
+        with self._lock:
+            if self._closed or self.proc.poll() is not None or self.proc.stdin is None:
+                raise RuntimeError("Rust inference server is not running")
+            line = json.dumps(payload, separators=(",", ":")) + "\n"
+            try:
+                self.proc.stdin.write(line)
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as exc:
+                self.close()
+                raise RuntimeError(f"failed writing to Rust inference server: {exc}") from exc
+            try:
+                raw = _readline_with_timeout(self.proc, self._lines, timeout, self._stderr_tail)
+            except Exception:
+                self.close()
+                raise
+            try:
+                resp = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                self.close()
+                raise RuntimeError(f"bad JSON from Rust inference server: {raw!r}") from exc
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                err = resp.get("error") if isinstance(resp, dict) else resp
+                raise RuntimeError(f"Rust inference error: {err}")
+            return resp
+
+    def search(
+        self, game, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE, tree_reuse=None
+    ):
+        """Return best move ``(m, i)`` from deterministic wave MCTS, or None."""
+        reuse = bool(cfg_engine("tree_reuse")) if tree_reuse is None else bool(tree_reuse)
+        payload = _board_payload(game)
+        payload.update(
+            {
+                "op": "search",
+                "sims": int(sims),
+                "c_puct": float(c_puct),
+                "batch_size": int(batch_size),
+                "min_visit_floor": int(MIN_VISIT_FLOOR),
+                "min_visit_divisor": int(MIN_VISIT_DIVISOR),
+                "tree_reuse": reuse,
+            }
+        )
+        mv = self.request(payload).get("move")
+        return None if mv is None else (int(mv) // 9, int(mv) % 9)
+
+    def reset_tree(self):
+        """Drop any cached search tree in the worker without respawning it.
+
+        Note: Rust's SearchCache::prepare validates positions via
+        find_descendant automatically during normal play, so this helper is
+        only needed for explicit cache clears (e.g. tests).
+        """
+        self.request({"op": "reset"})
+
+    def policy_priors(self, game):
+        """Return ``{(m, i): prob}`` over legal moves, or None."""
+        if game.is_over():
+            return None
+        payload = _board_payload(game)
+        payload["op"] = "priors"
+        raw = self.request(payload).get("priors")
+        if not raw:
+            return None
+        return {(int(k) // 9, int(k) % 9): float(p) for k, p in raw if float(p) > 0.0}
+
+    def close(self):
+        self._closed = True
+        proc = self.proc
+        if proc.stdin is not None:
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdin.close()
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=1.0)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
+        self._reader.join(timeout=1.0)
+        self._drainer.join(timeout=1.0)
+
+
+def get_client(weights_path):
+    """Return a cached live client matching ``weights_path`` (respawning on change)."""
+    global _CLIENT
+    with _CLIENT_LOCK:
+        if _CLIENT is not None and _CLIENT.matches(weights_path):
+            return _CLIENT
+        old, _CLIENT = _CLIENT, None
+        if old is not None:
+            old.close()
+        _CLIENT = RustInferClient(weights_path)
+        return _CLIENT
+
+
+def reset():
+    """Shut down any cached inference subprocess."""
+    global _CLIENT
+    with _CLIENT_LOCK:
+        old, _CLIENT = _CLIENT, None
+    if old is not None:
+        old.close()
+
+
+atexit.register(reset)
+
+
+def search_move(game, weights_path, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE):
+    """Run Rust wave-MCTS for one move using cached persistent inference worker."""
+    return get_client(weights_path).search(game, sims=sims, c_puct=c_puct, batch_size=batch_size)
+
+
+def policy_priors(game, weights_path):
+    """Query raw policy priors for ``game`` using cached persistent inference worker."""
+    return get_client(weights_path).policy_priors(game)

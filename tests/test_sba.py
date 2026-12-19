@@ -441,10 +441,10 @@ def test_alphazero_report_names_torch_and_the_checkpoint(monkeypatch, tmp_path):
 
     report = SBA.alphazero_report("ultimate")
     assert report is not None
-    assert report["missing"] == ["torch", "az_ultimate.pt"]
+    assert report["missing"] == ["torch", "az_ultimate.safetensors"]
     text = report["text"]
     assert "torch" in text
-    assert "az_ultimate.pt" in text
+    assert "az_ultimate.safetensors" in text
     assert "pip install torch" in text  # checkout branch
     assert "train-az" in text
     assert report["summary"].startswith("AlphaZero unavailable")
@@ -462,8 +462,23 @@ def test_alphazero_report_is_none_when_torch_and_the_model_are_present(monkeypat
 
     monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
     (tmp_path / "models").mkdir()
-    (tmp_path / "models" / "az_ultimate.pt").write_bytes(b"x")
+    (tmp_path / "models" / "az_ultimate.safetensors").write_bytes(b"x")
     monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: object())
+    assert SBA.alphazero_report("ultimate") is None
+
+
+def test_alphazero_report_is_none_with_rust_exe_and_safetensors_without_torch(
+    monkeypatch, tmp_path
+):
+    from session import SBA
+
+    monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "az_ultimate.safetensors").write_bytes(b"x")
+    exe = tmp_path / "target" / "release" / "sba_debug"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
     assert SBA.alphazero_report("ultimate") is None
 
 
@@ -485,3 +500,26 @@ def test_ai_options_annotated_marks_only_the_engine_this_install_cannot_run(monk
 
     monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: None)
     assert SBA.ai_options_annotated("ultimate") == SBA.ai_options_for("ultimate")
+
+
+def test_alphazero_model_label_reads_header_and_sha(monkeypatch, tmp_path):
+    """UI readout shows `<channels>ch×<blocks> · <sha256[:8]>` without importing torch."""
+    import hashlib
+    import json
+    import struct
+    from session import SBA
+
+    monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
+    assert SBA.alphazero_model_label("ultimate") is None
+
+    models = tmp_path / "models"
+    models.mkdir()
+    p = models / "az_ultimate.safetensors"
+    hdr = json.dumps({"__metadata__": {"channels": "128", "blocks": "5"}}).encode("utf-8")
+    blob = struct.pack("<Q", len(hdr)) + hdr
+    p.write_bytes(blob)
+    want_sha = hashlib.sha256(blob).hexdigest()[:8]
+    assert SBA.alphazero_model_label("ultimate") == f"128ch×5 · {want_sha}"
+
+    p.write_bytes(b"short")
+    assert SBA.alphazero_model_label("ultimate") is None

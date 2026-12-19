@@ -281,92 +281,115 @@ class Board(Static):
         self._ranges = []
         if game is None:
             return
-        s = self.session
+        ctx = self._style_context(game)
         lines = []
         cells = {}
         ranges = []
-        last = s["moves"][s["step"] - 1] if s["step"] > 0 else None
-        reason = s.get("reason_move")
-        win_moves = self._winning_moves(game)
-
-        def styled(line_idx, c0, c1, style):
-            ranges.append((line_idx, c0, c1, style))
-
-        def cell_style(move, line, col, mark):
-            """Apply mark / reason / last / cursor / win styles to one cell."""
-            if mark in (X, O):
-                styled(
-                    line, col + 1, col + 2, f"bold {X_COLOR}" if mark == X else f"bold {O_COLOR}"
-                )
-            if move == reason:
-                styled(line, col, col + 3, "on #134E4A")
-            if move == last:
-                styled(line, col + 1, col + 2, f"bold {FLASH_COLOR}")
-            if move == self.cursor and self._human_turn:
-                styled(line, col, col + 3, "reverse")
-            if move in win_moves:
-                styled(line, col, col + 3, f"on #1E3D2F bold {GREEN}")
-
         if isinstance(game, RustUltimateGame):
-            boxes = [self._box_lines() for _ in range(9)]
-            active = game.active_macro
-            whole = micro_win_line(game.macro)
-            for br in range(3):
-                for ln in range(7):
-                    parts = []
-                    for bc in range(3):
-                        m = br * 3 + bc
-                        chars = list(boxes[m][ln])
-                        for rel_l, rel_c in self._box_cells():
-                            if rel_l != ln:
-                                continue
-                            lr, lc = rel_l // 2, rel_c // 4
-                            mark = game.micro[m][lr * 3 + lc]
-                            chars[rel_c + 1] = mark if mark in (X, O) else " "
-                        parts.append("".join(chars))
-                    lines.append("   ".join(parts))
-                if br < 2:
-                    lines.append("")
-            for m in range(9):
-                br, bc = divmod(m, 3)
-                win = whole is not None and m in whole
-                for rel_l, rel_c in self._box_cells():
-                    lr, lc = rel_l // 2, rel_c // 4
-                    i = lr * 3 + lc
-                    line = br * 8 + rel_l
-                    col = bc * 16 + rel_c
-                    cells[(line, col)] = (m, i)
-                    cell_style((m, i), line, col, game.micro[m][i])
-                # chunk frame emphasis
-                c0, c1 = bc * 16, bc * 16 + 13
-                for rel_l in range(7):
-                    line = br * 8 + rel_l
-                    if win:  # part of the macro-level winning line -> green
-                        styled(line, c0, c1, f"on #2E5D3A bold {GREEN}")
-                    elif game.macro[m] in (X, O):
-                        fill = WIN_FILL_X if game.macro[m] == X else WIN_FILL_O
-                        styled(line, c0, c1, f"on {fill}")
-                    elif m == active and game.macro_open(m):
-                        if rel_l in (0, 6):
-                            styled(line, c0, c1, f"bold {ACTIVE_FRAME}")
-                        else:
-                            styled(line, c0, c0 + 1, f"bold {ACTIVE_FRAME}")
-                            styled(line, c1 - 1, c1, f"bold {ACTIVE_FRAME}")
+            lines = self._ultimate_lines(game)
+            self._fill_ultimate(game, ctx, cells, ranges)
         else:
-            chars = [list(ln) for ln in self._box_lines()]
-            for i, mark in enumerate(game.board):
-                r, c = divmod(i, 3)
-                chars[1 + 2 * r][2 + 4 * c] = mark if mark in (X, O) else " "
-            lines.extend("".join(chars[ln]) for ln in range(7))
-            for i in range(9):
-                r, c = divmod(i, 3)
-                line, col = 1 + 2 * r, 1 + 4 * c
-                cells[(line, col)] = i
-                cell_style(i, line, col, game.board[i])
-
+            lines = self._normal_lines(game)
+            self._fill_normal(game, ctx, cells, ranges)
         self._lines = lines
         self._cells = cells
         self._ranges = ranges
+
+    def _style_context(self, game):
+        s = self.session
+        last = s["moves"][s["step"] - 1] if s["step"] > 0 else None
+        return last, s.get("reason_move"), self._winning_moves(game)
+
+    @staticmethod
+    def _styled(ranges, line_idx, c0, c1, style):
+        ranges.append((line_idx, c0, c1, style))
+
+    def _style_cell(self, ranges, move, line, col, mark, ctx):
+        """Apply mark / reason / last / cursor / win styles to one cell."""
+        last, reason, win_moves = ctx
+        if mark in (X, O):
+            mark_style = f"bold {X_COLOR}" if mark == X else f"bold {O_COLOR}"
+            self._styled(ranges, line, col + 1, col + 2, mark_style)
+        if move == reason:
+            self._styled(ranges, line, col, col + 3, "on #134E4A")
+        if move == last:
+            self._styled(ranges, line, col + 1, col + 2, f"bold {FLASH_COLOR}")
+        if move == self.cursor and self._human_turn:
+            self._styled(ranges, line, col, col + 3, "reverse")
+        if move in win_moves:
+            self._styled(ranges, line, col, col + 3, f"on #1E3D2F bold {GREEN}")
+
+    def _ultimate_lines(self, game):
+        boxes = [self._box_lines() for _ in range(9)]
+        lines = []
+        for br in range(3):
+            for ln in range(7):
+                parts = []
+                for bc in range(3):
+                    m = br * 3 + bc
+                    chars = list(boxes[m][ln])
+                    for rel_l, rel_c in self._box_cells():
+                        if rel_l != ln:
+                            continue
+                        lr, lc = rel_l // 2, rel_c // 4
+                        mark = game.micro[m][lr * 3 + lc]
+                        chars[rel_c + 1] = mark if mark in (X, O) else " "
+                    parts.append("".join(chars))
+                lines.append("   ".join(parts))
+            if br < 2:
+                lines.append("")
+        return lines
+
+    def _normal_lines(self, game):
+        chars = [list(ln) for ln in self._box_lines()]
+        for i, mark in enumerate(game.board):
+            r, c = divmod(i, 3)
+            chars[1 + 2 * r][2 + 4 * c] = mark if mark in (X, O) else " "
+        return ["".join(chars[ln]) for ln in range(7)]
+
+    def _fill_ultimate(self, game, ctx, cells, ranges):
+        whole = micro_win_line(game.macro)
+        for m in range(9):
+            self._fill_ultimate_cells(game, m, ctx, cells, ranges)
+            self._append_ultimate_chunk_ranges(game, m, whole, ranges)
+
+    def _fill_ultimate_cells(self, game, m, ctx, cells, ranges):
+        br, bc = divmod(m, 3)
+        for rel_l, rel_c in self._box_cells():
+            lr, lc = rel_l // 2, rel_c // 4
+            i = lr * 3 + lc
+            line = br * 8 + rel_l
+            col = bc * 16 + rel_c
+            cells[(line, col)] = (m, i)
+            self._style_cell(ranges, (m, i), line, col, game.micro[m][i], ctx)
+
+    def _append_ultimate_chunk_ranges(self, game, m, whole, ranges):
+        br, bc = divmod(m, 3)
+        c0, c1 = bc * 16, bc * 16 + 13
+        win = whole is not None and m in whole
+        for rel_l in range(7):
+            line = br * 8 + rel_l
+            if win:  # part of the macro-level winning line -> green
+                self._styled(ranges, line, c0, c1, f"on #2E5D3A bold {GREEN}")
+            elif game.macro[m] in (X, O):
+                fill = WIN_FILL_X if game.macro[m] == X else WIN_FILL_O
+                self._styled(ranges, line, c0, c1, f"on {fill}")
+            elif m == game.active_macro and game.macro_open(m):
+                self._append_active_chunk(ranges, line, c0, c1, rel_l)
+
+    def _append_active_chunk(self, ranges, line, c0, c1, rel_l):
+        if rel_l in (0, 6):
+            self._styled(ranges, line, c0, c1, f"bold {ACTIVE_FRAME}")
+        else:
+            self._styled(ranges, line, c0, c0 + 1, f"bold {ACTIVE_FRAME}")
+            self._styled(ranges, line, c1 - 1, c1, f"bold {ACTIVE_FRAME}")
+
+    def _fill_normal(self, game, ctx, cells, ranges):
+        for i in range(9):
+            r, c = divmod(i, 3)
+            line, col = 1 + 2 * r, 1 + 4 * c
+            cells[(line, col)] = i
+            self._style_cell(ranges, i, line, col, game.board[i], ctx)
 
     @staticmethod
     def _winning_moves(game):

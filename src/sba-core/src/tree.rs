@@ -65,6 +65,40 @@ pub(crate) fn softmax81(logits: &[f32]) -> [f32; 81] {
     out
 }
 
+/// Raw policy priors masked to the legal moves of `game` and renormalised
+/// (alphazero.policy_vector + ai.az_policy_priors). Returns `Ok(None)` when
+/// the game is over or no positive mass lands on legal moves.
+pub fn policy_priors(
+    game: &SbaGame,
+    eval: &mut dyn Evaluator,
+) -> Result<Option<Vec<(i32, f32)>>, String> {
+    if game.is_over() {
+        return Ok(None);
+    }
+    let (logits, _) = eval.evaluate(game.planes())?;
+    let probs = softmax81(&logits);
+    let legal = game.legal();
+    if legal.is_empty() {
+        return Ok(None);
+    }
+    let total: f32 = legal.iter().map(|&k| probs[k as usize]).sum();
+    if total <= 0.0 || !total.is_finite() {
+        return Ok(None);
+    }
+    let priors = legal
+        .into_iter()
+        .filter_map(|k| {
+            let p = probs[k as usize] / total;
+            (p > 0.0).then_some((k, p))
+        })
+        .collect::<Vec<_>>();
+    if priors.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(priors))
+    }
+}
+
 /// Move-selection distribution: n = counts + 1e-8; temp <= 0.01 -> one-hot argmax
 /// (ties to the first move, np.argmax); else max-normalized n^(1/temp) in f64
 /// so high visit counts with low temp never overflow f32 to +Inf/NaN.
@@ -109,6 +143,8 @@ pub fn distribution(counts: &[(i32, f32)], temp: f32) -> Vec<f32> {
     p
 }
 
+pub(crate) const NO_NODE: u32 = u32::MAX;
+
 pub(crate) struct Node {
     pub(crate) state: SbaGame,
     pub(crate) move_code: i32,
@@ -119,11 +155,15 @@ pub(crate) struct Node {
     /// stripped by backprop; always zero in serial mode.
     pub(crate) v_visits: f32,
     pub(crate) v_wins: f32,
-    pub(crate) children: Vec<Node>,
+    pub(crate) parent: u32,
+    pub(crate) first_child: u32,
+    pub(crate) child_count: u16,
+    /// Wave stamp used by `search_wave` for O(1) duplicate-leaf checks.
+    pub(crate) queued_wave: u32,
 }
 
 impl Node {
-    pub(crate) fn leaf(state: SbaGame, move_code: i32, prior: f32) -> Node {
+    pub(crate) fn leaf(state: SbaGame, move_code: i32, prior: f32, parent: u32) -> Node {
         Node {
             state,
             move_code,
@@ -132,16 +172,72 @@ impl Node {
             wins: 0.0,
             v_visits: 0.0,
             v_wins: 0.0,
-            children: vec![],
+            parent,
+            first_child: 0,
+            child_count: 0,
+            queued_wave: 0,
+        }
+    }
+}
+
+/// Contiguous node arena for PUCT search. Every expanded node stores its
+/// legal children consecutively at `nodes[first_child..first_child + child_count]`,
+/// avoiding per-node heap allocations and path cloning.
+pub struct Tree {
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) root: u32,
+    pub(crate) next_wave_id: u32,
+}
+
+impl Tree {
+    pub fn new(start: SbaGame) -> Self {
+        Self {
+            nodes: vec![Node::leaf(start, -1, 0.0, NO_NODE)],
+            root: 0,
+            next_wave_id: 0,
         }
     }
 
-    /// PUCT over real+virtual stats; unvisited children are INFINITY, ties go to the
-    /// FIRST child to match the reference scan (`max_by` would pick the last).
-    pub(crate) fn best_child_index(&self, c_puct: f32) -> usize {
-        let sqrt_parent = (self.visits + self.v_visits).sqrt();
-        let (mut best, mut best_val) = (0usize, f32::NEG_INFINITY);
-        for (i, c) in self.children.iter().enumerate() {
+    pub(crate) fn root_node(&self) -> &Node {
+        &self.nodes[self.root as usize]
+    }
+
+    pub(crate) fn children(&self, id: u32) -> &[Node] {
+        let n = &self.nodes[id as usize];
+        if n.child_count == 0 {
+            &[]
+        } else {
+            let s = n.first_child as usize;
+            &self.nodes[s..s + n.child_count as usize]
+        }
+    }
+
+    pub(crate) fn root_children(&self) -> &[Node] {
+        self.children(self.root)
+    }
+
+    /// Allocate a monotonically increasing non-zero wave stamp; wraps cleanly by
+    /// clearing stale stamps if ever exhausted.
+    pub(crate) fn next_wave_stamp(&mut self) -> u32 {
+        if self.next_wave_id == u32::MAX {
+            for n in &mut self.nodes {
+                n.queued_wave = 0;
+            }
+            self.next_wave_id = 0;
+        }
+        self.next_wave_id += 1;
+        self.next_wave_id
+    }
+
+    /// PUCT over real+virtual stats; unvisited children are INFINITY, ties go to
+    /// the FIRST child to match the reference scan (`max_by` would pick the last).
+    fn best_child_id(&self, id: u32, c_puct: f32) -> u32 {
+        let parent = &self.nodes[id as usize];
+        let sqrt_parent = (parent.visits + parent.v_visits).sqrt();
+        let start = parent.first_child as usize;
+        let count = parent.child_count as usize;
+        let (mut best_offset, mut best_val) = (0usize, f32::NEG_INFINITY);
+        for (i, c) in self.nodes[start..start + count].iter().enumerate() {
             let visits = c.visits + c.v_visits;
             let uct = if visits == 0.0 {
                 f32::INFINITY
@@ -150,24 +246,111 @@ impl Node {
             };
             if uct > best_val {
                 best_val = uct;
-                best = i;
+                best_offset = i;
             }
         }
-        best
+        (start + best_offset) as u32
+    }
+
+    /// Descend greedily under PUCT until reaching an unexpanded or terminal leaf.
+    pub(crate) fn descend(&self, c_puct: f32) -> u32 {
+        let mut cur = self.root;
+        while self.nodes[cur as usize].child_count > 0 {
+            cur = self.best_child_id(cur, c_puct);
+        }
+        cur
+    }
+
+    /// Accumulate visits and sign-flipped wins from `leaf` up to `root`.
+    pub(crate) fn backprop(&mut self, leaf: u32, mut value: f32) {
+        let mut cur = leaf;
+        while cur != NO_NODE {
+            let node = &mut self.nodes[cur as usize];
+            node.visits += 1.0;
+            node.wins += value;
+            value = -value;
+            cur = node.parent;
+        }
+    }
+
+    /// Locate a subtree matching `target` within `max_plies` steps from `root`.
+    pub(crate) fn find_descendant(&self, target: SbaGame, max_plies: usize) -> Option<u32> {
+        let mut cur = self.root;
+        for _ in 0..=max_plies {
+            let st = self.nodes[cur as usize].state;
+            if st == target {
+                return Some(cur);
+            }
+            let mv = st.step_toward(&target)?;
+            let fc = self.nodes[cur as usize].first_child as usize;
+            let cnt = self.nodes[cur as usize].child_count as usize;
+            let offset = (0..cnt).find(|&i| self.nodes[fc + i].move_code == mv)?;
+            cur = (fc + offset) as u32;
+        }
+        None
+    }
+
+    /// Copy the live subtree rooted at `subroot` into a compact arena, dropping
+    /// unreachable sibling branches while keeping children slices contiguous.
+    pub(crate) fn compact(&self, subroot: u32) -> Tree {
+        let mut root_node = Node::leaf(
+            self.nodes[subroot as usize].state,
+            -1,
+            self.nodes[subroot as usize].prior,
+            NO_NODE,
+        );
+        root_node.visits = self.nodes[subroot as usize].visits;
+        root_node.wins = self.nodes[subroot as usize].wins;
+        let mut new_nodes = vec![root_node];
+        let mut queue = std::collections::VecDeque::from([(subroot, 0u32)]);
+        while let Some((old_id, new_id)) = queue.pop_front() {
+            let old_n = &self.nodes[old_id as usize];
+            let cnt = old_n.child_count;
+            if cnt == 0 {
+                continue;
+            }
+            let old_fc = old_n.first_child as usize;
+            let new_fc = new_nodes.len() as u32;
+            new_nodes.reserve(cnt as usize);
+            for (offset, src) in self.nodes[old_fc..old_fc + cnt as usize].iter().enumerate() {
+                let child_new_id = new_nodes.len() as u32;
+                let mut dst = Node::leaf(src.state, src.move_code, src.prior, new_id);
+                dst.visits = src.visits;
+                dst.wins = src.wins;
+                new_nodes.push(dst);
+                if src.child_count > 0 {
+                    queue.push_back(((old_fc + offset) as u32, child_new_id));
+                }
+            }
+            new_nodes[new_id as usize].first_child = new_fc;
+            new_nodes[new_id as usize].child_count = cnt;
+        }
+        Tree {
+            nodes: new_nodes,
+            root: 0,
+            next_wave_id: 0,
+        }
     }
 }
 
-/// Full expansion on first visit; root-only Dirichlet mixing (1-eps)*p + eps*eta with
-/// alpha = 10/n — non-root keeps the raw prior, mirroring python's branch exactly.
+/// Full expansion on first visit; legal priors are renormalized over `moves`
+/// (uniform fallback when the legal mass is non-positive or non-finite), then
+/// root-only Dirichlet mixing (1-eps)*p + eps*eta with alpha = 10/n is applied.
 pub(crate) fn expand_with_priors(
-    node: &mut Node,
+    tree: &mut Tree,
+    leaf: u32,
     probs: &[f32],
     limits: &SearchLimits,
     rng: &mut dyn RngCore,
-    at_root: bool,
 ) -> Result<(), String> {
-    let moves = node.state.legal();
+    let at_root = leaf == tree.root;
+    let parent_state = tree.nodes[leaf as usize].state;
+    let moves = parent_state.legal();
     let n = moves.len();
+    let legal_sum: f32 = moves.iter().map(|&k| probs[k as usize]).sum();
+    let use_norm = legal_sum > 0.0 && legal_sum.is_finite();
+    let inv_sum = if use_norm { 1.0 / legal_sum } else { 0.0 };
+    let uniform = if n > 0 { 1.0 / n as f32 } else { 0.0 };
     let use_dirichlet = at_root && limits.dirichlet_eps > 0.0 && n > 0;
     let eta: Vec<f64> = if use_dirichlet {
         if n == 1 {
@@ -181,83 +364,55 @@ pub(crate) fn expand_with_priors(
     } else {
         Vec::new()
     };
-    node.children = moves
-        .iter()
-        .enumerate()
-        .map(|(j, &k)| {
-            let p = probs[k as usize];
-            let prior = if use_dirichlet {
-                (1.0 - limits.dirichlet_eps) * p + limits.dirichlet_eps * eta[j] as f32
-            } else {
-                p
-            };
-            let (m, i) = (k / 9, k % 9);
-            let mut child_state = node.state;
-            child_state.apply(m, i);
-            Node::leaf(child_state, k, prior)
-        })
-        .collect();
+    let first_child =
+        u32::try_from(tree.nodes.len()).map_err(|_| String::from("search tree arena overflow"))?;
+    let count = u16::try_from(n).map_err(|_| String::from("legal moves exceed u16"))?;
+    tree.nodes.reserve(n);
+    for (j, &k) in moves.iter().enumerate() {
+        let p = if use_norm {
+            probs[k as usize] * inv_sum
+        } else {
+            uniform
+        };
+        let prior = if use_dirichlet {
+            (1.0 - limits.dirichlet_eps) * p + limits.dirichlet_eps * eta[j] as f32
+        } else {
+            p
+        };
+        let (m, i) = (k / 9, k % 9);
+        let mut child_state = parent_state;
+        child_state.apply(m, i);
+        tree.nodes.push(Node::leaf(child_state, k, prior, leaf));
+    }
+    tree.nodes[leaf as usize].first_child = first_child;
+    tree.nodes[leaf as usize].child_count = count;
     Ok(())
-}
-
-/// Mirror of mcts_search's backprop: `visits += 1; wins += value` per node with the
-/// sign flipped per ply to keep wins in each node's side-to-move frame. Python walks
-/// leaf->root and flips after each add; this root->leaf walk pre-flips once, giving
-/// the node at depth k the value * (-1)^(d-k) — same result, one pass.
-pub(crate) fn backprop(root: &mut Node, path: &[usize], mut value: f32) {
-    if path.len() % 2 == 1 {
-        value = -value;
-    }
-    let mut cur: &mut Node = root;
-    cur.visits += 1.0;
-    cur.wins += value;
-    value = -value;
-    for &bi in path {
-        cur = &mut cur.children[bi];
-        cur.visits += 1.0;
-        cur.wins += value;
-        value = -value;
-    }
 }
 
 /// One PUCT simulation: select down the best_child chain -> evaluate the
 /// leaf -> expand in full -> backprop. Terminal leaves skip the network
-/// and backprop terminal_value, like mcts_search. The Dirichlet flag is
-/// the empty descent path: the evaluated node IS the root iff nothing was
-/// descended through.
+/// and backprop terminal_value, like mcts_search.
 pub(crate) fn search_once(
-    root: &mut Node,
+    tree: &mut Tree,
     eval: &mut dyn Evaluator,
     limits: &SearchLimits,
     rng: &mut dyn RngCore,
 ) -> Result<(), String> {
-    // descend read-only, recording child indices (borrow-safe per the task
-    // ruling: walk the indices down, then re-walk mutably to mutate)
-    let mut path: Vec<usize> = Vec::new();
-    let mut probe: &Node = root;
-    while !probe.children.is_empty() {
-        let bi = probe.best_child_index(limits.c_puct);
-        path.push(bi);
-        probe = &probe.children[bi];
-    }
+    let leaf = tree.descend(limits.c_puct);
+    let leaf_state = tree.nodes[leaf as usize].state;
 
-    if probe.state.is_over() {
-        backprop(root, &path, terminal_value(probe.state.result()));
+    if leaf_state.is_over() {
+        tree.backprop(leaf, terminal_value(leaf_state.result()));
         return Ok(());
     }
 
     // evaluate the leaf: policy logits -> softmax priors
-    let planes = probe.state.planes();
+    let planes = leaf_state.planes();
     let (logits, value) = eval.evaluate(planes)?;
     let probs = softmax81(&logits);
 
-    let mut leaf: &mut Node = root;
-    for &bi in &path {
-        leaf = &mut leaf.children[bi];
-    }
-    expand_with_priors(leaf, &probs, limits, rng, path.is_empty())?;
-
-    backprop(root, &path, value);
+    expand_with_priors(tree, leaf, &probs, limits, rng)?;
+    tree.backprop(leaf, value);
     Ok(())
 }
 
@@ -321,25 +476,75 @@ mod tests {
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(5);
         let probs = softmax81(&pol(&[])); // uniform logits -> 1/81 each
-        let mut root = Node::leaf(SbaGame::fresh(), -1, 0.0);
+        let mut tree = Tree::new(SbaGame::fresh());
         for _ in 0..3 {
-            search_once(&mut root, &mut e, &limits, &mut rng).unwrap();
+            search_once(&mut tree, &mut e, &limits, &mut rng).unwrap();
         }
         // sim 1 expanded the root (with noise); sims 2-3 descend into the
         // first all-INFINITY child and expand it NON-root (k=0, then k=1).
-        let first = &root.children[0];
-        assert_eq!(first.children.len(), 8); // k=0 routes play to macro 0
-        for c in &first.children {
-            // raw prob, NOT (1-eps)*p — exact f32 equality holds post-fix
-            assert_eq!(c.prior, probs[c.move_code as usize]);
+        let first_id = tree.root_node().first_child;
+        let first_children = tree.children(first_id);
+        assert_eq!(first_children.len(), 8); // k=0 routes play to macro 0
+        let legal_sum: f32 = first_children
+            .iter()
+            .map(|c| probs[c.move_code as usize])
+            .sum();
+        for c in first_children {
+            // renormalized legal prob, NOT (1-eps)*p
+            assert!((c.prior - probs[c.move_code as usize] / legal_sum).abs() < 1e-6);
         }
+        let non_root_sum: f32 = first_children.iter().map(|c| c.prior).sum();
+        assert!((non_root_sum - 1.0).abs() < 1e-5);
         // root side: the mix still normalizes to 1 and actually mixed noise
-        let sum: f32 = root.children.iter().map(|c| c.prior).sum();
+        let sum: f32 = tree.root_children().iter().map(|c| c.prior).sum();
         assert!((sum - 1.0).abs() < 1e-4);
-        assert!(root
-            .children
+        assert!(tree
+            .root_children()
             .iter()
             .any(|c| c.prior != probs[c.move_code as usize]));
+    }
+
+    #[test]
+    fn expand_with_priors_renormalizes_legal_before_dirichlet() {
+        let mut g = SbaGame::fresh();
+        g.apply(0, 0); // routed to macro 0: 8 legal moves (k=1..=8)
+        let mut logits = vec![0.0f32; 81];
+        logits[40] = 20.0; // illegal move dominates unmasked softmax
+        let probs = softmax81(&logits);
+        let raw_legal_sum: f32 = g.legal().iter().map(|&k| probs[k as usize]).sum();
+        assert!(raw_legal_sum < 0.01);
+
+        let limits = SearchLimits {
+            sims: 1,
+            c_puct: 1.5,
+            dirichlet_eps: 0.25,
+            batch_size: 1,
+        };
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let mut tree = Tree::new(g);
+        let root = tree.root;
+        expand_with_priors(&mut tree, root, &probs, &limits, &mut rng).unwrap();
+        let sum: f32 = tree.root_children().iter().map(|c| c.prior).sum();
+        assert!((sum - 1.0).abs() < 1e-5, "sum {sum}");
+        // Non-root with dirichlet off also sums to 1.0 even when legal mass is tiny
+        let mut tree_no_noise = Tree::new(g);
+        let root_no_noise = tree_no_noise.root;
+        let no_noise = SearchLimits {
+            sims: 1,
+            c_puct: 1.5,
+            dirichlet_eps: 0.0,
+            batch_size: 1,
+        };
+        expand_with_priors(
+            &mut tree_no_noise,
+            root_no_noise,
+            &probs,
+            &no_noise,
+            &mut rng,
+        )
+        .unwrap();
+        let sum2: f32 = tree_no_noise.root_children().iter().map(|c| c.prior).sum();
+        assert!((sum2 - 1.0).abs() < 1e-5, "sum2 {sum2}");
     }
 
     /// batch_size 1 keeps the serial mode: no wave loop, one settled evaluate per sim.
@@ -361,5 +566,22 @@ mod tests {
             let want = if *k < 2 { 1.0 } else { 0.0 };
             assert_eq!(*v, want, "child {k} visits");
         }
+    }
+
+    #[test]
+    fn policy_priors_masks_to_legal_and_renormalises() {
+        let mut g = SbaGame::fresh();
+        g.apply(0, 0); // routed to macro 0 (cells 0..9 except 0 -> 1..=8)
+        let mut e = Scripted {
+            replies: RefCell::new(vec![(pol(&[1, 40]), 0.0)]),
+        };
+        let priors = policy_priors(&g, &mut e).unwrap().unwrap();
+        // k=40 is illegal here (macro 4); only macro 0 moves remain and sum to 1.0
+        assert_eq!(priors.len(), 8);
+        let sum: f32 = priors.iter().map(|&(_, p)| p).sum();
+        assert!((sum - 1.0).abs() < 1e-5, "sum {sum}");
+        let p1 = priors.iter().find(|&&(k, _)| k == 1).unwrap().1;
+        let p2 = priors.iter().find(|&&(k, _)| k == 2).unwrap().1;
+        assert!(p1 > p2);
     }
 }

@@ -1,0 +1,60 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Generic 3x3 same-padding conv (+ folded bias, optional ReLU / residual add).
+// NHWC padded layout: src/dst/res are [N,81,cin_pad|cout_pad], weight rows
+// are [tap*cin_pad + ic][cout_pad]. Used for arbitrary channels (parity test)
+// and for the tiny conv_in layer on every path.
+#version 460
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { float res[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // weight float offset
+    uint p1; // bias float offset
+    uint p2; // N batch
+    uint p3; // cin_pad
+    uint p4; // cout_real
+    uint p5; // cout_pad
+    uint p6; // flags: bit0 relu, bit1 residual add
+    uint p7;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint total = pc.p2 * 81u * pc.p5;
+    if (idx >= total) return;
+    uint oc = idx % pc.p5;
+    uint t = idx / pc.p5;
+    uint p = t % 81u;
+    uint n = t / 81u;
+    if (oc >= pc.p4) {
+        dst[idx] = 0.0;
+        return;
+    }
+    int y = int(p / 9u);
+    int x = int(p - uint(y) * 9u);
+    float acc = w[pc.p1 + oc];
+    for (uint ic = 0u; ic < pc.p3; ++ic) {
+        for (int ky = -1; ky <= 1; ++ky) {
+            int iy = y + ky;
+            if (iy < 0 || iy > 8) continue;
+            for (int kx = -1; kx <= 1; ++kx) {
+                int ix = x + kx;
+                if (ix < 0 || ix > 8) continue;
+                uint tap = uint((ky + 1) * 3 + (kx + 1));
+                uint k = tap * pc.p3 + ic;
+                uint ip = n * 81u + uint(iy * 9 + ix);
+                acc += src[ip * pc.p3 + ic] * w[pc.p0 + k * pc.p5 + oc];
+            }
+        }
+    }
+    if ((pc.p6 & 2u) != 0u) acc += res[idx];
+    if ((pc.p6 & 1u) != 0u) acc = max(acc, 0.0);
+    dst[idx] = acc;
+}

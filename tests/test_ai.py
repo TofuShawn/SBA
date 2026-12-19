@@ -280,6 +280,7 @@ def test_alphazero_requires_a_trained_model(monkeypatch):
 def test_alphazero_requires_the_optional_torch_stack(monkeypatch):
     """torch is optional for the repo but mandatory for the AZ engine type;
     the assistant overlay still degrades to 'no heat' instead of raising."""
+    monkeypatch.setattr(ai, "_rust_weights_for", lambda game: None)
     monkeypatch.setattr(ai, "_az_module", lambda: None)
     g = RustUltimateGame()
     apply_move(g, (4, 4))
@@ -321,3 +322,19 @@ def test_az_module_propagates_unrelated_import_failures(monkeypatch):
     monkeypatch.setitem(sys.modules, "az", _AzBroken("az"))
     with pytest.raises(ModuleNotFoundError):
         ai._az_module()
+
+
+def test_get_ai_move_returns_none_on_a_finished_board():
+    """No engine may be asked for a move on a decided board: Random/Basic/
+    Solver used to IndexError on the empty legal list, and MCTS reported a
+    misleading "Ultimate boards only". None means "no move"."""
+    from core.game import NormalGame, apply_move
+
+    n = NormalGame()
+    for mv in (0, 3, 1, 4, 2):
+        apply_move(n, mv)
+    assert n.result() == "X"
+    trace = {}
+    for name in ("Random", "Basic", "Minimax", "Minimax Pro", "MCTS", "Solver"):
+        assert ai.get_ai_move(n, name, 40, 2, trace=trace) is None, name
+        assert trace.get("note") == "game over"

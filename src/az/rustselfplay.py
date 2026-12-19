@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from config import MP_GAME_TIMEOUT, TEMP_MIN
+from config import DEFAULT_C_PUCT, DEFAULT_DIRICHLET_EPS, MP_GAME_TIMEOUT, TEMP_MIN
 
 # repo root (this file lives in src/az/, so three dirnames up —
 # config.py at src/ still uses two)
@@ -89,26 +89,27 @@ def record_indices(dir_path):
     ]
 
 
-def _find_bin(explicit, name, env_var):
+def _find_bin(explicit, name, env_var, root=None):
     """Shared probe order behind find_exe / find_bench: explicit argument
     (final — a missing explicit path is NOT silently replaced by a probe
     hit) → env override → target/release|debug probe paths relative to the
-    repo root. None when nothing exists.
+    repo root (or `root` when provided). None when nothing exists.
     """
     if explicit:
         return explicit if os.path.isfile(explicit) else None
-    if env_var:
+    if env_var and root is None:
         env = os.environ.get(env_var)
         if env and os.path.isfile(env):
             return env
+    base = ROOT if root is None else root
     for rel in _probe_paths(name):
-        cand = os.path.normpath(os.path.join(ROOT, rel))
+        cand = os.path.normpath(os.path.join(base, rel))
         if os.path.isfile(cand):
             return cand
     return None
 
 
-def find_exe(explicit=None, name="sba_selfplay"):
+def find_exe(explicit=None, name="sba_selfplay", root=None):
     """Locate an sba-core binary (`name`: 'sba_selfplay' or 'sba_debug').
 
     Order: explicit argument (final — a missing explicit path is NOT silently
@@ -116,7 +117,7 @@ def find_exe(explicit=None, name="sba_selfplay"):
     that exe's override) → target/release|debug probe paths relative to the
     repo root. None when nothing exists.
     """
-    return _find_bin(explicit, name, "SBA_SELFPLAY_EXE" if name == "sba_selfplay" else None)
+    return _find_bin(explicit, name, "SBA_SELFPLAY_EXE" if name == "sba_selfplay" else None, root)
 
 
 def find_bench(explicit=None):
@@ -161,7 +162,7 @@ class RoundArgs:
     (run_round's `procs`) writes disjoint filenames into the shared out
     dir; 0 keeps the historical numbering."""
 
-    weights_path: str
+    weights_path: str | None
     out_dir: str
     games: int
     sims: int
@@ -170,10 +171,24 @@ class RoundArgs:
     temp_start: float
     temp_end: float
     temp_min: float = TEMP_MIN
-    c_puct: float = 1.5
-    dirichlet_eps: float = 0.25
+    temp_moves: int = 0
+    c_puct: float = DEFAULT_C_PUCT
+    dirichlet_eps: float = DEFAULT_DIRICHLET_EPS
     game_type: str = "ultimate"
     start_idx: int = 0
+    mode: str = "network"
+    value_target: str = "root_mean"
+    uct_c: float = 1.4
+    dynamic_uct: bool = True
+    rollout_heuristic: bool = True
+    symmetry: bool = True
+    use_pattern: bool = False
+
+
+_VALUE_TARGET_FLAGS = {
+    "root_mean": "root-mean",
+    "terminal": "terminal",
+}
 
 
 def build_round_cmd(args):
@@ -184,11 +199,18 @@ def build_round_cmd(args):
     stdout directly because run_round consumes the non-game_done events)
     prepend the exe path themselves. argv-list only (shell=False) — same
     discipline as rustbridge and src/tools/build. --start-idx is emitted only when
-    nonzero (the exe defaults to 0, so single-process rounds keep the
-    exact historical argv)."""
-    cmd = [
-        "--weights",
-        str(args.weights_path),
+    nonzero, and --mode/--value-target only when non-default (so network
+    root-mean rounds keep the exact historical argv)."""
+    if args.mode not in ("network", "pure-mcts"):
+        raise ValueError(f"unsupported self-play mode: {args.mode!r}")
+    if args.value_target not in _VALUE_TARGET_FLAGS:
+        raise ValueError(f"unsupported value_target: {args.value_target!r}")
+    cmd = []
+    if args.weights_path:
+        cmd += ["--weights", str(args.weights_path)]
+    elif args.mode == "network":
+        raise ValueError("network self-play requires weights_path")
+    cmd += [
         "--out",
         str(args.out_dir),
         "--games",
@@ -212,8 +234,25 @@ def build_round_cmd(args):
         "--temp-min",
         f"{args.temp_min:.6f}",
     ]
+    if args.temp_moves:
+        cmd += ["--temp-moves", str(args.temp_moves)]
     if args.start_idx:
         cmd += ["--start-idx", str(args.start_idx)]
+    if args.mode != "network":
+        cmd += ["--mode", args.mode]
+    if args.value_target != "root_mean":
+        cmd += ["--value-target", _VALUE_TARGET_FLAGS[args.value_target]]
+    if args.mode == "pure-mcts":
+        if args.uct_c != 1.4:
+            cmd += ["--uct-c", str(args.uct_c)]
+        if not args.dynamic_uct:
+            cmd += ["--dynamic-uct", "false"]
+        if not args.rollout_heuristic:
+            cmd += ["--rollout-heuristic", "false"]
+        if not args.symmetry:
+            cmd += ["--symmetry", "false"]
+        if args.use_pattern:
+            cmd += ["--use-pattern", "true"]
     return cmd
 
 
@@ -267,7 +306,9 @@ class _ProcWatch:
 
     def __init__(self, cmd, expected_games, deadline, abort, popen, first_game=0):
         spawn = popen or subprocess.Popen
-        self.proc = spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.proc = spawn(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"
+        )
         self.expected_games = expected_games
         self.deadline = deadline
         self.abort = abort
@@ -364,6 +405,11 @@ class _ProcWatch:
             rc = proc.wait()
         reader.join(_READER_JOIN)
         drainer.join(_READER_JOIN)
+        for pipe in (proc.stdout, proc.stderr):
+            close = getattr(pipe, "close", None)
+            if callable(close):
+                with contextlib.suppress(OSError, ValueError):
+                    close()
         stderr_tail = ""
         if rc != 0 or timed_out:
             stderr_tail = (self.stderr_tails[0] if self.stderr_tails else "")[-400:]

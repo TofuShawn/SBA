@@ -59,7 +59,7 @@ impl GameRecord {
         ]);
         // Byte determinism: serialize without the __metadata__ map (HashMap order is
         // randomized), then splice it back key-sorted so same-seed records match bitwise.
-        let blob = safetensors::serialize(data, &None).map_err(|e| e.to_string())?;
+        let blob = safetensors::serialize(data, None).map_err(|e| e.to_string())?;
         let (header_len, _) =
             safetensors::SafeTensors::read_metadata(&blob).map_err(|e| e.to_string())?;
         let mut header: serde_json::Map<String, serde_json::Value> =

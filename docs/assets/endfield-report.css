@@ -37,8 +37,9 @@
   --link: #fffa00;
   --code-bg: #0b0b0d;
   --code-ink: #e6e6e6;
+  --code-chip: rgba(255, 255, 255, 0.075);
   --r: 2px;
-  --measure: 820px;
+  --measure: 760px;
   --font-head: "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display",
                "Noto Sans TC", "Microsoft JhengHei", sans-serif;
 
@@ -78,6 +79,7 @@
   --link: #16181d;
   --code-bg: #f5f4f0;
   --code-ink: #16181d;
+  --code-chip: rgba(15, 23, 42, 0.055);
   --font-head: "Noto Serif TC", "PMingLiU", "Georgia", "Times New Roman", serif;
   /* 別名必須在此重新宣告：--chip-* 在 :root 已依「當時的 --accent」完成
      代換，僅覆寫 --accent 不會傳導過去（章節方塊會殘留亮黃） */
@@ -97,14 +99,15 @@ body {
   margin: 0;
   background: var(--bg);
   font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", "Segoe UI", sans-serif;
-  font-size: 16.5px;
-  line-height: 1.85;
+  font-size: 15.8px;
+  line-height: 1.82;
+  letter-spacing: 0.01em;
 }
 ::selection { background: var(--accent); color: var(--accent-ink); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .page {
-  /* 滿版繪製背景（切換到紙本時整頁變白），內容仍置中於 1000px 欄寬 */
-  --pad: max(28px, calc((100% - 1000px) / 2));
+  /* 滿版繪製背景（切換到紙本時整頁變白），內容仍置中於 960px 欄寬 */
+  --pad: max(28px, calc((100% - 960px) / 2));
   width: 100%;
   min-height: 100vh;
   margin: 0 auto;
@@ -126,53 +129,81 @@ header.hero {
   position: relative;
   background: var(--panel);
   color: var(--ink);
+  border-top: 2px solid var(--accent);
   border-bottom: 1px solid var(--line-strong);
   border-radius: 0;
-  padding: 40px 36px 30px;
-  margin: 0 calc(-1 * var(--pad)) 34px;
+  padding: 36px var(--pad) 24px;
+  margin: 0 calc(-1 * var(--pad)) 28px;
 }
 header.hero .kicker {
-  display: inline-block;
+  display: block;
   font-size: 11.5px;
-  letter-spacing: 0.18em;
+  font-weight: 600;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: var(--r);
-  padding: 3px 10px;
-  margin-bottom: 16px;
+  color: var(--muted);
+  border: 0;
+  padding: 0;
+  margin-bottom: 10px;
+  font-variant-numeric: tabular-nums;
 }
 header.hero h1 {
-  margin: 0 0 8px;
-  font-size: 29px;
-  line-height: 1.35;
-  letter-spacing: 0;
+  margin: 0 0 10px;
+  font-size: 31px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
   font-family: var(--font-head);
 }
-header.hero .sub { font-size: 15px; color: var(--muted); margin-bottom: 20px; }
+header.hero h1 .sub-line {
+  display: block;
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-top: 4px;
+}
+header.hero .sub {
+  font-size: 14.5px;
+  color: var(--muted);
+  margin-bottom: 20px;
+  letter-spacing: 0.01em;
+}
 .meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 26px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px 28px;
   font-size: 13px;
   color: var(--muted);
   border-top: 1px solid var(--line);
   padding-top: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.meta span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.meta .mlabel {
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--dim);
 }
 .meta b { color: var(--ink); font-weight: 600; }
 .theme-toggle {
   position: absolute;
-  top: 14px;
+  top: 18px;
   right: calc(var(--pad) + 12px);
   font-size: 11px;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--muted);
+  background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--r);
-  padding: 4px 10px;
+  padding: 5px 12px;
   cursor: pointer;
   user-select: none;
+  transition: border-color 120ms ease, color 120ms ease;
 }
 .theme-toggle:hover { color: var(--accent); border-color: var(--accent); }
 .theme-toggle b { color: var(--accent); font-weight: 700; }
@@ -189,86 +220,86 @@ header.hero .sub { font-size: 15px; color: var(--muted); margin-bottom: 20px; }
 /* ---- 4. 標題與章節標籤 --------------------------------------------------- */
 h2 {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 22px;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 21px;
   margin: 48px 0 16px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line-strong);
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid var(--line-strong);
   scroll-margin-top: 16px;
   font-family: var(--font-head);
+  font-variant-numeric: tabular-nums;
 }
 h2 .no {
   flex: 0 0 auto;
-  min-width: 34px;
-  height: 34px;
-  border-radius: var(--r);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent-ink);
-  font-size: 15px;
+  min-width: auto;
+  height: auto;
+  padding: 0;
+  background: transparent !important;
+  color: var(--accent);
+  font-size: 18px;
   font-weight: 700;
+  letter-spacing: 0.04em;
 }
 h2 .num { color: var(--accent); font-variant-numeric: tabular-nums; }
 h2 .side {
   margin-left: auto;
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+  background: transparent !important;
+  border: 1px solid var(--line);
   border-radius: var(--r);
-  padding: 3px 10px;
+  padding: 1px 8px;
   white-space: nowrap;
 }
-h2 .side.game { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
-h2 .side.dl { background: transparent; color: var(--ink); border: 1px solid var(--line-strong); }
-h2 .side.both { background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); }
+h2 .side.game, h2 .side.dl, h2 .side.both {
+  background: transparent;
+  color: var(--dim);
+  border-color: var(--line);
+}
 h3 {
-  font-size: 17.5px;
-  margin: 28px 0 10px;
+  font-size: 17px;
+  margin: 30px 0 10px;
   color: var(--ink);
   font-family: var(--font-head);
-  /* 小節錨點記號：61 個 h3 靠它掃讀（1px 硬邊語言裡的短橫槓） */
-  position: relative;
-  padding-left: 22px;
+  padding-left: 0;
   scroll-margin-top: 16px;
 }
-h3::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0.62em;
-  width: 14px;
-  height: 3px;
-  background: var(--accent);
+h4 {
+  font-size: 14.8px;
+  margin: 20px 0 6px;
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  scroll-margin-top: 16px;
 }
-h4 { font-size: 15.5px; margin: 20px 0 8px; color: var(--muted); scroll-margin-top: 16px; }
 /* 標題斷行平衡：CJK＋Latin 混排的長標題不留孤字尾 */
 h1, h2, h3 { text-wrap: balance; }
 
 /* ---- 5. 文字區塊 --------------------------------------------------------- */
-p { margin: 12px 0; }
-ul, ol { margin: 12px 0; padding-left: 24px; }
-li { margin: 5px 0; }
-/* 內文量尺：文字區塊 820px，表格／圖表／程式碼用滿欄寬 */
+p { margin: 11px 0; text-align: justify; text-justify: inter-ideograph; }
+ul, ol { margin: 10px 0 12px; padding-left: 22px; }
+li { margin: 5px 0; text-align: justify; text-justify: inter-ideograph; }
+/* 內文量尺：文字區塊 760px，表格／圖表／程式碼用滿欄寬 */
 p, ul, ol, .small, .src-label, .tbl-cap, .tbl-note,
 .note, .warn, .ok, .bug, .decide, .key, .callout { max-width: var(--measure); }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .small { font-size: 13px; color: var(--muted); }
 .src-label { font-size: 12px; color: var(--dim); font-style: italic; }
-hr { border: 0; border-top: 1px solid var(--line); margin: 26px 0; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 24px 0; }
 
-/* 行內程式碼 / 鍵盤標記 */
+/* 行內程式碼 / 鍵盤標記（去外框，改以極淡底色維持行內閱讀節奏） */
 .kbd, code {
   font-family: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
-  font-size: 12.8px;
+  font-size: 0.87em;
   color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--code-chip);
+  border: 0;
   border-radius: var(--r);
-  padding: 0 4px;
+  padding: 0.08em 0.34em;
   /* 長識別字（_minimax_tt 之類）不得撐開 CJK 內文量尺 */
   overflow-wrap: anywhere;
 }
@@ -357,20 +388,127 @@ pre.code .c { color: var(--dim); }
   text-transform: uppercase;
 }
 
-/* ---- 6. 卡片、提示框、公式面板 ------------------------------------------- */
+/* ---- 6. 卡片、提示框、公式面板、KPI 看板與流程條 --------------------------- */
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r);
-  padding: 20px 24px;
+  padding: 18px 22px;
   margin: 18px 0;
 }
+.lead {
+  max-width: none;
+  font-size: 16px;
+  color: var(--ink);
+  border-left: 2px solid var(--accent);
+  padding-left: 14px;
+  margin: 12px 0 18px;
+}
+/* 4 欄關鍵指標條（純細線分隔，非卡片盒） */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0;
+  margin: 18px 0 22px;
+  border-top: 1.5px solid var(--line-strong);
+  border-bottom: 1.5px solid var(--line-strong);
+}
+.kpi {
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--line);
+  padding: 12px 16px;
+}
+.kpi:last-child { border-right: 0; }
+.kpi .k-eyebrow {
+  font-size: 11px;
+  color: var(--dim);
+  margin-bottom: 3px;
+}
+.kpi .k-val {
+  font-family: var(--font-head);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 4px;
+}
+.kpi .k-label { font-size: 12.8px; font-weight: 600; color: var(--ink); }
+.kpi .k-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+.abstract-en {
+  font-size: 14.5px;
+  line-height: 1.72;
+  color: var(--muted);
+  border-left: 2px solid var(--line-strong);
+  padding-left: 14px;
+  margin: 12px 0 14px;
+  max-width: var(--measure);
+}
+
+/* 並排規格卡片（2 欄 / 3 欄） */
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+  margin: 16px 0;
+}
+.spec-grid.cols3 { grid-template-columns: repeat(3, 1fr); }
+.spec-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 14px 16px;
+  font-size: 13.8px;
+  line-height: 1.65;
+}
+.spec-card .sc-eyebrow {
+  font-size: 10.5px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--accent);
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.spec-card.teal .sc-eyebrow { color: var(--teal); }
+.spec-card h4 { margin: 0 0 6px; font-size: 15px; color: var(--ink); }
+.spec-card p { margin: 4px 0; font-size: 13.5px; color: var(--muted); }
+.spec-card ul { margin: 6px 0 0; padding-left: 18px; }
+.spec-card li { margin: 3px 0; font-size: 13.5px; }
+
+/* 流程步驟條（橫向四步） */
+.flow {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin: 16px 0 18px;
+}
+.flow-step {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.flow-step .fs-no {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.flow-step b { display: block; font-size: 13.8px; color: var(--ink); margin-bottom: 3px; }
+.flow-step span { color: var(--muted); font-size: 12.2px; line-height: 1.45; display: block; }
+
 .note, .warn, .ok, .bug, .decide, .key, .callout {
   background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--line-strong);
-  border-radius: var(--r);
-  padding: 12px 16px;
+  border: 0;
+  border-left: 2.5px solid var(--line-strong);
+  border-radius: 0;
+  padding: 10px 16px;
   margin: 14px 0;
   font-size: 14px;
 }
@@ -388,8 +526,8 @@ pre.code .c { color: var(--dim); }
   border: 1px solid var(--line);
   border-left: 3px solid var(--accent);
   border-radius: var(--r);
-  padding: 10px 16px;
-  margin: 14px 0;
+  padding: 12px 18px;
+  margin: 16px 0;
   overflow-x: auto;
 }
 .formula { text-align: center; }
@@ -400,27 +538,32 @@ pre.code .c { color: var(--dim); }
 mjx-container svg { fill: currentColor; }
 #mathwarn { display: none; }
 
-/* ---- 7. 表格 ------------------------------------------------------------- */
+/* ---- 7. 表格（booktabs 橫線排版）---------------------------------------- */
 table {
   width: 100%;
   border-collapse: collapse;
-  margin: 14px 0;
+  margin: 14px 0 18px;
   font-size: 13.5px;
-  background: var(--surface);
+  background: transparent;
+  border-top: 1.5px solid var(--line-strong);
+  border-bottom: 1.5px solid var(--line-strong);
 }
 th, td {
-  border: 1px solid var(--line);
-  padding: 8px 11px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  padding: 7px 10px;
   text-align: left;
   vertical-align: top;
 }
 th {
-  background: var(--panel);
-  color: var(--accent);
+  background: transparent;
+  color: var(--ink);
   font-weight: 700;
-  text-transform: uppercase;
+  font-size: 12.8px;
+  border-bottom: 1.5px solid var(--line-strong);
   white-space: nowrap;
 }
+tbody tr:last-child td { border-bottom: 0; }
 tbody tr:nth-child(even) { background: var(--surface-2); }
 /* 螢幕上的逐列掃讀輔助（列印由第 14 節強制透明） */
 tbody tr { transition: background 80ms linear; }
@@ -437,32 +580,52 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .tbl-note { font-size: 12.5px; color: var(--muted); margin: 6px 0 14px; }
 .chart-wrap .cap b { color: var(--ink); font-weight: 700; }
-#figlist ol { columns: 2; column-gap: 34px; }
-#figlist li { break-inside: avoid; font-size: 14px; }
-#figlist h3 {
-  margin: 18px 0 6px;
-  font-size: 14px;
+#figlist {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 14px 0 16px;
+  margin: 16px 0 22px;
+}
+#figlist h2 {
+  margin: 0 0 8px;
+  border: 0;
+  padding: 0;
+  font-size: 13px;
   color: var(--muted);
   letter-spacing: 0.12em;
-  text-transform: uppercase;
+}
+#figlist ol { columns: 2; column-gap: 34px; margin: 6px 0 4px; padding-left: 20px; }
+#figlist li { break-inside: avoid; font-size: 13.5px; margin: 3px 0; text-align: left; }
+#figlist h3 {
+  margin: 12px 0 4px;
+  padding-left: 0;
+  font-size: 12px;
+  color: var(--dim);
+  letter-spacing: 0.08em;
+  border-bottom: 1px solid var(--line-soft);
+  padding-bottom: 3px;
 }
 
 /* ---- 8. 目錄 ------------------------------------------------------------- */
 .toc, nav.toc {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  padding: 20px 24px;
-  margin: 26px 0 10px;
+  background: transparent;
+  border: 0;
+  border-top: 1.5px solid var(--line-strong);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 14px 0 16px;
+  margin: 20px 0 16px;
 }
 .toc h2, nav.toc h2 {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   border: 0;
   padding: 0;
-  font-size: 16px;
+  font-size: 13px;
   color: var(--muted);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  letter-spacing: 0.12em;
 }
 .toc ol, nav.toc ol {
   margin: 0;
@@ -471,7 +634,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   column-gap: 34px;
   font-size: 14px;
 }
-.toc li { break-inside: avoid; }
+.toc li { break-inside: avoid; margin: 4px 0; text-align: left; }
+.toc a, #figlist a { color: var(--ink); font-weight: 500; }
+.toc a:hover, #figlist a:hover { color: var(--accent); }
 
 /* ---- 9. 圖表容器 --------------------------------------------------------- */
 .chart-wrap {
@@ -490,7 +655,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   gap: 18px;
   margin: 18px 0;
 }
-.grid2 .chart-wrap { margin: 0; }
+.grid2 .chart-wrap { margin: 0; display: flex; flex-direction: column; }
+.grid2 .chart-wrap canvas,
+.grid2 .chart-wrap svg.chart-svg { margin-top: auto; }
+#a4 ~ table a, table a { overflow-wrap: anywhere; }
+#tbl12 + table td:nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* ---- 10. 架構圖（技術報告） --------------------------------------------- */
 .arch {
@@ -562,17 +731,23 @@ footer {
 
 /* ---- 13. 響應式 ---------------------------------------------------------- */
 @media (max-width: 820px) {
-  .grid2 { grid-template-columns: 1fr; }
+  .grid2, .spec-grid, .spec-grid.cols3 { grid-template-columns: 1fr; }
+  .kpi-grid, .flow { grid-template-columns: repeat(2, 1fr); }
   .toc ol, nav.toc ol { columns: 1; }
   #figlist ol { columns: 1; }
-  header.hero { padding: 34px 24px 24px; }
+  header.hero { padding: 34px var(--pad) 24px; }
   header.hero h1 { font-size: 24px; }
+  header.hero h1 .sub-line { font-size: 17px; }
   .page { --pad: 18px; padding: 0 var(--pad) 70px; }
-  .theme-toggle { top: 10px; right: calc(var(--pad) + 8px); }
+  .theme-toggle { top: 14px; right: calc(var(--pad) + 8px); }
+}
+@media (max-width: 520px) {
+  .meta, .kpi-grid, .flow { grid-template-columns: 1fr; }
 }
 
 /* ---- 14. 列印：一律走紙本淺色 ------------------------------------------- */
 @media print {
+  :root, html, body { --bg: #ffffff; background: #ffffff; color: #000000; }
   .theme-toggle, .theme-switch { display: none !important; }
   /* 列印時不留水平捲軸：公式已由 .math-svg{max-width:100%} 縮放進欄寬 */
   .eq, .formula, .math-display, .chart-wrap { overflow: visible !important; }
@@ -583,11 +758,21 @@ footer {
     --accent: #000000; --accent-ink: #ffffff;
     --danger: #8a1c1c; --teal: #0f766e; --link: #000000;
     --code-bg: #f5f4f0; --code-ink: #000000;
+    --code-chip: rgba(15, 23, 42, 0.055);
     --font-head: "Noto Serif TC", "PMingLiU", "Georgia", "Times New Roman", serif;
     --chip-game: var(--accent); --chip-dl: var(--accent); --chip-both: var(--accent);
     max-width: none;
   }
-  header.hero { background: #ffffff; border-bottom: 1px solid #9a958a; }
+  header.hero { background: #ffffff; border: 0; border-top: 2px solid #16181d; border-bottom: 1px solid #9a958a; }
+  /* 列印 A4 寬度約 718px（低於 820px 斷點），顯式維持雙欄目錄／圖表清單與 4 欄指標條 */
+  .meta { grid-template-columns: repeat(2, 1fr); gap: 6px 18px; }
+  .toc ol, nav.toc ol, #figlist ol { columns: 2; column-gap: 24px; }
+  .kpi-grid { grid-template-columns: repeat(4, 1fr); gap: 0; margin: 8px 0 12px; }
+  .kpi { background: transparent; border-color: #d8d5cc; }
+  .kpi .k-val { font-size: 18px; }
+  .codecap { break-after: avoid; }
+  nav.toc, #figlist { background: transparent; }
+  nav.toc a, #figlist a { text-decoration: none; }
   .page { --pad: 0; }
   .page tbody tr:nth-child(even), .page th { background: transparent; }
   /* 紙本程式碼：轉灰階但保留語法區辨（不要一片黑） */

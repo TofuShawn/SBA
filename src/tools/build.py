@@ -183,8 +183,10 @@ def main():
     # a static link so the DLL carries its own libgcc/pthread runtime.
     target_windows = (cc[0] == "wsl") or sys.platform == "win32"
     extra = []
+    link_extra = []
     if not target_windows:
         extra.append("-D__stdcall=")
+        link_extra.append("-lm")
     elif cc[0] != "wsl":
         extra.append("-static")
     for src in SOURCES:
@@ -210,7 +212,7 @@ def main():
     obj_paths = [
         (wsl_path(os.path.join(BIN, o)) if cc[0] == "wsl" else os.path.join(BIN, o)) for o in objs
     ]
-    cmd = cc + ["-O2", "-shared", "-o", out] + extra + obj_paths
+    cmd = cc + ["-O2", "-shared", "-o", out] + extra + obj_paths + link_extra
     print("linking:", " ".join(cmd))
     r = subprocess.run(cmd, capture_output=True, text=True)
     # The .o files have no second reader: this build is always full, never

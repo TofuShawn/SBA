@@ -9,10 +9,21 @@
 *.woff2 binary
 *.pdf binary
 *.dll binary
+*.so binary
+*.spv binary
 *.pt binary
 *.bin binary
 
-# The release zip (git archive in release.yml) ships the runtime, not the
-# paper trail: the decision log, release notes, tutorials and the technical
-# report live in the repository, not in a user's install folder.
+# The release zip/tarball (git archive in release.yml) ships the runtime +
+# GPLv3 corresponding source, not repo/CI/editor/dev clutter.
+.editorconfig export-ignore
+.gitattributes export-ignore
+.github/ export-ignore
+.gitignore export-ignore
+.gitmessage export-ignore
+CONTRIBUTING.md export-ignore
+dev.py export-ignore
 docs/ export-ignore
+pyproject.toml export-ignore
+requirements-dev.txt export-ignore
+tests/ export-ignore

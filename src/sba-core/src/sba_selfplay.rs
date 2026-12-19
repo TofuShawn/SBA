@@ -8,16 +8,38 @@
 //! Exit codes: 0 ok, 2 bad --game-type, 3 weights failure, 4 game/record failure.
 //! RAW LOGITS contract: the worker replies with raw logits; softmax is in search.
 
-use clap::Parser;
+use clap::{ArgAction, Parser, ValueEnum};
 use rand::SeedableRng;
+use sba_core::c_engines::CSearchOpts;
 use sba_core::net::{infer_arch, AzNet};
 use sba_core::{default_device, search, worker, DefaultBackend};
 use sha2::{Digest, Sha256};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Mode {
+    Network,
+    PureMcts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ValueTargetArg {
+    RootMean,
+    Terminal,
+}
+
+impl From<ValueTargetArg> for search::ValueTarget {
+    fn from(arg: ValueTargetArg) -> Self {
+        match arg {
+            ValueTargetArg::RootMean => search::ValueTarget::RootMean,
+            ValueTargetArg::Terminal => search::ValueTarget::Terminal,
+        }
+    }
+}
+
 #[derive(Parser)]
 struct Args {
     #[arg(long)]
-    weights: std::path::PathBuf,
+    weights: Option<std::path::PathBuf>,
     #[arg(long)]
     out: std::path::PathBuf,
     #[arg(long)]
@@ -37,6 +59,10 @@ struct Args {
     start_idx: usize,
     #[arg(long, default_value = "ultimate")]
     game_type: String,
+    #[arg(long, value_enum, default_value_t = Mode::Network)]
+    mode: Mode,
+    #[arg(long, value_enum, default_value_t = ValueTargetArg::RootMean)]
+    value_target: ValueTargetArg,
     #[arg(long, default_value_t = 1.5)]
     c_puct: f32,
     #[arg(long, default_value_t = 0.25)]
@@ -47,6 +73,20 @@ struct Args {
     temp_end: f32,
     #[arg(long, default_value_t = 0.05)]
     temp_min: f32,
+    /// Per-ply exploration cutoff: sample at temp=1.0 for ply < temp_moves,
+    /// then temp_min (0 keeps legacy per-game temp_start->temp_end).
+    #[arg(long, default_value_t = 0)]
+    temp_moves: usize,
+    #[arg(long, default_value_t = 1.4)]
+    uct_c: f64,
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    dynamic_uct: bool,
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    rollout_heuristic: bool,
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
+    symmetry: bool,
+    #[arg(long, default_value_t = false, action = ArgAction::Set)]
+    use_pattern: bool,
 }
 
 /// One JSONL line on stdout (serde_json values never contain newlines;
@@ -85,14 +125,69 @@ fn main() {
         );
         std::process::exit(2);
     }
-    let weights_bytes = match std::fs::read(&args.weights) {
+    let value_target: search::ValueTarget = args.value_target.into();
+    let started = std::time::Instant::now();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let total_moves = std::sync::atomic::AtomicUsize::new(0);
+
+    if args.mode == Mode::PureMcts {
+        let c_opts = CSearchOpts {
+            uct_c: args.uct_c,
+            dynamic_uct: i32::from(args.dynamic_uct),
+            rollout_heuristic: i32::from(args.rollout_heuristic),
+            micro_tablebase: 1,
+            symmetry: i32::from(args.symmetry),
+            use_pattern: i32::from(args.use_pattern),
+        };
+        let weights_sha = String::from("pure-mcts");
+        event(serde_json::json!({
+            "type": "start", "games": args.games, "threads": args.threads,
+            "sims": args.sims, "seed_base": args.seed_base,
+            "start_idx": args.start_idx,
+            "mode": "pure-mcts",
+            "device": "cpu-c-mcts",
+            "weights_sha": weights_sha,
+        }));
+        run_threads(
+            &args,
+            &next,
+            &done,
+            &total_moves,
+            &started,
+            &weights_sha,
+            None,
+            |temp, rng| {
+                search::play_game_pure_mcts_with_schedule(
+                    sba_game::SbaGame::fresh(),
+                    args.sims,
+                    &c_opts,
+                    temp,
+                    args.temp_moves,
+                    args.temp_min,
+                    value_target,
+                    rng,
+                )
+            },
+        );
+        return;
+    }
+
+    let weights_path = args.weights.as_ref().unwrap_or_else(|| {
+        eprintln!("--weights is required when --mode network");
+        std::process::exit(2);
+    });
+    let weights_bytes = match std::fs::read(weights_path) {
         Ok(b) => b,
         Err(e) => fail(
             3,
-            &format!("cannot read weights {}: {e}", args.weights.display()),
+            &format!("cannot read weights {}: {e}", weights_path.display()),
         ),
     };
-    let weights_sha = format!("{:x}", Sha256::digest(&weights_bytes));
+    let weights_sha: String = Sha256::digest(&weights_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let device = default_device();
     // capture the device string BEFORE worker::spawn moves the device into
     // the worker thread — the start event reports the real device
@@ -125,17 +220,46 @@ fn main() {
         // semantics, so play_game gets it as-is
         batch_size: search::DEFAULT_BATCH_SIZE,
     };
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    let total_moves = std::sync::atomic::AtomicUsize::new(0);
-    let started = std::time::Instant::now();
-    // shared state the game threads borrow (copies of shared references)
-    let (next, done, total_moves) = (&next, &done, &total_moves);
-    let (args, limits, out, weights_sha, started, stats) =
-        (&args, &limits, &args.out, &weights_sha, &started, &stats);
+    run_threads(
+        &args,
+        &next,
+        &done,
+        &total_moves,
+        &started,
+        &weights_sha,
+        Some(&stats),
+        |temp, rng| {
+            let mut h = handle.clone();
+            search::play_game_with_schedule(
+                sba_game::SbaGame::fresh(),
+                &mut h,
+                &limits,
+                temp,
+                args.temp_moves,
+                args.temp_min,
+                value_target,
+                rng,
+            )
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_threads<F>(
+    args: &Args,
+    next: &std::sync::atomic::AtomicUsize,
+    done: &std::sync::atomic::AtomicUsize,
+    total_moves: &std::sync::atomic::AtomicUsize,
+    started: &std::time::Instant,
+    weights_sha: &str,
+    stats: Option<&worker::WorkerStats>,
+    play_one: F,
+) where
+    F: Fn(f32, &mut rand::rngs::StdRng) -> Result<search::GameOutcome, String> + Sync,
+{
+    let play_one = &play_one;
     std::thread::scope(|s| {
         for _ in 0..args.threads.min(args.games) {
-            let mut handle = handle.clone();
             s.spawn(move || loop {
                 let idx = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if idx >= args.games {
@@ -149,23 +273,17 @@ fn main() {
                 let temp =
                     (args.temp_start + (args.temp_end - args.temp_start) * frac).max(args.temp_min);
                 let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-                let game = search::play_game(
-                    sba_game::SbaGame::fresh(),
-                    &mut handle,
-                    limits,
-                    temp,
-                    &mut rng,
-                )
-                .unwrap_or_else(|e| fail(4, &format!("game {idx} failed: {e}")));
+                let game = play_one(temp, &mut rng)
+                    .unwrap_or_else(|e| fail(4, &format!("game {idx} failed: {e}")));
                 let mut rec = game.record;
                 rec.meta.seed = seed;
                 rec.meta.result = game.result.clone();
-                rec.meta.weights_sha = weights_sha.clone();
+                rec.meta.weights_sha = weights_sha.to_string();
                 let rec_idx = args
                     .start_idx
                     .checked_add(idx)
                     .unwrap_or_else(|| fail(4, "record index overflow"));
-                rec.write(out, rec_idx)
+                rec.write(&args.out, rec_idx)
                     .unwrap_or_else(|e| fail(4, &format!("record write failed: {e}")));
                 total_moves.fetch_add(rec.moves(), std::sync::atomic::Ordering::SeqCst);
                 let d = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -174,9 +292,9 @@ fn main() {
                     "result": game.result, "temp": temp,
                     "elapsed_s": started.elapsed().as_secs_f64(),
                 }));
-                if d % 8 == 0 {
-                    let batches = stats.batches.load(std::sync::atomic::Ordering::Relaxed);
-                    let rows = stats.real_rows.load(std::sync::atomic::Ordering::Relaxed);
+                if let (true, Some(st)) = (d.is_multiple_of(8), stats) {
+                    let batches = st.batches.load(std::sync::atomic::Ordering::Relaxed);
+                    let rows = st.real_rows.load(std::sync::atomic::Ordering::Relaxed);
                     let fill = if batches > 0 {
                         rows as f64 / (batches as f64 * 256.0)
                     } else {
