@@ -73,3 +73,15 @@ def test_root_value_weighted_mean():
     net = alphazero.AZNet(3, channels=8, blocks=1).to(alphazero.DEVICE)
     root, _ = alphazero.mcts_search(g, net, budget=32, batch_size=8)
     assert alphazero._root_value(root) > 0.5
+
+
+def test_self_play_target_is_unsharpened_at_low_temp():
+    """Sampling temp sharpens move choice only; stored policy target stays raw N / sum N."""
+    from core.game import NormalGame
+
+    net = alphazero.AZNet(3, channels=8, blocks=1).to(alphazero.DEVICE).eval()
+    _states, targets, _zs = alphazero.self_play_game(NormalGame, net, sims=32, temp=0.0)
+    assert targets
+    # With temp=0.0, a sharpened target would be exact one-hot (max == 1.0).
+    assert any(float(t.max()) < 0.99 for t in targets)
+    assert all(abs(float(t.sum()) - 1.0) < 1e-5 for t in targets)

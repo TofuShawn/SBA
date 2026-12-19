@@ -185,12 +185,17 @@ pub fn play_game_with_target(
                 "search_position returned empty counts for non-terminal state",
             ));
         }
-        let target = distribution(&counts, temp);
+        let target = distribution(&counts, 1.0);
+        let sample_p = if (temp - 1.0).abs() < 1e-6 {
+            target.clone()
+        } else {
+            distribution(&counts, temp)
+        };
         movers.push(st.current_player());
         states.extend_from_slice(&st.planes());
         policy.extend_from_slice(&target);
         values.push(zt);
-        let k = sample_move_from_target(&counts, &target, rng);
+        let k = sample_move_from_target(&counts, &sample_p, rng);
         if st.apply(k / 9, k % 9) != OK {
             return Err(format!("search selected illegal move {k}"));
         }
@@ -246,12 +251,17 @@ pub fn play_game_pure_mcts(
         } else {
             0.0
         };
-        let target = distribution(&counts, temp);
+        let target = distribution(&counts, 1.0);
+        let sample_p = if (temp - 1.0).abs() < 1e-6 {
+            target.clone()
+        } else {
+            distribution(&counts, temp)
+        };
         movers.push(st.current_player());
         states.extend_from_slice(&st.planes());
         policy.extend_from_slice(&target);
         values.push(zt);
-        let k = sample_move_from_target(&counts, &target, rng);
+        let k = sample_move_from_target(&counts, &sample_p, rng);
         if st.apply(k / 9, k % 9) != OK {
             return Err(format!("C mcts selected illegal move {k}"));
         }
@@ -346,5 +356,30 @@ mod tests {
         for zv in &rt.z {
             assert!(*zv == 1.0 || *zv == -1.0 || *zv == 0.0);
         }
+    }
+
+    #[test]
+    fn policy_target_ignores_low_sampling_temp() {
+        // Low sampling temperature sharpens move selection, never the stored
+        // policy training target (raw visit proportions N / sum N).
+        let opts = CSearchOpts::default();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let rec = play_game_pure_mcts(
+            SbaGame::fresh(),
+            64,
+            &opts,
+            0.05,
+            ValueTarget::RootMean,
+            &mut rng,
+        )
+        .unwrap()
+        .record;
+        let first_pol = &rec.policy[..81];
+        let nonzero = first_pol.iter().filter(|&&p| p > 0.01).count();
+        let max_p = first_pol.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            nonzero >= 2 && max_p < 0.99,
+            "expected soft visit-proportion target at temp=0.05, got nonzero={nonzero}, max_p={max_p}"
+        );
     }
 }

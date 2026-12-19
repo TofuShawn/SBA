@@ -589,6 +589,8 @@ class _TrainingCsv:
         "eval_d",
         "eval_l",
         "ckpt",
+        "loss_p",
+        "loss_v",
     ]
 
     def __init__(self, path, resume=False):
@@ -603,7 +605,20 @@ class _TrainingCsv:
         if not self._append:
             self._w.writerow(self.HEADER)
 
-    def write(self, stage, game, elapsed_s, lr, loss, positions, temp, ev=None, ckpt=""):
+    def write(
+        self,
+        stage,
+        game,
+        elapsed_s,
+        lr,
+        loss,
+        positions,
+        temp,
+        ev=None,
+        ckpt="",
+        loss_p=None,
+        loss_v=None,
+    ):
         self._w.writerow(
             [
                 stage,
@@ -617,6 +632,8 @@ class _TrainingCsv:
                 ev[1] if ev else "",
                 ev[2] if ev else "",
                 ckpt,
+                "" if loss_p is None else f"{loss_p:.4f}",
+                "" if loss_v is None else f"{loss_v:.4f}",
             ]
         )
         self._f.flush()
@@ -730,20 +747,23 @@ def self_play_game(
         value = _root_value(root)
         n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
         n = n + 1e-8
+        # Standard AlphaZero: train on raw visit proportions (temp=1.0); apply
+        # sampling temperature ONLY when selecting the move to play.
+        target_p = n / n.sum()
         if temp > 0.01:
-            p = n ** (1.0 / temp)
+            sample_p = n ** (1.0 / temp)
+            sample_p = sample_p / sample_p.sum()
         else:
-            p = np.zeros_like(n)
-            p[int(np.argmax(n))] = 1.0
-        p = p / p.sum()
+            sample_p = np.zeros_like(n)
+            sample_p[int(np.argmax(n))] = 1.0
         states.append(encode(game))
         target = np.zeros(size_of(game) ** 2, dtype=np.float32)
-        for mv, pr in zip(legal, p, strict=False):
+        for mv, pr in zip(legal, target_p, strict=False):
             target[move_index(game, mv)] = pr
         targets.append(target)
         players.append(game.current)
         values.append(value)
-        idx = int(np.random.choice(len(legal), p=p))
+        idx = int(np.random.choice(len(legal), p=sample_p))
         apply_move(game, legal[idx])
     result = game.result()
     if value_target == "root_mean":
@@ -843,11 +863,13 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
     """
     model.train()
     total_loss = 0.0
+    total_lp = 0.0
+    total_lv = 0.0
     weights = np.array([len(g[0]) for g in replay], dtype=np.float64)
     w_sum = weights.sum()
     if w_sum <= 0:
         model.eval()
-        return 0.0
+        return 0.0, 0.0, 0.0
     probs = weights / w_sum
     n_games = len(replay)
     for _ in range(steps_per_game):
@@ -883,9 +905,13 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
         loss_v = F.mse_loss(pred_v[:, 0], z)
         (loss_p + loss_v).backward()
         optimizer.step()
-        total_loss += float((loss_p + loss_v).detach())
+        lp = float(loss_p.detach())
+        lv = float(loss_v.detach())
+        total_lp += lp
+        total_lv += lv
+        total_loss += lp + lv
     model.eval()
-    return total_loss
+    return total_loss, total_lp, total_lv
 
 
 def _absorb_records(replay, records, *, replay_cap):
@@ -1135,7 +1161,7 @@ def train(cfg, ctx=None, hooks=None):
         positions_total += _absorb_records(replay, records, replay_cap=replay_cap)
         # Linear LR annealing: full rate early, a 5x drop by the final game.
         optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - it / games)
-        total_loss = _optimize_step(
+        total_loss, total_lp, total_lv = _optimize_step(
             model, optimizer, replay, steps_per_game, augment, size, policy_loss
         )
         ckpt_at = ""
@@ -1164,7 +1190,7 @@ def train(cfg, ctx=None, hooks=None):
             w, d, loss = ev
             if not quiet:
                 line = (
-                    "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f"
+                    "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f (p=%.3f v=%.3f)"
                     " - %.0fs - AZ@100 vs %s@%d"
                     % (
                         it,
@@ -1173,6 +1199,8 @@ def train(cfg, ctx=None, hooks=None):
                         d,
                         loss,
                         total_loss / steps_per_game,
+                        total_lp / steps_per_game,
+                        total_lv / steps_per_game,
                         el,
                         eval_ai,
                         eval_sims,
@@ -1182,7 +1210,7 @@ def train(cfg, ctx=None, hooks=None):
                     progress.console.print(line)
                 else:
                     print(
-                        "[%s] game %d/%d  win=%d draw=%d loss=%d  loss=%.3f  (%.0fs)"
+                        "[%s] game %d/%d  win=%d draw=%d loss=%d  loss=%.3f (p=%.3f v=%.3f)  (%.0fs)"
                         "  [eval: AZ@100 vs %s@%d]"
                         % (
                             game_type,
@@ -1192,6 +1220,8 @@ def train(cfg, ctx=None, hooks=None):
                             d,
                             loss,
                             total_loss / steps_per_game,
+                            total_lp / steps_per_game,
+                            total_lv / steps_per_game,
                             el,
                             eval_ai,
                             eval_sims,
@@ -1209,6 +1239,8 @@ def train(cfg, ctx=None, hooks=None):
                 temp,
                 ev,
                 ckpt_at,
+                loss_p=total_lp / steps_per_game,
+                loss_v=total_lv / steps_per_game,
             )
 
         if progress:
@@ -1222,6 +1254,8 @@ def train(cfg, ctx=None, hooks=None):
                     "stage": stage,
                     "lr": optimizer.param_groups[0]["lr"],
                     "loss": total_loss / steps_per_game,
+                    "loss_p": total_lp / steps_per_game,
+                    "loss_v": total_lv / steps_per_game,
                     "positions": positions_total,
                     "temp": temp,
                     "eval": ev,
@@ -1636,7 +1670,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                     else:
                         replay.pop(0)
                 optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - done / games)
-                total_loss = _optimize_step(
+                total_loss, total_lp, total_lv = _optimize_step(
                     model, optimizer, replay, steps_per_game, augment, size, policy_loss
                 )
                 ckpt_at = ""
@@ -1663,20 +1697,27 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                     ev = evaluate()
                     w, d, loss = ev
                     if not quiet:
-                        line = "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f - %.0fs" % (
-                            done,
-                            games,
-                            w,
-                            d,
-                            loss,
-                            total_loss / steps_per_game,
-                            el,
+                        line = (
+                            "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f "
+                            "(p=%.3f v=%.3f) - %.0fs"
+                            % (
+                                done,
+                                games,
+                                w,
+                                d,
+                                loss,
+                                total_loss / steps_per_game,
+                                total_lp / steps_per_game,
+                                total_lv / steps_per_game,
+                                el,
+                            )
                         )
                         if progress:
                             progress.console.print(line)
                         else:
                             print(
-                                "[%s] game %d/%d  win=%d draw=%d loss=%d  loss=%.3f  (%.0fs)"
+                                "[%s] game %d/%d  win=%d draw=%d loss=%d  "
+                                "loss=%.3f (p=%.3f v=%.3f)  (%.0fs)"
                                 % (
                                     game_type,
                                     done,
@@ -1685,6 +1726,8 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                                     d,
                                     loss,
                                     total_loss / steps_per_game,
+                                    total_lp / steps_per_game,
+                                    total_lv / steps_per_game,
                                     el,
                                 ),
                                 flush=True,
@@ -1702,6 +1745,8 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                         temp_at_game(idx - 1, games),
                         ev,
                         ckpt_at,
+                        loss_p=total_lp / steps_per_game,
+                        loss_v=total_lv / steps_per_game,
                     )
                 if on_event:
                     on_event(
@@ -1712,6 +1757,8 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                             "stage": stage,
                             "lr": optimizer.param_groups[0]["lr"],
                             "loss": total_loss / steps_per_game,
+                            "loss_p": total_lp / steps_per_game,
+                            "loss_v": total_lv / steps_per_game,
                             "positions": pos_total,
                             "temp": temp_at_game(idx - 1, games),
                             "eval": ev,
