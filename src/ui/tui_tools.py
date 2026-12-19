@@ -161,11 +161,16 @@ class BenchTUI(App):
         with _Page(id="page-params", classes="page-visible"):
             yield Static("[bold]BENCH // 引擎對戰[/bold]")
             yield Select(
-                engines, value=self._cfg["ai_a"] or "MCTS", prompt="引擎 A / Engine A", id="ai-a"
+                engines,
+                value=self._cfg["ai_a"] or "MCTS",
+                allow_blank=False,
+                prompt="引擎 A / Engine A",
+                id="ai-a",
             )
             yield Select(
                 engines,
                 value=self._cfg["ai_b"] or "MCTS+GRAVE",
+                allow_blank=False,
                 prompt="引擎 B / Engine B",
                 id="ai-b",
             )
@@ -179,6 +184,7 @@ class BenchTUI(App):
             yield Select(
                 [("ultimate", "ultimate"), ("normal", "normal")],
                 value=self._cfg["game_type"],
+                allow_blank=False,
                 prompt="棋盤 / Board",
                 id="board",
             )
@@ -189,6 +195,7 @@ class BenchTUI(App):
             yield Select(
                 [(d, d) for d in depths],
                 value=cur_depth,
+                allow_blank=False,
                 prompt="Minimax 深度 / depth",
                 id="depth",
             )
@@ -230,7 +237,7 @@ class BenchTUI(App):
         try:
             from session.SBA import bench
 
-            bench(
+            rc = bench(
                 games=cfg["games"],
                 iterations=cfg["iterations"],
                 game_type=cfg["game_type"],
@@ -244,7 +251,10 @@ class BenchTUI(App):
         except Exception:
             self.call_from_thread(self._worker_error, "bench", traceback.format_exc())
         else:
-            self.call_from_thread(self._finish)
+            if rc:
+                self.call_from_thread(self._finish_failed, rc)
+            else:
+                self.call_from_thread(self._finish)
 
     def _on_game(self, ev):
         self.action_show_run()
@@ -284,18 +294,25 @@ class BenchTUI(App):
         if self._auto_exit:
             self.exit()
 
+    def _finish_failed(self, rc):
+        self._busy = False
+        self.query_one("#log", RichLog).write(f"[bold red]bench failed (exit {rc})[/bold red]")
+        if self._auto_exit:
+            self.exit()
+
     def on_select_changed(self, event: Select.Changed):
         """Board switch rebuilds the engine menus (D65 capability matrix:
         the MCTS family has no Normal backend)."""
-        if event.select.id != "board":
+        if event.select.id != "board" or event.value not in ("ultimate", "normal"):
             return
         opts = [(label, key) for key, label in ai_options_annotated(event.value).items()]
+        valid_keys = {key for _label, key in opts}
         fallbacks = {"ultimate": ("MCTS", "MCTS+GRAVE"), "normal": ("Minimax", "Minimax Pro")}[
             event.value
         ]
         for sel_id, fallback in (("#ai-a", fallbacks[0]), ("#ai-b", fallbacks[1])):
             sel = self.query_one(sel_id, Select)
-            cur = sel.value if sel.value in dict(opts) else fallback
+            cur = sel.value if sel.value in valid_keys else fallback
             sel.set_options(opts)
             sel.value = cur
 

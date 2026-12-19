@@ -170,3 +170,26 @@ def test_switch_page_after_fade_finishes_does_not_crash(monkeypatch):
         assert win.stack.currentWidget() is win.menu_page
     finally:
         win.close()
+
+
+def test_stale_analysis_result_resets_busy_and_drains_pending(monkeypatch):
+    """Regression: a stale worker result (gen != self.gen) must still clear
+    analysis_busy and trigger any queued analysis_pending instead of deadlocking."""
+    _qapp()
+    from ui import qtui
+
+    win = qtui.MainWindow()
+    try:
+        gp = win.game_page
+        gp.game_id = 1
+        gp.gen = 2
+        gp.analysis_busy = True
+        gp.analysis_pending = True
+        triggered = []
+        monkeypatch.setattr(gp, "trigger_analysis", lambda: triggered.append(True))
+        gp.on_analysis_done([], (0.5, 0.0, 0.5), gen=1, step=0, gid=1)
+        assert gp.analysis_busy is False
+        assert gp.analysis_pending is False
+        assert triggered == [True]
+    finally:
+        win.close()

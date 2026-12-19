@@ -2962,17 +2962,16 @@ class GamePage(EndfieldPage):
         worker.start()
 
     def on_analysis_done(self, items, rates, gen, step, gid):
-        if gid != self.game_id or gen != self.gen:
-            return
         self.analysis_busy = False
         self._set_scanning(False)
-        s = self.session or {}
-        history = s.get("history", [])
-        if 0 <= step < len(history) and history[step] is None:
-            history[step] = tuple(rates)
-            self._render_history()
-        if self.session.get("assistant_enabled", True):
-            self.render_analysis(items, rates)
+        if gid == self.game_id and gen == self.gen:
+            s = self.session or {}
+            history = s.get("history", [])
+            if 0 <= step < len(history) and history[step] is None:
+                history[step] = tuple(rates)
+                self._render_history()
+            if self.session.get("assistant_enabled", True):
+                self.render_analysis(items, rates)
         if self.analysis_pending:
             self.analysis_pending = False
             self.trigger_analysis()
