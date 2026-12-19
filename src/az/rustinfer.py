@@ -22,6 +22,7 @@ from config import MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, ROOT, cfg_engine
 _MODEL_STEMS = {"normal": "az_normal", "ultimate": "az_ultimate"}
 _READY_TIMEOUT = 30.0
 _REQ_TIMEOUT = 120.0
+_STDERR_KEEP = 8192
 _STDOUT_EOF = object()
 
 _CLIENT_LOCK = threading.Lock()
@@ -69,17 +70,14 @@ def _board_payload(game):
     }
 
 
-def _readline_with_timeout(proc, line_q, timeout):
+def _readline_with_timeout(proc, line_q, timeout, stderr_tail_fn=None):
     try:
         item = line_q.get(timeout=timeout)
     except queue.Empty as exc:
         raise RuntimeError(f"Rust inference server timed out after {timeout:.0f}s") from exc
     if item is _STDOUT_EOF:
         rc = proc.poll()
-        stderr = ""
-        if proc.stderr is not None:
-            with contextlib.suppress(OSError, ValueError):
-                stderr = proc.stderr.read().strip()[-400:]
+        stderr = stderr_tail_fn() if stderr_tail_fn is not None else ""
         detail = f" ({stderr})" if stderr else ""
         raise RuntimeError(f"Rust inference server exited unexpectedly (rc={rc}){detail}")
     return item
@@ -103,14 +101,21 @@ class RustInferClient:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
         )
         self._lines = queue.Queue()
+        self._stderr_buf = ""
+        self._stderr_lock = threading.Lock()
         self._reader = threading.Thread(
             target=self._pump_stdout, name="sba-infer-stdout", daemon=True
         )
+        self._drainer = threading.Thread(
+            target=self._drain_stderr, name="sba-infer-stderr", daemon=True
+        )
         self._reader.start()
+        self._drainer.start()
         try:
-            raw = _readline_with_timeout(self.proc, self._lines, _READY_TIMEOUT)
+            raw = _readline_with_timeout(self.proc, self._lines, _READY_TIMEOUT, self._stderr_tail)
             banner = json.loads(raw)
         except Exception:
             self.close()
@@ -128,6 +133,23 @@ class RustInferClient:
             pass
         finally:
             self._lines.put(_STDOUT_EOF)
+
+    def _drain_stderr(self):
+        try:
+            if self.proc.stderr is not None:
+                while True:
+                    chunk = self.proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    with self._stderr_lock:
+                        self._stderr_buf = (self._stderr_buf + chunk)[-_STDERR_KEEP:]
+        except (OSError, ValueError):
+            pass
+
+    def _stderr_tail(self):
+        self._drainer.join(timeout=0.5)
+        with self._stderr_lock:
+            return self._stderr_buf.strip()[-400:]
 
     def matches(self, weights_path):
         try:
@@ -152,7 +174,7 @@ class RustInferClient:
                 self.close()
                 raise RuntimeError(f"failed writing to Rust inference server: {exc}") from exc
             try:
-                raw = _readline_with_timeout(self.proc, self._lines, timeout)
+                raw = _readline_with_timeout(self.proc, self._lines, timeout, self._stderr_tail)
             except Exception:
                 self.close()
                 raise
@@ -219,6 +241,8 @@ class RustInferClient:
             if pipe is not None:
                 with contextlib.suppress(OSError, ValueError):
                     pipe.close()
+        self._reader.join(timeout=1.0)
+        self._drainer.join(timeout=1.0)
 
 
 def get_client(weights_path):

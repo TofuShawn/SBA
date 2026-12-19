@@ -673,25 +673,38 @@ def _c_mcts_move(game, budget, on_progress=None, trace=None):
     # storing it would pin a dead arena between moves
     reuse = bool(cfg_engine("tree_reuse", True))
     prev = _pop_prev("MCTS", reuse)
+    results: list[Any] = []
+    parked = False
+    try:
+        if threads <= 1:
+            results = [mcts_search(game, budget, opts=c_opts, prev=prev)]
+        else:
+            per = max(100, budget // threads)
+            slots: list[Any] = [None] * threads
+            errors: list[BaseException | None] = [None] * threads
 
-    if threads <= 1:
-        results: list[Any] = [mcts_search(game, budget, opts=c_opts, prev=prev)]
-    else:
-        per = max(100, budget // threads)
-        slots: list[Any] = [None] * threads
+            def _work(k):
+                try:
+                    slots[k] = mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
+                except BaseException as exc:
+                    errors[k] = exc
 
-        def _work(k):
-            slots[k] = mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
+            workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join()
+            first_err = next((e for e in errors if e is not None), None)
+            if first_err is not None:
+                raise first_err
+            results = [r for r in slots if r]
 
-        workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
-        for w in workers:
-            w.start()
-        for w in workers:
-            w.join()
-        results = [r for r in slots if r]
-
-    stats, tree = _merge_mcts_results(results)
-    _park_prev("MCTS", tree, prev if not stats else None, reuse)
+        stats, tree = _merge_mcts_results(results)
+        _park_prev("MCTS", tree, prev if not stats else None, reuse)
+        parked = True
+    finally:
+        if not parked:
+            _park_prev("MCTS", None, prev, reuse)
     if not stats:
         return None
 
@@ -714,7 +727,11 @@ def _c_rave_grave_move(game, budget, grave, on_progress=None, trace=None):
     reuse = bool(cfg_engine("tree_reuse", True))
     prev = _pop_prev(key, reuse)
     fn = grave_search if grave else rave_search
-    res = fn(game, budget, k=int(cfg_engine("rave_k", 150)), opts=_c_search_opts(), prev=prev)
+    try:
+        res = fn(game, budget, k=int(cfg_engine("rave_k", 150)), opts=_c_search_opts(), prev=prev)
+    except BaseException:
+        _park_prev(key, None, prev, reuse)
+        raise
     if res is None or res[0] is None:
         _park_prev(key, None, prev, reuse)
         return None

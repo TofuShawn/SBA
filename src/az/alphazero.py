@@ -1088,14 +1088,14 @@ def train(cfg, ctx=None, hooks=None):
     rust_unsupported = (
         game_type != "ultimate"
         or stage not in (1, 2)
-        or value_target not in ("root_mean", "terminal")
+        or value_target not in ("root_mean", "terminal", "outcome")
     )
     if engine == "rust" and rust_unsupported:
         if selfplay_engine == "rust":
             raise ValueError(
                 "--selfplay-engine rust is incompatible with --game-type %s / "
                 "--stage %d / --value-target %s (rust exe supports ultimate "
-                "stage 1-2 with root_mean or terminal)" % (game_type, stage, value_target)
+                "stage 1-2 with root_mean, outcome, or terminal)" % (game_type, stage, value_target)
             )
         engine = "python"
         if on_event:
@@ -1280,28 +1280,40 @@ def train(cfg, ctx=None, hooks=None):
                     # carry), never a Python recomputation of the schedule
                     round_temps = res.get("temps") or {}
                     first_idx = rustselfplay.record_indices(out_dir)
-                    retry_idx = []
-                    retry_temps = {}
+                    first_set = set(first_idx)
+                    retry_records = []
+                    retry_temps = []
                     if res["crashed"]:
                         if on_event:
                             on_event({"type": "worker_lost", "game": it})
-                        # one re-dispatch for the missing games (spec §5.4): a
-                        # fresh round dir, advanced seed base; records land
-                        # beside the first attempt's
-                        done_n = len(first_idx) if first_idx else res["games_done"]
-                        missing = max(0, round_games_n - done_n)
-                        if missing > 0:
-                            round_args = replace(
+                        # one re-dispatch per missing contiguous index span so
+                        # K-process gaps never duplicate or skip seeds
+                        missing_indices = [k for k in range(round_games_n) if k not in first_set]
+                        if not first_idx and res["games_done"] > 0:
+                            missing_indices = list(
+                                range(min(res["games_done"], round_games_n), round_games_n)
+                            )
+                        spans = []
+                        for k in missing_indices:
+                            if spans and k == spans[-1][0] + spans[-1][1]:
+                                spans[-1] = (spans[-1][0], spans[-1][1] + 1)
+                            else:
+                                spans.append((k, 1))
+                        for span_i, (span_start, span_len) in enumerate(spans):
+                            span_dir = retry_dir if span_i == 0 else f"{retry_dir}-{span_i}"
+                            span_args = replace(
                                 round_args,
-                                out_dir=retry_dir,
-                                games=missing,
-                                seed_base=(seed or 0) + (it - 1) + done_n,
-                                # Retry base is absolute: this round's completed games
-                                # already advanced, so the schedule point matches temp.
-                                temp_start=max(TEMP_MIN, 1.0 - (it - 1 + done_n) / games),
+                                out_dir=span_dir,
+                                games=span_len,
+                                seed_base=(seed or 0) + (it - 1) + span_start,
+                                temp_start=max(TEMP_MIN, 1.0 - (it - 1 + span_start) / games),
+                                temp_end=max(
+                                    TEMP_MIN,
+                                    1.0 - (it - 1 + span_start + span_len - 1) / games,
+                                ),
                             )
                             res = rustselfplay.run_round(
-                                round_args,
+                                span_args,
                                 exe=exe,
                                 on_event=on_event,
                                 timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
@@ -1310,18 +1322,28 @@ def train(cfg, ctx=None, hooks=None):
                                 raise RuntimeError(
                                     "rust self-play died twice: %s" % res["stderr_tail"]
                                 )
-                            retry_temps = res.get("temps") or {}
-                            retry_idx = rustselfplay.record_indices(retry_dir)
+                            sp_temps = res.get("temps") or {}
+                            sp_idx = rustselfplay.record_indices(span_dir)
+                            sp_recs = rustselfplay.load_records(span_dir)
+                            for j, rec in enumerate(sp_recs):
+                                retry_records.append(rec)
+                                retry_temps.append(
+                                    sp_temps.get(sp_idx[j]) if j < len(sp_idx) else None
+                                )
+                            if span_i > 0:
+                                shutil.rmtree(span_dir, ignore_errors=True)
                     # record_indices pairs position-for-position with
                     # load_records, so each record finds its exe-reported temp
-                    records = rustselfplay.load_records(out_dir) + (
-                        rustselfplay.load_records(retry_dir) if retry_idx else []
-                    )
+                    records = rustselfplay.load_records(out_dir) + retry_records
+                    if not records:
+                        raise RuntimeError(
+                            "rust self-play produced no records for round starting at game %d" % it
+                        )
                     for pos, (g_states, g_targets, g_zs) in enumerate(records):
                         if pos < len(first_idx):
                             temp = round_temps.get(first_idx[pos])
                         else:
-                            temp = retry_temps.get(retry_idx[pos - len(first_idx)])
+                            temp = retry_temps[pos - len(first_idx)]
                         if temp is None:
                             # no exe-reported temp for this record (an exe older
                             # than the game_done temp field): keep the historical
@@ -1833,9 +1855,9 @@ def main(argv=None):
     )
     tr.add_argument(
         "--value-target",
-        choices=("outcome", "root_mean"),
+        choices=("outcome", "terminal", "root_mean"),
         default="root_mean",
-        help="value target: final outcome or MCTS root mean value",
+        help="value target: final outcome/terminal or MCTS root mean value",
     )
     tr.add_argument(
         "--policy-loss",

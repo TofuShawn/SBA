@@ -447,3 +447,94 @@ def test_main_parses_selfplay_flags():
     # on garbage is the negative case)
     with pytest.raises(SystemExit):
         alphazero.main(["train", "--selfplay-engine", "bogus"])
+
+
+def test_train_rust_retry_fills_middle_gap_without_duplicating_seeds(monkeypatch, tmp_path):
+    """Regression: if procs > 1 lands [0, 3] (missing [1, 2]), retry must target
+    start=1 len=2 (seed_base + 1) instead of duplicating seed 2 and skipping 1."""
+    from safetensors.numpy import save_file
+
+    calls = []
+
+    def fake_run_round(args, **kw):
+        calls.append((args.seed_base, args.games, args.out_dir))
+        os.makedirs(args.out_dir, exist_ok=True)
+        indices = [0, 3] if len(calls) == 1 else list(range(args.games))
+        for idx in indices:
+            save_file(
+                {
+                    "states": np.zeros((1, 4, 9, 9), dtype=np.float32),
+                    "policy": np.full((1, 81), 1.0 / 81, dtype=np.float32),
+                    "z": np.zeros((1,), dtype=np.float32),
+                },
+                os.path.join(args.out_dir, f"g{idx:05d}.safetensors"),
+            )
+        return {
+            "games_done": len(indices),
+            "crashed": len(calls) == 1,
+            "stderr_tail": "boom" if len(calls) == 1 else "",
+            "temps": {idx: 1.0 for idx in indices},
+        }
+
+    monkeypatch.setattr(rustselfplay, "run_round", fake_run_round)
+    monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: "/fake/exe")
+    monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("rust", "/fake/exe"))
+    monkeypatch.setattr(alphazero, "MODEL_DIR", str(tmp_path / "models"))
+    alphazero.train(
+        alphazero.TrainCfg(
+            games=4,
+            sims=2,
+            eval_every=100,
+            eval_games=1,
+            eval_sims=32,
+            lr=1e-4,
+            steps_per_game=1,
+            channels=8,
+            blocks=1,
+            save=False,
+            quiet=True,
+            replay_cap=10,
+            seed=10,
+            value_target="outcome",
+            selfplay_engine="rust",
+            round_games=4,
+            selfplay_procs=2,
+        )
+    )
+    assert [(s, g) for s, g, _ in calls] == [(10, 4), (11, 2)]
+
+
+def test_train_rust_empty_records_raises_instead_of_looping(monkeypatch, tmp_path):
+    """Regression: zero landed records must raise RuntimeError rather than
+    spinning forever in `while it <= games:`."""
+    monkeypatch.setattr(
+        rustselfplay,
+        "run_round",
+        lambda args, **kw: {
+            "games_done": args.games,
+            "crashed": False,
+            "stderr_tail": "",
+            "temps": {},
+        },
+    )
+    monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: "/fake/exe")
+    monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("rust", "/fake/exe"))
+    monkeypatch.setattr(alphazero, "MODEL_DIR", str(tmp_path / "models"))
+    with pytest.raises(RuntimeError, match="produced no records"):
+        alphazero.train(
+            alphazero.TrainCfg(
+                games=2,
+                sims=2,
+                eval_every=100,
+                eval_games=1,
+                eval_sims=32,
+                lr=1e-4,
+                steps_per_game=1,
+                channels=8,
+                blocks=1,
+                save=False,
+                quiet=True,
+                selfplay_engine="rust",
+                round_games=2,
+            )
+        )

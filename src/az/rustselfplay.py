@@ -187,6 +187,7 @@ class RoundArgs:
 _VALUE_TARGET_FLAGS = {
     "root_mean": "root-mean",
     "terminal": "terminal",
+    "outcome": "terminal",
 }
 
 
@@ -303,7 +304,9 @@ class _ProcWatch:
 
     def __init__(self, cmd, expected_games, deadline, abort, popen, first_game=0):
         spawn = popen or subprocess.Popen
-        self.proc = spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.proc = spawn(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"
+        )
         self.expected_games = expected_games
         self.deadline = deadline
         self.abort = abort
@@ -400,6 +403,11 @@ class _ProcWatch:
             rc = proc.wait()
         reader.join(_READER_JOIN)
         drainer.join(_READER_JOIN)
+        for pipe in (proc.stdout, proc.stderr):
+            close = getattr(pipe, "close", None)
+            if callable(close):
+                with contextlib.suppress(OSError, ValueError):
+                    close()
         stderr_tail = ""
         if rc != 0 or timed_out:
             stderr_tail = (self.stderr_tails[0] if self.stderr_tails else "")[-400:]

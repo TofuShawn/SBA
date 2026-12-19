@@ -24,8 +24,8 @@ class _FakePipe:
     def __iter__(self):
         return self._buf
 
-    def read(self):
-        return self._buf.read()
+    def read(self, n=-1):
+        return self._buf.read(n)
 
     def close(self):
         self.closed = True

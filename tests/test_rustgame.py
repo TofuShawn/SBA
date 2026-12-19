@@ -187,3 +187,14 @@ def test_freed_handles_are_caught_not_reused():
     lib.sba_game_free(handle + 8)
     # and null comes back the same way
     assert lib.sba_game_apply(None, 4, 4) == rustbridge._ERR_CLOSED
+
+
+def test_legal_moves_raises_on_closed_handle():
+    """Regression: sba_game_legal returns -1 on a closed handle; legal_moves()
+    must raise instead of slicing buf[:-1] into 80 bogus (0, 0) moves."""
+    lib = rustbridge._load()
+    g = RustUltimateGame()
+    lib.sba_game_free(g._h)
+    with pytest.raises(RuntimeError):
+        g.legal_moves()
+    g._h = None

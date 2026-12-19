@@ -274,6 +274,8 @@ class RustUltimateGame:
     def legal_moves(self):
         buf = (ctypes.c_int32 * 81)()
         n = _LIB.sba_game_legal(self._h, buf, 81)  # type: ignore[union-attr]  # _LIB is live: instances exist only after __init__/_load() succeeded
+        if n < 0:
+            raise RuntimeError(_ERR_TEXT.get(n, "sba_game_legal failed"))
         return [(v // 9, v % 9) for v in buf[:n]]
 
     # ------------------------------------------------- read-only surface
