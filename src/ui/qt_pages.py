@@ -26,11 +26,20 @@ from session.SBA import (
     AI_OPTIONS,
     ai_options_annotated,
     ai_options_for,
+    alphazero_model_label,
     new_session,
     t,
 )
 from ui import qtui
 from ui.qt_widgets import EndfieldPage, NativeBanner, _deck_button
+
+
+def _az_model_status_text():
+    """One-line readout of the active Ultimate AlphaZero weights."""
+    info = alphazero_model_label("ultimate")
+    if info is None:
+        return t("AlphaZero model: none installed", "AlphaZero 模型：尚未安裝")
+    return t(f"AlphaZero model: {info}", f"AlphaZero 模型：{info}")
 
 
 class MenuPage(EndfieldPage):
@@ -161,10 +170,14 @@ class MenuPage(EndfieldPage):
         card_lay.addWidget(self.assistant)
 
         # AZNet policy heat on the empty cells — dormant until a trained
-        # model exists (models/az_ultimate.pt), harmless when off, so default on.
+        # model exists (models/az_ultimate.safetensors), harmless when off.
         self.policy_heat = QCheckBox(t("Assistant policy heat (AZ)", "助手策略熱圖（AZ）"))
         self.policy_heat.setChecked(True)
         card_lay.addWidget(self.policy_heat)
+
+        self.az_model_label = QLabel(_az_model_status_text())
+        self.az_model_label.setObjectName("muted")
+        card_lay.addWidget(self.az_model_label)
 
         self.reduce_anim = QCheckBox(t("Reduce Motion (no animations)", "減少動態（停用動畫）"))
         settings = QSettings("SBA", "SBA")
@@ -369,6 +382,9 @@ class SettingsPage(EndfieldPage):
         self.theme_combo.activated.connect(self._on_theme_chosen)
         row.addWidget(self.theme_combo, 1)
         lay.addLayout(row)
+        self.az_model_label = QLabel(_az_model_status_text())
+        self.az_model_label.setObjectName("muted")
+        lay.addWidget(self.az_model_label)
         self.sync_theme_combo()
         return card
 

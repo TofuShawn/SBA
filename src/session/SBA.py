@@ -484,6 +484,43 @@ def alphazero_report(game_type):
     return {"missing": missing, "text": "\n".join(lines), "summary": summary}
 
 
+def alphazero_model_label(game_type="ultimate"):
+    """Compact identity string for the active `.safetensors` model, or None.
+
+    Reads only the safetensors JSON header (no `torch` import) plus SHA256[:8]
+    so the UI can display e.g. ``128ch×5 · b5289b4b`` matching release checksums.
+    """
+    import hashlib
+    import json
+    import struct
+
+    key = "normal" if game_type == "normal" else "ultimate"
+    path = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw_len = fh.read(8)
+            if len(raw_len) < 8:
+                return None
+            header_len = struct.unpack("<Q", raw_len)[0]
+            header = (
+                json.loads(fh.read(header_len).decode("utf-8"))
+                if 0 < header_len <= 16_777_216
+                else {}
+            )
+            fh.seek(0)
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()[:8]
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    meta = header.get("__metadata__") if isinstance(header, dict) else None
+    ch = meta.get("channels") if isinstance(meta, dict) else None
+    blk = meta.get("blocks") if isinstance(meta, dict) else None
+    if ch and blk:
+        return f"{ch}ch×{blk} · {digest}"
+    return digest
+
+
 def side_label(kind):
     if kind == "Human":
         return t("Human (You)", "玩家 (你)")
