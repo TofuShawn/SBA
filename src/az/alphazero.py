@@ -937,33 +937,40 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
     total_loss = 0.0
     total_lp = 0.0
     total_lv = 0.0
-    weights = np.array([len(g[0]) for g in replay], dtype=np.float64)
-    w_sum = weights.sum()
-    if w_sum <= 0:
+    lengths = np.array([len(g[0]) for g in replay], dtype=np.int64)
+    total_pos = int(lengths.sum())
+    if total_pos <= 0:
         model.eval()
         return 0.0, 0.0, 0.0
-    probs = weights / w_sum
-    n_games = len(replay)
+    # Uniform over POSITIONS: sample a flat index into the concatenated replay
+    # and map it back to (game, position) with a cumulative offset. The old
+    # loop drew a game ∝ its length and then a position inside it — the same
+    # marginal distribution, but 128 Python-level draws per step instead of
+    # one vectorised call. Offsets are rebuilt per step because the replay
+    # changes between games.
+    offsets = np.zeros(len(lengths), dtype=np.int64)
+    if len(lengths) > 1:
+        np.cumsum(lengths[:-1], out=offsets[1:])
     for _ in range(steps_per_game):
         # Fixed batch size (with replacement when replay is small) keeps one
         # tensor shape per process: MIOpen only looks up kernels once.
-        # Weight game choice by position count so short games are not overweighted.
-        g_choices = np.random.choice(n_games, 128, replace=True, p=probs)
+        flat = np.random.randint(0, total_pos, 128)
+        gi = np.searchsorted(offsets, flat, side="right") - 1
+        pi = flat - offsets[gi]
         states_batch = []
         targets_batch = []
         zs_batch = []
-        for gi in g_choices:
-            g_states, g_targets, g_zs = replay[int(gi)]
-            pi = random.randrange(len(g_states))
-            st_i = g_states[pi]
-            tg_i = g_targets[pi]
+        for g_idx, p_idx in zip(gi.tolist(), pi.tolist(), strict=True):
+            g_states, g_targets, g_zs = replay[g_idx]
+            st_i = g_states[p_idx]
+            tg_i = g_targets[p_idx]
             if augment:
                 t = random.randrange(8)
                 if t:
                     st_i, tg_i = _augment_sample(st_i, tg_i, t, size)
             states_batch.append(st_i)
             targets_batch.append(tg_i)
-            zs_batch.append(g_zs[pi])
+            zs_batch.append(g_zs[p_idx])
         batch = torch.stack(states_batch).to(DEVICE)
         target = torch.stack([torch.as_tensor(tg) for tg in targets_batch]).to(DEVICE)
         z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
@@ -1012,6 +1019,60 @@ def _absorb_records(replay, records, *, replay_cap):
     return total
 
 
+def _make_eval_openings(cfg, make_game_fn):
+    """Fixed paired openings for the in-training gauge.
+
+    A fixed seed so every eval checkpoint across the run faces the exact same
+    openings (cuts variance vs unseeded empty-board repeats).
+    """
+    rng = random.Random(2026)
+    openings = []
+    for _ in range(cfg.eval_games):
+        g = make_game_fn()
+        seq = []
+        for _p in range(max(0, cfg.eval_opening_plies)):
+            if g.is_over():
+                break
+            mv = rng.choice(g.legal_moves())
+            seq.append(mv)
+            apply_move(g, mv)
+        openings.append(seq)
+    return openings
+
+
+def _make_evaluate(cfg, model, eval_openings, make_game_fn):
+    """Return the in-training gauge: paired openings, same-budget AZ vs eval_ai."""
+
+    def evaluate():
+        from engines.ai import get_ai_move
+
+        wins = draws = losses = 0
+        for opening in eval_openings:
+            for az_first in (True, False):
+                game = make_game_fn()
+                for mv in opening:
+                    if game.is_over():
+                        break
+                    apply_move(game, mv)
+                while not game.is_over():
+                    az_turn = game.current == X if az_first else game.current == O
+                    if az_turn:
+                        apply_move(game, alphazero_move(game, model, cfg.eval_az_sims))
+                    else:
+                        apply_move(game, get_ai_move(game, cfg.eval_ai, cfg.eval_sims))
+                r = game.result()
+                az_won = (r == X and az_first) or (r == O and not az_first)
+                if az_won:
+                    wins += 1
+                elif r == "D":
+                    draws += 1
+                else:
+                    losses += 1
+        return wins, draws, losses
+
+    return evaluate
+
+
 def train(cfg, ctx=None, hooks=None):
     """One training run on the shared config shape.
 
@@ -1034,7 +1095,6 @@ def train(cfg, ctx=None, hooks=None):
         games,
         sims,
         eval_every,
-        eval_games,
         lr,
         seed,
         save,
@@ -1068,7 +1128,6 @@ def train(cfg, ctx=None, hooks=None):
         cfg.games,
         cfg.sims,
         cfg.eval_every,
-        cfg.eval_games,
         cfg.lr,
         cfg.seed,
         cfg.save,
@@ -1164,52 +1223,8 @@ def train(cfg, ctx=None, hooks=None):
             progress.start()
             task = progress.add_task(f"train {game_type} @ {sims} sims/move", total=games)
 
-    def _make_eval_openings():
-        # Fixed seed so every eval checkpoint across the run faces the exact
-        # same paired openings (cuts variance vs unseeded empty-board repeats).
-        rng = random.Random(2026)
-        openings = []
-        for _ in range(eval_games):
-            g = make_game_fn()
-            seq = []
-            for _p in range(max(0, eval_opening_plies)):
-                if g.is_over():
-                    break
-                mv = rng.choice(g.legal_moves())
-                seq.append(mv)
-                apply_move(g, mv)
-            openings.append(seq)
-        return openings
-
-    eval_openings = _make_eval_openings()
-
-    def evaluate():
-        # in-training gauge: paired openings, same-budget AZ vs eval_ai
-        from engines.ai import get_ai_move
-
-        wins = draws = losses = 0
-        for opening in eval_openings:
-            for az_first in (True, False):
-                game = make_game_fn()
-                for mv in opening:
-                    if game.is_over():
-                        break
-                    apply_move(game, mv)
-                while not game.is_over():
-                    az_turn = game.current == X if az_first else game.current == O
-                    if az_turn:
-                        apply_move(game, alphazero_move(game, model, eval_az_sims))
-                    else:
-                        apply_move(game, get_ai_move(game, eval_ai, eval_sims))
-                r = game.result()
-                az_won = (r == X and az_first) or (r == O and not az_first)
-                if az_won:
-                    wins += 1
-                elif r == "D":
-                    draws += 1
-                else:
-                    losses += 1
-        return wins, draws, losses
+    eval_openings = _make_eval_openings(cfg, make_game_fn)
+    evaluate = _make_evaluate(cfg, model, eval_openings, make_game_fn)
 
     replay = deque(maxlen=replay_cap)
     # Self-play engine arbitration (Route B):
