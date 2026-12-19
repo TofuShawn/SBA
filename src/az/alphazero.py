@@ -62,7 +62,18 @@ from az import rustselfplay
 from dataclasses import dataclass, replace
 
 import config
-from config import MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, TEMP_MIN, writable_path
+from config import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_C_PUCT,
+    DEFAULT_DIRICHLET_EPS,
+    MIN_VISIT_DIVISOR,
+    MIN_VISIT_FLOOR,
+    TEMP_MIN,
+    VALUE_TARGETS,
+    normalize_value_target,
+    temp_at_game,
+    writable_path,
+)
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -186,8 +197,8 @@ class AZNet(nn.Module):
 # ---------------------------------------------------------------
 
 VIRTUAL_LOSS = 2.0  # applied during batched selection so parallel workers diverge
-BATCH_SIZE = 256  # default leaf-parallel batch size for network inference
-DIRICHLET_EPS = 0.25  # root-prior noise weight in self-play (standard AZ value)
+BATCH_SIZE = DEFAULT_BATCH_SIZE  # default leaf-parallel batch size for network inference
+DIRICHLET_EPS = DEFAULT_DIRICHLET_EPS  # root-prior noise weight in self-play (standard AZ value)
 
 
 class SearchNode:
@@ -242,24 +253,6 @@ class SearchNode:
             if uct > best_val:
                 best, best_val = child, uct
         return best
-
-
-class _CRootView:
-    """Minimal root-like view over C MCTS stats so _root_value() consumes
-    the native search output unchanged (child.visits / child.wins).
-
-    C MCTS stores wins in [0, visits] from the mover's (root side-to-move)
-    perspective, whereas SearchNode stores wins in [-visits, visits] from
-    the child's (opponent) perspective. Convert to child-frame [-v, v]."""
-
-    __slots__ = ("children",)
-
-    def __init__(self, stats):
-        from types import SimpleNamespace
-
-        self.children = [
-            SimpleNamespace(visits=v, wins=-(2.0 * w - v)) for _m, v, w, _mo, _d in stats
-        ]
 
 
 @torch.no_grad()
@@ -726,35 +719,14 @@ def self_play_game(
     temp,
     dirichlet_eps=DIRICHLET_EPS,
     value_target="root_mean",
-    use_network=True,
 ):
     game = make_game_fn()
     states, targets, players, values = [], [], [], []
     while not game.is_over():
         legal = game.legal_moves()
-        if use_network:
-            root, counts = mcts_search(
-                game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
-            )
-        else:
-            # Stage 1: pure MCTS (heuristic rollouts, no network) so policy
-            # and value targets come from classical search quality. The
-            # native C tree search runs it ~37x faster; root stats
-            # carry (move, visits, wins, mover) exactly like MCTSNode.
-            from engines import cengine as _ce
-            from engines.cengine import _c_search_opts
-
-            root_mv, stats, _tree = _ce.mcts_search(game, sims, opts=_c_search_opts())
-            if stats:
-                counts = {(m // 9, m % 9): int(v) for m, v, w, _mo, _d in stats}
-                root = _CRootView(stats)
-            else:
-                # the pure-Python MCTS retired with the removal project —
-                # stage 1 needs the native engine, full stop
-                raise RuntimeError(
-                    "stage-1 pure-MCTS self-play requires the native engine"
-                    " (build it with `python dev.py build`)"
-                )
+        root, counts = mcts_search(
+            game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
+        )
         value = _root_value(root)
         n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
         n = n + 1e-8
@@ -821,12 +793,11 @@ def _mp_play_game(
     games,
     game_type,
     value_target,
-    use_network,
 ):
     model = AZNet(size, channels, blocks).to(DEVICE)
     model.load_state_dict(weights)
     model.eval()
-    temp = max(TEMP_MIN, 1.0 - idx / games)
+    temp = temp_at_game(idx - 1, games)
     try:
         states, targets, zs = self_play_game(
             lambda: make_game(game_type),
@@ -835,7 +806,6 @@ def _mp_play_game(
             temp,
             dirichlet_eps,
             value_target=value_target,
-            use_network=use_network,
         )
         _MP_RESULTS_Q.put((idx, (states, targets, zs)))
     except Exception as e:  # noqa: BLE001 - keep the run alive
@@ -1106,12 +1076,26 @@ def train(cfg, ctx=None, hooks=None):
         return wins, draws, losses
 
     replay = deque(maxlen=replay_cap)
-    # Self-play engine arbitration (Phase A): the rust exe when available
-    # (or forced), the python paths otherwise. Announced once so the UI can
-    # label the run; `workers` is the TUI's field value for BOTH engines
-    # (under rust it maps onto the exe's --threads, see Task 10's label).
+    # Self-play engine arbitration (Route B):
+    # - Stage 1 (pure-MCTS) on Ultimate ALWAYS runs inside native sba_selfplay
+    #   (--mode pure-mcts); no duplicate Python C-wrapper path remains.
+    # - Stage 2 (neural) prefers rust when built/requested, and keeps the
+    #   PyTorch ROCm 256-batch channel for training throughput + Normal 3x3.
     engine, exe = rustselfplay.resolve_engine(selfplay_engine, selfplay_exe)
-    if engine == "rust" and not exe:
+    if stage == 1:
+        if game_type != "ultimate":
+            raise ValueError("stage 1 pure-MCTS self-play supports ultimate only")
+        if selfplay_engine == "python":
+            raise ValueError(
+                "stage 1 pure-MCTS self-play runs via native sba_selfplay only "
+                "(use --selfplay-engine auto or rust)"
+            )
+        if engine != "rust" or not exe:
+            raise RuntimeError(
+                "stage 1 pure-MCTS self-play requires sba_selfplay "
+                "(build sba-core via `python dev.py build` or pass --selfplay-exe)"
+            )
+    elif engine == "rust" and not exe:
         raise RuntimeError(
             "selfplay-engine=rust: no sba_selfplay exe found "
             "(build sba-core via `python dev.py build` or pass --selfplay-exe)"
@@ -1120,18 +1104,16 @@ def train(cfg, ctx=None, hooks=None):
         on_event({"type": "selfplay_engine", "engine": engine, "workers": workers})
     # sba_selfplay supports both stage 1 (pure C MCTS) and stage 2 (network)
     # on Ultimate boards with root_mean or terminal value targets; only Normal
-    # or unknown combinations reject/downgrade.
+    # or unknown combinations reject/downgrade (stage 2 only).
     rust_unsupported = (
-        game_type != "ultimate"
-        or stage not in (1, 2)
-        or value_target not in ("root_mean", "terminal", "outcome")
+        game_type != "ultimate" or stage not in (1, 2) or value_target not in VALUE_TARGETS
     )
     if engine == "rust" and rust_unsupported:
         if selfplay_engine == "rust":
             raise ValueError(
                 "--selfplay-engine rust is incompatible with --game-type %s / "
                 "--stage %d / --value-target %s (rust exe supports ultimate "
-                "stage 1-2 with root_mean, outcome, or terminal)" % (game_type, stage, value_target)
+                "stage 1-2 with root_mean or terminal)" % (game_type, stage, value_target)
             )
         engine = "python"
         if on_event:
@@ -1263,7 +1245,7 @@ def train(cfg, ctx=None, hooks=None):
                 # round schedule endpoint (ruling: computed once before the
                 # first run_round call, reused by the retry so both calls of
                 # this round interpolate to the same end temperature)
-                temp_end = max(TEMP_MIN, 1.0 - (r_end - 1) / games)
+                temp_end = temp_at_game(r_end - 1, games)
                 out_dir = writable_path(tempfile.mkdtemp(prefix=f"selfplay-r{it}-", dir=logs_dir))
                 weights_path = (
                     writable_path(os.path.join(out_dir, "weights.safetensors"))
@@ -1285,9 +1267,10 @@ def train(cfg, ctx=None, hooks=None):
                         # starts one past the previous round's last absolute game
                         # index — no seed stream is ever replayed across rounds
                         seed_base=(seed or 0) + (it - 1),
-                        temp_start=max(TEMP_MIN, 1.0 - (it - 1) / games),
+                        temp_start=temp_at_game(it - 1, games),
                         temp_end=temp_end,
                         temp_min=TEMP_MIN,
+                        c_puct=DEFAULT_C_PUCT,
                         dirichlet_eps=dirichlet_eps,
                         mode="network" if use_network else "pure-mcts",
                         value_target=value_target,
@@ -1342,11 +1325,8 @@ def train(cfg, ctx=None, hooks=None):
                                 out_dir=span_dir,
                                 games=span_len,
                                 seed_base=(seed or 0) + (it - 1) + span_start,
-                                temp_start=max(TEMP_MIN, 1.0 - (it - 1 + span_start) / games),
-                                temp_end=max(
-                                    TEMP_MIN,
-                                    1.0 - (it - 1 + span_start + span_len - 1) / games,
-                                ),
+                                temp_start=temp_at_game(it - 1 + span_start, games),
+                                temp_end=temp_at_game(it - 1 + span_start + span_len - 1, games),
                             )
                             res = rustselfplay.run_round(
                                 span_args,
@@ -1384,7 +1364,7 @@ def train(cfg, ctx=None, hooks=None):
                             # no exe-reported temp for this record (an exe older
                             # than the game_done temp field): keep the historical
                             # round-schedule estimate for exactly that game
-                            temp = max(TEMP_MIN, 1.0 - (it - 1) / games)
+                            temp = temp_at_game(it - 1, games)
                         _absorb_game([(g_states, g_targets, g_zs)], it, temp)
                         it += 1
                 finally:
@@ -1404,13 +1384,13 @@ def train(cfg, ctx=None, hooks=None):
             hooks.progress = progress
             hooks.task = task
             return _train_multiprocess(
-                replace(cfg, size=size, use_network=use_network, save_path=save_path),
+                replace(cfg, size=size, save_path=save_path),
                 ctx,
                 hooks,
             )
         else:
             for it in range(1, games + 1):
-                temp = max(TEMP_MIN, 1.0 - it / games)
+                temp = temp_at_game(it - 1, games)
                 states, targets, zs = self_play_game(
                     make_game_fn,
                     model,
@@ -1418,7 +1398,6 @@ def train(cfg, ctx=None, hooks=None):
                     temp,
                     dirichlet_eps,
                     value_target=value_target,
-                    use_network=use_network,
                 )
                 _absorb_game([(states, targets, zs)], it, temp)
 
@@ -1446,9 +1425,9 @@ class TrainCfg:
     with the tunables train()'s keyword signature carried, so `train(cfg,
     ctx)` and `_train_multiprocess(cfg, ctx, hooks)` finally share one shape.
 
-    Keyword construction is the point. `size`, `use_network` and `save_path`
-    are derivation targets: train() fills them in (from game_type / resume /
-    the stage recipe) before handing the cfg to the multiprocess path.
+    Keyword construction is the point. `size` and `save_path`
+    are derivation targets: train() fills them in (from game_type / resume)
+    before handing the cfg to the multiprocess path.
     """
 
     games: int = 300
@@ -1467,7 +1446,6 @@ class TrainCfg:
     workers: int = 1
     game_type: str = "ultimate"
     value_target: str = "root_mean"
-    use_network: bool = True
     policy_loss: str = "kl"
     augment: bool = True
     save_path: str | None = None
@@ -1483,6 +1461,9 @@ class TrainCfg:
     selfplay_exe: str | None = None
     round_games: int = 32
     selfplay_procs: int = 1  # exe processes per rust round (stream overlap attempt)
+
+    def __post_init__(self):
+        self.value_target = normalize_value_target(self.value_target)
 
 
 @dataclass
@@ -1540,7 +1521,6 @@ def _train_multiprocess(cfg, ctx, hooks=None):
         workers,
         game_type,
         value_target,
-        use_network,
         policy_loss,
         augment,
         save_path,
@@ -1561,7 +1541,6 @@ def _train_multiprocess(cfg, ctx, hooks=None):
         cfg.workers,
         cfg.game_type,
         cfg.value_target,
-        cfg.use_network,
         cfg.policy_loss,
         cfg.augment,
         cfg.save_path,
@@ -1590,7 +1569,6 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                 games,
                 game_type,
                 value_target,
-                use_network,
             ),
         )
 
@@ -1608,7 +1586,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
 
     done = 0
     pos_total = 0
-    stage = 2 if use_network else 1
+    stage = 2
     # every game still waiting for a result. A worker that dies mid-game
     # (GPU OOM, driver reset) never puts anything on the queue, so a bare
     # get() would block the whole run forever; the timeout turns that into
@@ -1721,7 +1699,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                         optimizer.param_groups[0]["lr"],
                         total_loss / steps_per_game,
                         pos_total,
-                        max(TEMP_MIN, 1.0 - idx / games),
+                        temp_at_game(idx - 1, games),
                         ev,
                         ckpt_at,
                     )
@@ -1735,7 +1713,7 @@ def _train_multiprocess(cfg, ctx, hooks=None):
                             "lr": optimizer.param_groups[0]["lr"],
                             "loss": total_loss / steps_per_game,
                             "positions": pos_total,
-                            "temp": max(TEMP_MIN, 1.0 - idx / games),
+                            "temp": temp_at_game(idx - 1, games),
                             "eval": ev,
                             "elapsed": time.time() - start,
                         }
@@ -1950,7 +1928,7 @@ def main(argv=None):
                 workers=args.workers,
                 replay_cap=args.replay_cap,
                 weight_decay=args.weight_decay,
-                value_target=args.value_target,
+                value_target=normalize_value_target(args.value_target),
                 policy_loss=args.policy_loss,
                 augment=not args.no_augment,
                 stage=args.stage,

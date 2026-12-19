@@ -17,7 +17,14 @@ import subprocess
 import threading
 
 from az import rustselfplay
-from config import MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, ROOT, cfg_engine
+from config import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_C_PUCT,
+    MIN_VISIT_DIVISOR,
+    MIN_VISIT_FLOOR,
+    ROOT,
+    cfg_engine,
+)
 
 _MODEL_STEMS = {"normal": "az_normal", "ultimate": "az_ultimate"}
 _READY_TIMEOUT = 30.0
@@ -181,7 +188,9 @@ class RustInferClient:
                 raise RuntimeError(f"Rust inference error: {err}")
             return resp
 
-    def search(self, game, sims=800, c_puct=1.5, batch_size=256, tree_reuse=None):
+    def search(
+        self, game, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE, tree_reuse=None
+    ):
         """Return best move ``(m, i)`` from deterministic wave MCTS, or None."""
         reuse = bool(cfg_engine("tree_reuse")) if tree_reuse is None else bool(tree_reuse)
         payload = _board_payload(game)
@@ -263,7 +272,7 @@ def reset():
 atexit.register(reset)
 
 
-def search_move(game, weights_path, sims=800, c_puct=1.5, batch_size=256):
+def search_move(game, weights_path, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE):
     """Run Rust wave-MCTS for one move using cached persistent inference worker."""
     return get_client(weights_path).search(game, sims=sims, c_puct=c_puct, batch_size=batch_size)
 

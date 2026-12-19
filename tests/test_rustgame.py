@@ -117,10 +117,11 @@ def test_make_game_returns_the_rust_layer():
 
 
 def test_self_play_smoke_runs_on_the_rust_layer():
-    """Full self-play game through make_game -> wrapper: the C tree search,
+    """Full self-play game through make_game -> wrapper: neural MCTS search,
     the encode fast path and the terminal scoring all accept the wrapper."""
+    net = alphazero.AZNet(9, channels=8, blocks=1).to(alphazero.DEVICE).eval()
     states, targets, zs = alphazero.self_play_game(
-        lambda: alphazero.make_game("ultimate"), None, sims=8, temp=1.0, use_network=False
+        lambda: alphazero.make_game("ultimate"), net, sims=8, temp=1.0
     )
     assert states and len(states) == len(targets) == len(zs)
     assert all(tuple(s.shape) == (4, 9, 9) for s in states)

@@ -105,9 +105,35 @@ EARLY_STOP_WR = 0.55
 # Silence budget for one self-play game; lives here (import-graph leaf) to avoid a cycle.
 MP_GAME_TIMEOUT = 3600.0
 
+# Shared AlphaZero recipe defaults (pinned against sba-core by
+# tests/test_recipe_contract.py so Python and Rust never drift).
+DEFAULT_BATCH_SIZE = 256
+DEFAULT_C_PUCT = 1.5
+DEFAULT_DIRICHLET_EPS = 0.25
+VALUE_TARGETS = ("root_mean", "terminal")
+VALUE_TARGET_ALIASES = {"outcome": "terminal"}
+
 # self-play temperature floor: the campaign schedule max(TEMP_MIN, 1 - i/games)
 # never samples argmax-blurrier than this, on either self-play path.
 TEMP_MIN = 0.05
+
+
+def normalize_value_target(value):
+    """Canonicalize a value_target name at CLI/config boundaries.
+
+    Maps legacy alias ``"outcome"`` to ``"terminal"`` so internal code and the
+    Python/Rust bridge speak only ``VALUE_TARGETS`` (``root_mean`` | ``terminal``).
+    """
+    canonical = VALUE_TARGET_ALIASES.get(value, value)
+    if canonical not in VALUE_TARGETS:
+        allowed = ", ".join((*VALUE_TARGETS, *VALUE_TARGET_ALIASES))
+        raise ValueError(f"unsupported value_target: {value!r} (expected one of: {allowed})")
+    return canonical
+
+
+def temp_at_game(game_idx, games, temp_min=TEMP_MIN):
+    """Self-play sampling temperature for 0-indexed game ``game_idx`` of ``games``."""
+    return max(temp_min, 1.0 - game_idx / max(1, games))
 
 
 def _load_config():

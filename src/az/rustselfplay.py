@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from config import MP_GAME_TIMEOUT, TEMP_MIN
+from config import DEFAULT_C_PUCT, DEFAULT_DIRICHLET_EPS, MP_GAME_TIMEOUT, TEMP_MIN
 
 # repo root (this file lives in src/az/, so three dirnames up —
 # config.py at src/ still uses two)
@@ -171,8 +171,8 @@ class RoundArgs:
     temp_start: float
     temp_end: float
     temp_min: float = TEMP_MIN
-    c_puct: float = 1.5
-    dirichlet_eps: float = 0.25
+    c_puct: float = DEFAULT_C_PUCT
+    dirichlet_eps: float = DEFAULT_DIRICHLET_EPS
     game_type: str = "ultimate"
     start_idx: int = 0
     mode: str = "network"
@@ -187,7 +187,6 @@ class RoundArgs:
 _VALUE_TARGET_FLAGS = {
     "root_mean": "root-mean",
     "terminal": "terminal",
-    "outcome": "terminal",
 }
 
 

@@ -504,6 +504,43 @@ def test_train_rust_retry_fills_middle_gap_without_duplicating_seeds(monkeypatch
     assert [(s, g) for s, g, _ in calls] == [(10, 4), (11, 2)]
 
 
+def test_stage1_requires_native_sba_selfplay(monkeypatch):
+    """Route B: Stage 1 pure-MCTS Ultimate self-play runs solely in sba_selfplay."""
+    with pytest.raises(ValueError, match="native sba_selfplay only"):
+        alphazero.train(
+            alphazero.TrainCfg(
+                games=1,
+                sims=2,
+                eval_every=100,
+                eval_games=1,
+                eval_sims=32,
+                channels=8,
+                blocks=1,
+                save=False,
+                quiet=True,
+                stage=1,
+                selfplay_engine="python",
+            )
+        )
+    monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("python", None))
+    with pytest.raises(RuntimeError, match="requires sba_selfplay"):
+        alphazero.train(
+            alphazero.TrainCfg(
+                games=1,
+                sims=2,
+                eval_every=100,
+                eval_games=1,
+                eval_sims=32,
+                channels=8,
+                blocks=1,
+                save=False,
+                quiet=True,
+                stage=1,
+                selfplay_engine="auto",
+            )
+        )
+
+
 def test_train_rust_empty_records_raises_instead_of_looping(monkeypatch, tmp_path):
     """Regression: zero landed records must raise RuntimeError rather than
     spinning forever in `while it <= games:`."""
