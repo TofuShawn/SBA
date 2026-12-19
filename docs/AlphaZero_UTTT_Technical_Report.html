@@ -604,7 +604,7 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c2">
-  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/ai.py</span> 第 175–195 行 — _mcts_move：家族派發與能力閘門</span><span>派發面</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/ai.py</span> 第 168–188 行 — _mcts_move：家族派發與能力閘門</span><span>派發面</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _mcts_move(game, ai_type, budget, on_progress=None, trace=None):
     """The MCTS-family dispatch — the native C tree search IS the engine.
 
@@ -980,7 +980,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 682–743 行 — self_play_game：兩階段 MCTS／C 引擎採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 722–783 行 — self_play_game：兩階段 MCTS／C 引擎採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def self_play_game(
     make_game_fn,
     model,
@@ -1047,7 +1047,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 827–878 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 867–918 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
     """One game's worth of SGD steps on a replay batch.
 
@@ -1112,7 +1112,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1538–1627 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1574–1663 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
