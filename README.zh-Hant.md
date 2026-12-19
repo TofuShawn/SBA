@@ -28,8 +28,8 @@
   - `Solver` — 完美解：普通模式讀持久化解表（`data/tt_normal.bin`，`--build-tables` 重建）；終極模式為 MCTS fallback
   - `AlphaZero` — 神經網路引導的 MCTS（僅終極模式）
 - **AI 助手面板**：分析目前局面，顯示最佳 3-5 步、勝率、一句話原因（win/block/fork/center/corner/positional），點擊可在棋盤上標示；可開啟**策略熱圖**（AZ policy 色塊疊空格，需已訓練模型）
-- **可調 AI 強度**：MCTS 迭代數（200-3000）與 Minimax 深度（2-6）
-- **引擎優化**（`config.toml` 可開關）：開局書、micro 殘局表、啟發式 rollout、樹重用、動態 UCT、漸進式加粗、提早終止、fork 評估、killer/LMR/aspiration、D4 對稱性、物件池、bitboard、多執行緒 MCTS
+- **可調 AI 強度**：MCTS 迭代數（200-30000）與 Minimax 深度（2-6）
+- **引擎優化**（`config.toml` 可開關）：開局書、micro 殘局表、啟發式 rollout、pattern rollout 變體（預設關）、樹重用、動態 UCT、killer/LMR/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS
 - **電腦對戰控制**：速度（0.1-2.0s）、自動播放、手動「下一步」
 - **先手選擇**：人機模式可選玩家（X）或電腦先手
 - **終末地工業 console 主題**：訊號黃 × 炭灰、deck 標籤、瞄準括號、落子蓋章與勝利線動畫（可「減少動態」）
@@ -174,9 +174,9 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 ## 設定
 
 所有引擎開關與參數集中在 **`config.toml`**（repo 根目錄）：啟發式 rollout、
-樹重用、動態 UCT、開局書、micro 殘局表、LMR/killer/aspiration、對稱性、
-物件池、bitboard、多執行緒 MCTS、UCT/RAVE 常數，以及 session 預設值
-（`mcts_budget`、`minimax_depth`）。缺省鍵自動回退程式碼預設；可用環境變數
+pattern rollout 變體、樹重用、動態 UCT、開局書、micro 殘局表、
+LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RAVE 常數，
+以及 session 預設值（`mcts_budget`、`minimax_depth`、`theme`）。缺省鍵自動回退程式碼預設；可用環境變數
 `SBA_CONFIG` 指向其他檔案，但該檔案同時會被讀取與寫回，因此必須位於
 **本倉庫或系統暫存目錄內**（與設定寫入共用同一道路徑防護）。
 
@@ -225,9 +225,9 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
       規則層                   v
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
-  | NormalGame / UltimateGame / BitUltimateGame          |
-  | 唯一的事實來源：legal_moves() make_move()             |
-  | result() clone()                                     |
+  | NormalGame（3x3 規則與共用棋盤輔助）                 |
+  | Ultimate 規則已遷入 Rust：src/az/rustbridge.py       |
+  | （RustUltimateGame — D65 已退役 Python 版 Ultimate） |
   +------------------------------------------------------+
 
   側掛（不屬於任何層——從側面載入）
@@ -253,8 +253,11 @@ auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進�
 
 閱讀要點：
 
-- **[1] `src/core/game.py`**：先讀 `UltimateGame` 的「落子位置決定對手下一步
-  macro」強制路由——整個專案的規則核心。
+- **[1] `src/core/game.py` 與 `src/az/rustbridge.py`**：普通 3×3 規則位於
+  `game.py`（`NormalGame`），終極 9×9 規則位於 Rust 狀態層 `rustbridge.py`
+  （`RustUltimateGame`，由 `src/sba-game/` 承載；純 Python `UltimateGame` /
+  `BitUltimateGame` 已於 D65 退役）。建議先從「落子位置決定對手下一步 macro」
+  的強制路由規則讀起。
 - **[2] `src/engines/ai.py`（門面）**：引擎分居 `engines/cengine.py`
   （C 邊界）/ `analysis/tablebase.py` / `analysis/analysis.py` /
   `analysis/books.py`；按 `get_basic_move` → `minimax_*`（C 後端）→

@@ -35,11 +35,11 @@ analysis panel, and three play modes.
   win rates and a one-line reason (win/block/fork/center/corner/positional);
   clickable highlights on the board; optional **policy heat map** (AZ policy
   tinted over empty cells, needs a trained model)
-- **Adjustable AI strength**: MCTS iterations (200-3000) and Minimax depth (2-6)
+- **Adjustable AI strength**: MCTS iterations (200-30000) and Minimax depth (2-6)
 - **Engine optimizations** (toggleable in `config.toml`): opening book, micro
-  endgame table, heuristic rollout, tree reuse, dynamic UCT, progressive
-  widening, early termination, fork evaluation, killer/LMR/aspiration, D4
-  symmetry, object pool, bitboard, multithreaded MCTS
+  endgame table, heuristic rollout, pattern rollout variant (off by default),
+  tree reuse, dynamic UCT, killer/LMR/aspiration/eval root ordering, D4
+  symmetry, multithreaded MCTS
 - **CvC controls**: speed (0.1-2.0s), auto-play, manual "next move"
 - **First-player choice**: human (X) or computer first in PvC
 - **Arknights: Endfield field-console theme**: signal yellow × charcoal,
@@ -202,10 +202,11 @@ linearly from 1.0 to 0.05 — late games play near-strongest moves.
 ## Configuration
 
 All engine switches and parameters live in **`config.toml`** (repo root):
-MCTS rollout heuristic, tree reuse, dynamic UCT, opening book, micro
-tablebase, LMR/killer/aspiration, symmetry, object pool, bitboard,
-multithreaded MCTS, UCT/RAVE constants, and session defaults (`mcts_budget`,
-`minimax_depth`). Missing keys fall back to code defaults. `$SBA_CONFIG`
+MCTS rollout heuristic, pattern rollout variant, tree reuse, dynamic UCT,
+opening book, micro tablebase, LMR/killer/aspiration/eval root ordering, D4
+symmetry, multithreaded MCTS, UCT/RAVE constants, and session defaults
+(`mcts_budget`, `minimax_depth`, `theme`). Missing keys fall back to code
+defaults. `$SBA_CONFIG`
 points every entry at another file to override; because that file is both
 read and written, the override must live **inside this repo or the system
 temp directory** (the same path guard covers config saves).
@@ -256,9 +257,9 @@ temp directory** (the same path guard covers config saves).
       RULES LAYER             v
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
-  | NormalGame / UltimateGame / BitUltimateGame          |
-  | the only ground truth: legal_moves() make_move()     |
-  | result() clone()                                     |
+  | NormalGame (3x3 rules & shared board helpers)        |
+  | Ultimate rules live in Rust: src/az/rustbridge.py  |
+  | (RustUltimateGame — D65 retired Python Ultimate)   |
   +------------------------------------------------------+
 
   SIDE CAR (no layer — loads in from the side)
@@ -284,8 +285,11 @@ temp directory** (the same path guard covers config saves).
 
 Reading-route highlights:
 
-- **[1] `src/core/game.py`** — start with `UltimateGame`'s "the played cell
-  routes the opponent into that macro" rule; the rules core of the project.
+- **[1] `src/core/game.py` & `src/az/rustbridge.py`** — Normal 3×3 rules live
+  in `game.py` (`NormalGame`), while Ultimate 9×9 rules live in the Rust state
+  layer `rustbridge.py` (`RustUltimateGame`, backed by `src/sba-game/`;
+  pure-Python `UltimateGame` / `BitUltimateGame` retired in D65). Start with
+  the "played cell routes the opponent into that macro" rule.
 - **[2] `src/engines/ai.py` (facade)** — the engines live across
   `engines/cengine.py` (the C boundary) / `analysis/tablebase.py` /
   `analysis/analysis.py` / `analysis/books.py`; skim in the order

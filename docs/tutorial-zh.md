@@ -629,7 +629,7 @@ class UltimateGame:
 
 ### 4.5 对照项目源码
 
-项目 `game.py` 第 75-139 行就是完整版。另外项目还有 `BitUltimateGame`（第 142 行）——同样的规则，但用**整数位运算**存棋盘（81 个格子 = 81 个二进制位），速度更快，第 9 章讲。
+> **版本注记（D65 后）**：纯 Python 版 `UltimateGame` 与 `BitUltimateGame`（原 `game.py` 第 75–139 / 142 行）已随移除工程退役；现行 `src/core/game.py` 只保留 `NormalGame`，终极模式由 Rust 位板层 `src/az/rustbridge.py` 的 `RustUltimateGame`（底层 `src/sba-game/`）承担。本章保留纯 Python 教学版用于理解规则。
 
 ---
 
@@ -1113,7 +1113,7 @@ g.x |= bit                           # 落一个 X 子（|= 是"按位或并赋�
 taken = (g.x | g.o) >> (m * 9) & 0x1FF   # 取大格 m 的 9 位状态
 ```
 
-项目里就是 `BitUltimateGame`（game.py 第 142 行），接口和列表版完全一样——MCTS 内部用位版搜，搜完把着法还给 UI。
+> 历史上项目曾在 `game.py` 提供纯 Python `BitUltimateGame`（现已于 D65 退役）；现行终极模式直接由 Rust 位板层 `src/sba-game/`（`src/az/rustbridge.py` 的 `RustUltimateGame`）以 per-macro `u16` 位板实现。本节仍保留 Python 位运算教学版便于入门。
 
 #### 9.1.1 位运算入门（30 秒速成）
 
@@ -1157,8 +1157,7 @@ def is_line_win(x_mask, line):
 
 位板**理论上**快很多（clone 只复制 4 个整数、胜利判断常数时间）。
 但项目实测（`docs/decisions.md` D12）：MCTS 已经用启发式 rollout 之后，
-位板**没有带来额外可测的加速**，所以它保留下来主要因为接口统一、省内存、
-值得学习——而不是"快 10 倍"。`config.toml` 里 `bitboard` 默认关闭（`false`），但**不要凭感觉优化，要量**。
+Python 位板**没有带来额外可测的加速**。现行代码已于 D65 移除纯 Python `BitUltimateGame` 与 `config.toml` 的 `bitboard` 开关，改由 Rust 状态层（`src/sba-game/`，D48）固定使用 per-macro `u16` 位板——**不要凭感觉优化，要量**。
 
 ### 9.2 对象池（NodePool）
 
@@ -1574,7 +1573,7 @@ pip install -r requirements.txt    # 别人（或新电脑）一键安装
 代码只告诉你"做了什么"，不告诉你"为什么这么做"。
 项目里的 `docs/decisions.md`（D1–D18）就是范例：
 
-- D12：bitboard 实测无增益 → 保留但默认关
+- D12：Python bitboard 实测无增益 → 曾保留但默认关（D65 已退役，现行位板固定在 Rust `src/sba-game/`）
 - D18：多进程自对弈，8 worker 约 3× 吞吐
 
 评审最喜欢这种**有证据的选择**——比"我试了很多方法"有说服力一百倍。

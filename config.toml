@@ -57,3 +57,4 @@ assistant_sims = 2000       # AI assistant (Best Moves) search budget / AI 助�
 [session]
 mcts_budget = 800          # default MCTS iterations per move / 預設 MCTS 迭代數
 minimax_depth = 4           # default Minimax depth (Ultimate) / 預設 Minimax 深度
+theme = "DARK"              # desktop UI skin: DARK or IKB / 桌面主題：DARK 或 IKB
