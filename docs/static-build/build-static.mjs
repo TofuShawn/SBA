@@ -42,7 +42,7 @@ const CHARTS = {
     xMin: 0, xMax: 6000, yMin: 0, yMax: 3.6,
     series: [
       { label: '800 局訓練 (3.37 → 1.29)', color: '#60a5fa', dash: '7 5', points: [[0, 3.37], [800, 1.29]] },
-      { label: '6000 局訓練 (2.846 → 0.094)', color: '#14b8a6', dash: '7 5', points: [[0, 2.846], [6000, 0.094]] },
+      { label: '6000 局訓練 (表 6 逐點)', color: '#14b8a6', dash: null, points: [[500, 2.846], [1000, 2.461], [1500, 2.093], [2000, 2.724], [2500, 2.533], [3000, 2.392], [3500, 3.087], [4000, 2.164], [4500, 1.918], [5000, 1.132], [5500, 0.627], [6000, 0.094]] },
     ],
   },
   chartEval: {
@@ -86,6 +86,25 @@ const CHARTS = {
       { label: '300·GRAVE', value: 48.3, color: '#94a3b8' },
     ],
   },
+  chartPostFixEval: {
+    type: 'line', height: 340,
+    xTitle: '累計自對弈局數', yTitle: '200v200 得分率 %',
+    xMin: 0, xMax: 16000, yMin: 0, yMax: 100,
+    series: [
+      { label: 's1v3 (sims=800)', color: '#60a5fa', dash: null, points: [[1000, 22.5], [2000, 35.0], [3000, 40.0], [4000, 70.0], [5000, 75.0]] },
+      { label: 's1v4 (sims=1600, 接續 s1v3)', color: '#14b8a6', dash: null, points: [[7000, 72.5], [9000, 73.8], [11000, 88.8], [13000, 82.5], [15000, 93.8]] },
+    ],
+  },
+  chartPostFixLoss: {
+    type: 'line', height: 340,
+    xTitle: '分段區間（10-bin 等分）', yTitle: '平均總損失 (Lp + Lv)',
+    xLabels: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+    yMin: 0.15, yMax: 0.28,
+    series: [
+      { label: 's1v3 (5k, sims=800)', color: '#60a5fa', dash: null, points: [[0, 0.2677], [1, 0.2476], [2, 0.2346], [3, 0.2286], [4, 0.2191], [5, 0.2153], [6, 0.2119], [7, 0.2064], [8, 0.2043], [9, 0.2019]] },
+      { label: 's1v4 (+10k, sims=1600)', color: '#14b8a6', dash: null, points: [[0, 0.2093], [1, 0.2059], [2, 0.2010], [3, 0.1940], [4, 0.1907], [5, 0.1855], [6, 0.1807], [7, 0.1783], [8, 0.1763], [9, 0.1751]] },
+    ],
+  },
 };
 
 /* ── 小工具 ────────────────────────────────────────────────────────────── */
@@ -126,7 +145,7 @@ function svgOpen(spec, id) {
 
 function legendBlock(spec, seriesMeta, plotBottom) {
   if (spec.type === 'bar' || spec.legend === false) return { svg: '', height: 0 };
-  const items = seriesMeta.map((s) => ({ color: s.color, label: s.label }));
+  const items = seriesMeta.map((s) => ({ color: s.color, label: s.label, dash: s.dash }));
   const gap = 36, size = 11.5;
   const widths = items.map((it) => textWidth(it.label, size) + 34);
   const total = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
@@ -134,7 +153,8 @@ function legendBlock(spec, seriesMeta, plotBottom) {
   const y = plotBottom + (spec.xTitle ? 58 : 42);
   let svg = '';
   items.forEach((it, i) => {
-    svg += `<line x1="${x}" y1="${y - 4}" x2="${x + 18}" y2="${y - 4}" stroke="${it.color}" stroke-width="2" stroke-dasharray="6 4"/>`;
+    const dash = it.dash ? ` stroke-dasharray="${it.dash}"` : '';
+    svg += `<line x1="${x}" y1="${y - 4}" x2="${x + 18}" y2="${y - 4}" stroke="${it.color}" stroke-width="2"${dash}/>`;
     svg += `<circle cx="${x + 9}" cy="${y - 4}" r="3" fill="${it.color}"/>`;
     svg += `<text x="${x + 24}" y="${y}" font-size="${size}" style="fill:${MUTED}">${esc(it.label)}</text>`;
     x += widths[i] + gap;
