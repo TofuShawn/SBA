@@ -80,10 +80,10 @@ the native backend (since D65).
 **Optional — AlphaZero**: playing Ultimate AlphaZero and viewing UI policy
 priors can run **without `torch`** via the Rust `sba_debug serve` worker
 (`python dev.py build`) as long as `models/az_ultimate.safetensors` is present
-(training writes `.safetensors` beside `.pt` automatically). `torch` is only
-needed to **train or evaluate** (`--train-az` / `--eval-az`), to fall back to
-Python inference when `sba_debug` is absent, or to auto-export a legacy
-`.pt`-only checkpoint (`numpy` is already in `requirements.txt`):
+(training writes a single `.safetensors` file — D74). `torch` is only
+needed to **train or evaluate** (`--train-az` / `--eval-az`), or to fall back to
+Python inference when `sba_debug` is absent (`numpy` is already in
+`requirements.txt`):
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -192,8 +192,8 @@ Training extras: `--ckpt-every 25` (checkpoint every N games),
 `--dirichlet-eps 0.25` (root exploration noise, 0 disables), `--lr 1e-3`
 (linear annealing to 1/5), `--workers 8` (multiprocess self-play, one GPU
 model copy per worker), `--selfplay-engine auto|rust|python`
-(self-play source: Rust exe / Python mp.Pool; auto probes the exe and
-downgrades when absent), `--selfplay-procs N` (K exe processes splitting the
+(self-play source: Rust exe / Python mp.Pool; Stage 1 requires native
+`sba_selfplay --mode pure-mcts` — D74), `--selfplay-procs N` (K exe processes splitting the
 games), `--csv` (training-curve CSV — one row per game: loss / LR / temp /
 eval result / checkpoint; defaults to `<model>.csv`; new runs overwrite,
 resume appends), `--channels 128`, `--blocks 5`. Self-play temp anneals
@@ -296,8 +296,9 @@ Reading-route highlights:
   `get_basic_move` → `minimax_*` (the C backends) → `analyze_position`.
   The MCTS-family python trees retired with the removal project.
 - **[3] `src/az/alphazero.py`** — if you read one function, read
-  `self_play_game()`; the honest "why it loses to plain MCTS at equal
-  budget" conclusion lives in `docs/AlphaZero_UTTT_Technical_Report.html`.
+  `self_play_game()`; the D75 recipe overhaul and `s1v4` equal-budget wins
+  (70.0% at 800v800, 63.3% at 1600v1600 vs C MCTS) are documented in
+  `docs/AlphaZero_UTTT_Technical_Report.html`.
 - **[4] `src/session/SBA.py`** — the overview map; read last.
 - **[5] UI** — both front ends share [1]–[4]; `src/ui/qtui.py`'s
   `BoardWidget` self-painting is the most complex single point — grab
@@ -434,7 +435,7 @@ All three share one playout policy: the plain win/block heuristic kernel
 - [NumPy](https://github.com/numpy/numpy) — tensor utilities in the AlphaZero trainer
 - [safetensors](https://github.com/huggingface/safetensors) — the self-play record format, and the weight handoff to the Rust exe
 - [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind the self-play exe (wgpu/Vulkan backends)
-- and the Rust crates that keep the exe small: [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
+- and the Rust crates that keep the exe small: [ash](https://github.com/ash-rs/ash) (opt-in native Vulkan compute backend), [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### Algorithm sources
 

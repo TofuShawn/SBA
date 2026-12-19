@@ -58,10 +58,10 @@ pip install -r requirements.txt
 與 Basic 可用：其餘引擎都需要原生後端（D65 起）。
 
 **選用 — AlphaZero**：若已建置 Rust 原生程式（`python dev.py build`）並備有
-`models/az_ultimate.safetensors`（訓練存檔會自動在 `.pt` 旁匯出 `.safetensors`），
+`models/az_ultimate.safetensors`（D74 起訓練僅輸出單一 `.safetensors` 權重），
 在終極模式對弈 AlphaZero 與顯示 UI 策略熱力圖皆可**免裝 `torch`** 直接透過
-`sba_debug serve` 執行。僅在需要**訓練／評估**（`--train-az`／`--eval-az`）、
-未建置 `sba_debug` 時使用 Python 後備，或自動轉換舊版 `.pt` 權重時才需安裝
+`sba_debug serve` 執行。僅在需要**訓練／評估**（`--train-az`／`--eval-az`）或
+未建置 `sba_debug` 時使用 Python 後備，才需安裝
 `torch`（`numpy` 已列入 `requirements.txt`）：
 
 ```bash
@@ -165,7 +165,7 @@ python sba.py --eval-az --games 30 --sims 200
 `--dirichlet-eps 0.25`（根節點探索噪聲，0 停用）、`--lr 1e-3`（線性退火到 1/5）、
 `--workers 8`（多進程自對弈，每個 worker 一份 GPU 模型副本）、
 `--selfplay-engine auto|rust|python`（自對弈來源：Rust exe／Python mp.Pool；
-auto 探測 exe，缺席自動降級）、`--selfplay-procs N`（K 個 exe 進程分攤對局）、
+Stage 1 強制走原生 `sba_selfplay --mode pure-mcts` — D74）、`--selfplay-procs N`（K 個 exe 進程分攤對局）、
 `--csv`（訓練曲線 CSV——每局一行：loss / LR / temp / eval 勝敗和 / checkpoint，
 預設 `<model>.csv`；新 run 覆寫、resume 續寫）、
 `--channels 128`、`--blocks 5`。自對弈前段 temp 從 1.0 線性退到 0.05，
@@ -388,7 +388,7 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 - [NumPy](https://github.com/numpy/numpy) — AlphaZero 訓練用的陣列工具
 - [safetensors](https://github.com/huggingface/safetensors) — 自對弈記錄格式，以及交給 Rust exe 的權重交接格式
 - [burn + cubecl](https://github.com/tracel-ai/burn) — 自對弈 exe 背後的純 Rust 推論引擎（wgpu/Vulkan 後端）
-- 以及讓 exe 保持精簡的 Rust crate：[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
+- 以及讓 exe 保持精簡的 Rust crate：[ash](https://github.com/ash-rs/ash)（選用原生 Vulkan 推論後端）、[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### 算法出處
 

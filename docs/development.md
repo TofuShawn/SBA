@@ -58,8 +58,15 @@ switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,
 `sba_selfplay`, `bench_burn`) for exe-dependent `pytest` tests, pass
 `--no-default-features --features cpu` (otherwise `wgpu` binaries built by
-`python dev.py build` need a GPU at runtime). CI enforces the same gates across
-Linux and Windows.
+`python dev.py build` need a GPU at runtime). For the opt-in native Vulkan
+compute inference backend (D76, embedded `.spv`, no build-time Vulkan SDK /
+`glslc` needed), build with:
+
+```bash
+cargo build --release -p sba-core --features vulkan --bin bench_burn --bin sba_debug
+```
+
+CI enforces the same gates across Linux and Windows.
 
 ## Commit Convention
 
