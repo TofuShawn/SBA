@@ -980,7 +980,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 715–755 行 — self_play_game：神經網路 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 732–775 行 — self_play_game：神經網路 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def self_play_game(
     make_game_fn,
     model,
@@ -999,20 +999,23 @@ p(a) \propto N(s,a)^{1/\tau}
         value = _root_value(root)
         n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
         n = n + 1e-8
+        # Standard AlphaZero: train on raw visit proportions (temp=1.0); apply
+        # sampling temperature ONLY when selecting the move to play.
+        target_p = n / n.sum()
         if temp &gt; 0.01:
-            p = n ** (1.0 / temp)
+            sample_p = n ** (1.0 / temp)
+            sample_p = sample_p / sample_p.sum()
         else:
-            p = np.zeros_like(n)
-            p[int(np.argmax(n))] = 1.0
-        p = p / p.sum()
+            sample_p = np.zeros_like(n)
+            sample_p[int(np.argmax(n))] = 1.0
         states.append(encode(game))
         target = np.zeros(size_of(game) ** 2, dtype=np.float32)
-        for mv, pr in zip(legal, p, strict=False):
+        for mv, pr in zip(legal, target_p, strict=False):
             target[move_index(game, mv)] = pr
         targets.append(target)
         players.append(game.current)
         values.append(value)
-        idx = int(np.random.choice(len(legal), p=p))
+        idx = int(np.random.choice(len(legal), p=sample_p))
         apply_move(game, legal[idx])
     result = game.result()
     if value_target == "root_mean":
@@ -1026,7 +1029,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 837–888 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 857–914 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
     """One game's worth of SGD steps on a replay batch.
 
@@ -1036,11 +1039,13 @@ p(a) \propto N(s,a)^{1/\tau}
     """
     model.train()
     total_loss = 0.0
+    total_lp = 0.0
+    total_lv = 0.0
     weights = np.array([len(g[0]) for g in replay], dtype=np.float64)
     w_sum = weights.sum()
     if w_sum &lt;= 0:
         model.eval()
-        return 0.0
+        return 0.0, 0.0, 0.0
     probs = weights / w_sum
     n_games = len(replay)
     for _ in range(steps_per_game):
@@ -1076,9 +1081,13 @@ p(a) \propto N(s,a)^{1/\tau}
         loss_v = F.mse_loss(pred_v[:, 0], z)
         (loss_p + loss_v).backward()
         optimizer.step()
-        total_loss += float((loss_p + loss_v).detach())
+        lp = float(loss_p.detach())
+        lv = float(loss_v.detach())
+        total_lp += lp
+        total_lv += lv
+        total_loss += lp + lv
     model.eval()
-    return total_loss</code></pre>
+    return total_loss, total_lp, total_lv</code></pre>
 </div>
 
 <h3>5.2 多進程自對弈：_train_multiprocess</h3>
@@ -1091,7 +1100,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1553–1641 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1587–1675 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
@@ -1178,7 +1187,7 @@ p(a) \propto N(s,a)^{1/\tau}
                     else:
                         replay.pop(0)
                 optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - done / games)
-                total_loss = _optimize_step(
+                total_loss, total_lp, total_lv = _optimize_step(
                     model, optimizer, replay, steps_per_game, augment, size, policy_loss
                 )</code></pre>
 </div>
