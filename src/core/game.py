@@ -12,7 +12,7 @@ project). Pure logic with no UI-framework dependency.
 Maintenance notes:
 - Keep this file free of UI/engine imports — everything else
   depends on it.
-- win_badge_svg / win_segment / macro_center are shared by the web board.
+- win_badge_svg / win_segment / macro_center are shared geometry helpers.
 """
 
 X = "X"

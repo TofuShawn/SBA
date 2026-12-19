@@ -29,7 +29,7 @@ import threading
 import weakref
 from typing import Any
 
-from config import MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, cfg_engine
+from config import _CFG_DEFAULTS, MIN_VISIT_DIVISOR, MIN_VISIT_FLOOR, cfg_engine
 from core.game import NormalGame, apply_move
 
 # this file lives in src/engines/, so three dirnames up to the repo root
@@ -88,13 +88,16 @@ class ProOpts(ctypes.Structure):
     ]
 
 
+# Derive fallback SearchOpts defaults from config._CFG_DEFAULTS so the two
+# tables never drift (config.toml's c_rollout_pattern maps to use_pattern).
+_ENGINE_DEFAULTS: Any = _CFG_DEFAULTS["engine"]
 DEFAULT_OPTS = {
-    "uct_c": 1.4,
-    "dynamic_uct": True,
-    "rollout_heuristic": True,
-    "micro_tablebase": True,
-    "symmetry": True,
-    "use_pattern": False,
+    "uct_c": _ENGINE_DEFAULTS["uct_c"],
+    "dynamic_uct": _ENGINE_DEFAULTS["dynamic_uct"],
+    "rollout_heuristic": _ENGINE_DEFAULTS["rollout_heuristic"],
+    "micro_tablebase": _ENGINE_DEFAULTS["micro_tablebase"],
+    "symmetry": _ENGINE_DEFAULTS["symmetry"],
+    "use_pattern": _ENGINE_DEFAULTS["c_rollout_pattern"],
 }
 
 

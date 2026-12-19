@@ -209,7 +209,12 @@ class RustInferClient:
         return None if mv is None else (int(mv) // 9, int(mv) % 9)
 
     def reset_tree(self):
-        """Drop any cached search tree in the worker without respawning it."""
+        """Drop any cached search tree in the worker without respawning it.
+
+        Note: Rust's SearchCache::prepare validates positions via
+        find_descendant automatically during normal play, so this helper is
+        only needed for explicit cache clears (e.g. tests).
+        """
         self.request({"op": "reset"})
 
     def policy_priors(self, game):

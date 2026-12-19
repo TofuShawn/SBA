@@ -33,7 +33,7 @@ _ERR_OCCUPIED = -5
 # not part of the make_move order: the handle was already freed (caller bug)
 _ERR_CLOSED = -6
 
-# sba_game_apply error code -> the same text UltimateGame would raise
+# sba_game_apply error code -> the same text the retired Python UltimateGame raised
 _ERR_TEXT = {
     _ERR_OVER: "game is over",
     _ERR_RANGE: "cell out of range",
@@ -195,11 +195,12 @@ def reset_cache():
 
 
 class RustUltimateGame:
-    """UltimateGame duck-type over the Rust bitboard state.
+    """Ultimate-game duck-type over the Rust bitboard state.
 
     The handle is the authoritative state; `current` / `active_macro`
     are Python mirrors updated in make_move so the search loops read
-    plain attributes exactly like UltimateGame (no ctypes call per read).
+    plain attributes (no ctypes call per read), matching the retired
+    pure-Python UltimateGame interface.
     """
 
     __slots__ = ("_h", "current", "active_macro")
