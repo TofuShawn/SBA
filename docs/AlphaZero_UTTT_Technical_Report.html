@@ -20,14 +20,14 @@ window.MathJax = {
 <div class="page">
 
 <header class="hero">
-  <span class="kicker">技術與編碼報告 · v1.5</span>
+  <span class="kicker">技術與編碼報告 · v1.6</span>
   <label class="theme-toggle" for="theme-light"><span class="to-paper"><b>Light</b> 紙本模式</span><span class="to-dark"><b>Dark</b> 深色模式</span></label>
   <h1>基於 AlphaZero 求解終極井字棋<span class="sub-line">完整技術與編碼報告</span></h1>
   <div class="sub">AlphaZero for Ultimate Tic-Tac-Toe：遊戲側演算法、原生 C／Rust 引擎層與自對弈訓練管線</div>
   <div class="meta">
     <span><em class="mlabel">作者</em><b>TofuShawn</b></span>
     <span><em class="mlabel">讀者對象</em><b>AI 與遊戲引擎開發人員</b></span>
-    <span><em class="mlabel">日期與版本</em><b>2026-08-21（v1.5 改寫：2026-12-05，對應 v0.6.0）</b></span>
+    <span><em class="mlabel">日期與版本</em><b>2026-08-21（v1.6 改寫：2026-12-20，對應 dev / D75）</b></span>
     <span><em class="mlabel">專案與授權</em><b>E:\Project\SBA · CC BY-NC 4.0 / GPL-3.0-or-later</b></span>
   </div>
 </header>
@@ -55,21 +55,25 @@ window.MathJax = {
   <li><a href="#fig2">圖 2</a>　評估勝率 vs 隨機（按對局數；各點來自不同記錄 run）。</li>
   <li><a href="#fig3">圖 3</a>　Rollout 權重消融：對隨機勝率。</li>
   <li><a href="#fig4">圖 4</a>　多進程自對弈加速比（以每局時間量測）。</li>
+  <li><a href="#fig5">圖 5</a>　D75 配方修復後評估得分率（200v200 配對開局：s1v3 vs s1v4）。</li>
+  <li><a href="#fig6">圖 6</a>　D75 配方修復後 10-bin 總損失收斂曲線（s1v3 vs s1v4）。</li>
 </ol>
 <h3>表（Tables）</h3>
 <ol>
   <li><a href="#tbl1">表 1</a>　優化項目與量測結論摘要</li>
   <li><a href="#tbl2">表 2</a>　硬體規格與在本專案中的角色</li>
   <li><a href="#tbl3">表 3</a>　軟體與執行環境版本</li>
-  <li><a href="#tbl4">表 4</a>　超參數總表：2026-08 量測值與現行預設（v0.6.0）</li>
-  <li><a href="#tbl5">表 5</a>　對等預算基準：AlphaZero vs MCTS（30 局、800/800、±9%）</li>
+  <li><a href="#tbl4">表 4</a>　超參數總表：2026-08 量測值與現行預設（dev / D75）</li>
+  <li><a href="#tbl5">表 5</a>　對等預算基準（舊配方 6000 局）：AlphaZero vs MCTS（30 局、800/800、±9%）</li>
   <li><a href="#tbl6">表 6</a>　6000 局訓練日誌：逐點損失與對隨機勝率（每點 20 盤、±11%）</li>
-  <li><a href="#tbl7">表 7</a>　多進程自對弈的每局時間與加速比</li>
-  <li><a href="#tbl8">表 8</a>　決策編號對照（D2–D69）</li>
-  <li><a href="#tbl9">表 9</a>　數據來源與引用標註</li>
-  <li><a href="#tbl10">表 10</a>　參考文獻（17 筆）</li>
-  <li><a href="#tbl11">表 11</a>　符號表</li>
-  <li><a href="#tbl12">表 12</a>　版本紀錄（v1.0–v1.5）</li>
+  <li><a href="#tbl7">表 7</a>　D75 配方修復與 Stage-1/2 完整消融矩陣（純網路 w=0、配對開局）</li>
+  <li><a href="#tbl8">表 8</a>　s1v4（Round 1，累計 15,000 局、sims=1600）訓練曲線、對等預算與價值探針</li>
+  <li><a href="#tbl9">表 9</a>　多進程自對弈的每局時間、加速比與硬體同步剖析</li>
+  <li><a href="#tbl10">表 10</a>　決策編號對照（D2–D75）</li>
+  <li><a href="#tbl11">表 11</a>　數據來源與引用標註</li>
+  <li><a href="#tbl12">表 12</a>　參考文獻（17 筆）</li>
+  <li><a href="#tbl13">表 13</a>　符號表</li>
+  <li><a href="#tbl14">表 14</a>　版本紀錄（v1.0–v1.6）</li>
 </ol>
 <!-- FIGLIST:END -->
 </section>
@@ -79,16 +83,16 @@ window.MathJax = {
 
 <div class="kpi-grid">
   <div class="kpi">
-    <div class="k-eyebrow">對隨機基準（200 sims）</div>
-    <div class="k-val">96.3%</div>
-    <div class="k-label">6000 局模型得分率</div>
-    <div class="k-sub">38W / 1D / 1L（n = 40，±8%；w=0.5）</div>
+    <div class="k-eyebrow">s1v4 純網路（0 search）</div>
+    <div class="k-val">100.0%</div>
+    <div class="k-label">RAW POLICY vs 隨機</div>
+    <div class="k-sub">40W / 0D / 0L（n = 40，±8%；w=0）</div>
   </div>
   <div class="kpi">
-    <div class="k-eyebrow">D22 配方（800/800）</div>
-    <div class="k-val">50.0%</div>
-    <div class="k-label">僅 600 局對 MCTS</div>
-    <div class="k-sub">13W / 4D / 13L（舊配方 6000 局 20.0%）</div>
+    <div class="k-eyebrow">s1v4 對等預算（D75）</div>
+    <div class="k-val">70.0%</div>
+    <div class="k-label">800v800 對 C MCTS</div>
+    <div class="k-sub">18W / 6D / 6L（200v200 93.8%；1600v1600 63.3%）</div>
   </div>
   <div class="kpi">
     <div class="k-eyebrow">原生 C 引擎（D27）</div>
@@ -100,23 +104,23 @@ window.MathJax = {
     <div class="k-eyebrow">AZNet（128ch × 5）</div>
     <div class="k-val">158 萬</div>
     <div class="k-label">雙頭殘差網路參數</div>
-    <div class="k-sub">實測 1,579,658；固定 256 寬批次</div>
+    <div class="k-sub">實測 1,579,658；單一 .safetensors（D74）</div>
   </div>
 </div>
 
 <h3>1.1 摘要</h3>
-<p>終極井字棋（UTTT）由 9 個 3×3 小九宮格組成，每手棋的位置會強制指定對手下一手必須進入的區域（若目標區已定局或填滿才改為全盤自由落子）。這個遞移規則讓局部戰術與全域去向綁在一起，固定深度的傳統窮舉搜尋很難覆蓋其分支深度。本報告沿遊戲側與深度學習側整理以 AlphaZero[1,2] 自對弈求解 UTTT 的完整實作，正文走讀皆以 <span class="kbd">src/core/game.py</span>、<span class="kbd">src/az/rustbridge.py</span>、<span class="kbd">src/engines/ai.py</span>、<span class="kbd">src/az/alphazero.py</span>、<span class="kbd">src/engines/</span>（C 核心）與 <span class="kbd">src/sba-game/</span>（Rust 規則層）原始碼為準，設計決定與 ROCm 環境紀錄則見 <span class="kbd">docs/decisions.md</span>（D1–D69）及 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
+<p>終極井字棋（UTTT）由 9 個 3×3 小九宮格組成，每手棋的位置會強制指定對手下一手必須進入的區域（若目標區已定局或填滿才改為全盤自由落子）。這個遞移規則讓局部戰術與全域去向綁在一起，固定深度的傳統窮舉搜尋很難覆蓋其分支深度。本報告沿遊戲側與深度學習側整理以 AlphaZero[1,2] 自對弈求解 UTTT 的完整實作，正文走讀皆以 <span class="kbd">src/core/game.py</span>、<span class="kbd">src/az/rustbridge.py</span>、<span class="kbd">src/engines/ai.py</span>、<span class="kbd">src/az/alphazero.py</span>、<span class="kbd">src/engines/</span>（C 核心）與 <span class="kbd">src/sba-game/</span>、<span class="kbd">src/sba-core/</span>（Rust 規則與推論層）原始碼為準，設計決定與 ROCm 環境紀錄則見 <span class="kbd">docs/decisions.md</span>（D1–D75）及 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
 
-<p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native C search backend (<span class="kbd">sba_engine.dll</span>, D25–D30), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) after the pure-Python search stack retired in v0.5.0 (D65). Part I covers Basic, Minimax, Minimax Pro, MCTS (UCT/RAVE/GRAVE/Flat), and a 3<sup>9</sup> tablebase solver (~37× native search speed-up). Part II evaluates a 1.58M-parameter residual policy/value network: <b>96.3%</b> score against a random player (38W/1D/1L, 40 games, 200 sims) and <b>23.3%</b> against equal-budget MCTS (6W/2D/22L, 30 games, 800/800, ±9%); the D22 recipe overhaul lifts that baseline from <b>20.0%</b> (6W/0D/24L, 6000 games) to <b>50.0%</b> (13W/4D/13L) after 600 self-play games.</p>
+<p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native C search backend (<span class="kbd">sba_engine.dll</span>, D25–D30), a torch-free Rust inference worker (<span class="kbd">sba_debug serve</span>, D72), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) unified on single <span class="kbd">.safetensors</span> weights (D74). After fixing an unpatched macro-major D4 permutation bug (which scrambled 7/8 of Ultimate targets), unmasked priors/KL losses, <span class="kbd">Adam</span> vs <span class="kbd">AdamW</span> drift, policy target sharpening, and Stage-1 target sharpness (D75), the pure-network (<span class="kbd">w=0</span>) model <span class="kbd">s1v4</span> (15,000 cumulative games, <span class="kbd">sims=1600</span>, Colab Pro L4) achieves <b>100.0%</b> raw policy vs Random (40W/0D/0L) and beats C-engine MCTS at all three equal-budget tiers: <b>93.8%</b> at 200v200 (36W/3D/1L, n = 40), <b>70.0%</b> at 800v800 (18W/6D/6L, n = 30, up from the 23.3% baseline), and <b>63.3%</b> at 1600v1600 (15W/8D/7L, n = 30).</p>
 
-<p class="small"><b>閱讀慣例與版本基準（v1.5 / v0.6.0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史實測數據均保留原始數值不重跑。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
+<p class="small"><b>閱讀慣例與版本基準（v1.6 / dev 912b8d0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史 2026-08 實測數據均保留原始數值供對照。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
 
 <h3>1.2 主要結果與工程紀錄</h3>
 <ul>
   <li><b>傳統演算法家族</b>：實作 Basic、Minimax（alpha-beta）[10]、Minimax Pro、MCTS（UCT）[3]、RAVE[5,6]、GRAVE[7]、Flat MCTS、3<sup>9</sup> 殘局表與開局書（D12；現全數由 C 引擎承載，D65）。30 局/對、300 sims 循環賽測得 MCTS / RAVE / GRAVE 統計持平（51.7% / 48.3% / 45.0%，±9%，D21）。</li>
-  <li><b>6000 局訓練與對等預算差距</b>：128 通道 × 5 殘差塊（158 萬參數）經 6000 局自對弈後總損失降至 0.094，200 sims 對隨機取得 38 勝 1 平 1 負（96.3%）；但在 800/800 同預算下對普通 MCTS 僅 23.3%（6W/2D/22L，n = 30），顯露弱先驗在低預算下敵不過深戰術 rollout（見第 6 章）。</li>
-  <li><b>D22 訓練配方修正</b>：改用兩階段自對弈、root 平均價值目標、D4 增強、masked KL、AdamW[13] 與 replay cap 500 後，僅 600 局自對弈對 MCTS@800 即從 20.0%（6W/0D/24L，舊配方 6000 局）拉升到 50.0%（13W/4D/13L，n = 30，±9%；\(p \approx 0.015\) 初步證據）。</li>
-  <li><b>原生 C 引擎與 Rust 狀態層</b>：規則由 Rust <span class="kbd">RustUltimateGame</span> 統一提供，維持單向依賴（<span class="kbd">core.game → engines.ai → az.alphazero</span>，D2）。搜尋熱路徑下沉 <span class="kbd">sba_engine.dll</span> 後 rollout 加速 12.4×（D25）、全樹 C 化將 800 sims 自 530ms 壓到 14ms（~37×，D27）；每次呼叫獨立 arena 解掉並發卡死（D29），8 執行緒根並行實測 5.8×（D30），對 Basic 得分率 96.9%（1600 sims、16 局）。</li>
+  <li><b>早期 6000 局基線與 D22 初步改版（2026-08）</b>：舊配方（w=0.5）6000 局對隨機 38W/1D/1L（96.3%），但 800/800 對普通 MCTS 僅 23.3%（6W/2D/22L，n = 30；D22 另測 20.0%）；D22 初版 600 局拉升至 50.0%（13W/4D/13L），但後續稽核揭露當時多項修復仍未落地於程式碼（D75）。</li>
+  <li><b>D75 配方全面修復與純網路突破（2026-12）</b>：修正 macro-major D4 增強（<span class="kbd">_aug_perms(9)</span>）、合法動作遮罩 prior 與 KL/CE、切換真 <span class="kbd">AdamW</span>[13]、保留未銳化策略目標並提高 Stage-1 目標尖銳度（<span class="kbd">sims=800/1600</span>）後，純網路（<span class="kbd">w=0</span>）<span class="kbd">s1v4</span>（15,000 局）達 <b>RAW 100.0%</b>（40W/0D/0L）、<b>200v200 93.8%</b>（36W/3D/1L）、<b>800v800 70.0%</b>（18W/6D/6L，較舊基線 +46.7 pp）、<b>1600v1600 63.3%</b>（15W/8D/7L）；同時證實 Stage-2 <span class="kbd">terminal ±1</span> 會使 <span class="kbd">tanh</span> 飽和（10.7%）並使得分率崩跌至 16.3%–36.3%。</li>
+  <li><b>原生 C 引擎、Rust 狀態層與免 torch 推論</b>：規則由 Rust <span class="kbd">RustUltimateGame</span> 統一提供，搜尋熱路徑下沉 <span class="kbd">sba_engine.dll</span> 後 800 sims 自 530ms 壓到 14ms（~37×，D27）、8 執行緒根並行實測 5.8×（D30）；D72 讓 Ultimate 對弈/先驗可免 <span class="kbd">torch</span> 經 <span class="kbd">sba_debug serve</span> 執行；D74 收斂為單一 <span class="kbd">.safetensors</span> 權重並實測否決退步的 <span class="kbd">burn 0.21.0</span>。</li>
 </ul>
 </section>
 
@@ -357,7 +361,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-rs3">
-  <label class="codecap" for="cb-rs3"><span><span class="tag">src/az/rustbridge.py</span> 第 266–272、373–386 行 — make_move 與 clone_apply</span><span>熱路徑</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-rs3"><span><span class="tag">src/az/rustbridge.py</span> 第 267–273、374–387 行 — make_move 與 clone_apply</span><span>熱路徑</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    def make_move(self, m, i):
         rc = _LIB.sba_game_apply(self._h, m, i)  # type: ignore[union-attr]  # _LIB is live: instances exist only after __init__/_load() succeeded
         if rc != 0:
@@ -422,11 +426,11 @@ pub struct SbaState {
     return torch.as_tensor(planes)  # zero-copy: planes is float32 &amp; contiguous</code></pre>
 </div>
 
-<h3>2.6 重要修正：本專案沒有「合法動作掩碼（Action Masking）」</h3>
-<p>MCTS 展開時直接以 <span class="kbd">legal_moves()</span> 枚舉合法手建立子節點（<span class="kbd">mcts_search</span> 第 348–371 行），Policy Head 輸出則維持完整 81 維 logits，直接於全 81 維執行 softmax 後切片取合法子集的先驗（第 340、354–362 行），不做遮罩與二次歸一化：</p>
+<h3>2.6 合法動作掩碼演進（v1.5 無掩碼 → D75 補齊掩碼與歸一化）</h3>
+<p>早期 v0.6.0 之前，MCTS 展開與訓練損失皆維持全 81 維 logits、不做合法遮罩與二次歸一化，導致機率質量外溢到非法格，且在殘局混入 Dirichlet 噪聲時進一步稀釋合法步先驗。<b>自 <span class="kbd">204fa60</span>（D75）起已修正此漂移</b>，網路輸出形狀仍維持固定 81 維（保留 D17 單一形狀快取優點），並在搜尋與訓練兩端補齊精確掩碼：</p>
 <ul>
-  <li><b>取捨的正面</b>：完全解耦模型輸出與局面合法集合，無需維護動態遮罩張量；固定 81 維輸出搭配 256 寬填充批次（D17），讓 MIOpen 每行程只需查詢一次 kernel，合法性全數由搜尋端保證。</li>
-  <li><b>副作用</b>：機率質量會外溢到非法格上，使合法子集的相對機率被系統性壓縮（殘局合法步極少時尤為明顯），故先驗嚴格來說並不具備條件機率歸一化語意，得仰賴後續搜尋訪問次數修偏。</li>
+  <li><b>搜尋端（先驗歸一化）</b>：Python <span class="kbd">_legal_priors()</span>（<span class="kbd">src/az/alphazero.py</span> 第 263 行）與 Rust <span class="kbd">expand_with_priors()</span>（<span class="kbd">src/sba-core/src/tree.rs</span>）皆於合法集合內重新歸一化先驗（總和 ≤ 0 或非有限值時退回均勻分佈），且在混入 Dirichlet 噪聲之前完成；<span class="kbd">tests/golden/wave_golden.{npz,json}</span> 已同步重生並通過 40 局面精確等價驗證。</li>
+  <li><b>訓練端（損失遮罩）</b>：<span class="kbd">legal_mask_from_states()</span>（第 290 行）直接從 <span class="kbd">[B, 4, H, W]</span> 平面推導精確的 macro-major <span class="kbd">m*9+i</span> 合法遮罩（不改動 <span class="kbd">.safetensors</span> 格式），在 <span class="kbd">_optimize_step()</span> 將非法 logits 遮為 <span class="kbd">-1e9</span> 並以 <span class="kbd">torch.where(target &gt; 0, ...)</span> 防止非法格梯度與 NaN。</li>
 </ul>
 </section>
 
@@ -541,7 +545,7 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-7">
-  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 759–811 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 792–844 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
   <pre><code class="language-c">    for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
         double alpha = -1e300, beta = 1e300;
         if (o-&gt;use_aspiration &amp;&amp; d &gt; 1 &amp;&amp; have_prev) {
@@ -795,12 +799,12 @@ class AZNet(nn.Module):
 </div>
 
 <h3>4.2 損失函數</h3>
-<p>共用訓練步 <span class="kbd">_optimize_step()</span>（<span class="kbd">src/az/alphazero.py</span> 第 848–856 行；單進程與多進程訓練共用）的損失為 Policy 損失與 Value MSE 之直接相加（優化器端於 D22 配方可搭 AdamW 權重衰減）：</p>
+<p>共用訓練步 <span class="kbd">_optimize_step()</span>（<span class="kbd">src/az/alphazero.py</span> 第 929 行；單進程與多進程訓練共用）的損失為<b>遮罩後</b> Policy 損失與 Value MSE 之和，優化器自 <span class="kbd">204fa60</span>（D75）起已修正為真正的 <span class="kbd">torch.optim.AdamW</span>[13]（先前程式碼誤用 <span class="kbd">Adam</span>，與 D22 文件不符）：</p>
 <div class="formula">\[
-L = L_p + L_v = -\frac{1}{B}\sum_{b=1}^{B}\sum_{a} \pi_{b,a}\,\log \hat p_{b,a}
+L = L_p + L_v = -\frac{1}{B}\sum_{b=1}^{B}\sum_{a \in \mathcal{A}(s_b)} \pi_{b,a}\,\log \hat p^{\text{mask}}_{b,a}
     + \frac{1}{B}\sum_{b=1}^{B} \left(v_b - z_b\right)^2
 \]</div>
-<p>其中 \(\pi\) 為自對弈產生的訪問次數目標（5 節），\(z\) 為對局結果或 <span class="kbd">root_mean</span> 目標，\(\hat p\) 為 softmax 後的策略機率，\(v_b\) 為 Value 頭輸出。程式碼依 <span class="kbd">policy_loss</span> 選擇交叉熵或 KL 散度（D22 預設 <span class="kbd">"kl"</span>，第 849–852 行）。</p>
+<p>其中 \(\pi\) 為自對弈產生的<b>未銳化</b>訪問分佈目標（<span class="kbd">f38d62e</span>），\(z\) 為 <span class="kbd">root_mean</span> 或終局勝負目標，\(\hat p^{\text{mask}}\) 為透過 <span class="kbd">legal_mask_from_states()</span> 將非法 logits 遮為 <span class="kbd">-1e9</span> 後的條件機率（並以 <span class="kbd">torch.where(target &gt; 0, ...)</span> 保護 KL/CE）。訓練日誌自 <span class="kbd">f38d62e</span> 起拆分記錄 <span class="kbd">loss_p</span> 與 <span class="kbd">loss_v</span>，預設 <span class="kbd">policy_loss="kl"</span>。</p>
 
 <h3>4.3 神經引導 MCTS：四步驟逐段解析</h3>
 <p><span class="kbd">mcts_search()</span>（第 266–373 行）實作標準 AlphaZero 語意的四步驟迴圈，並以葉子並行批推理執行（見 4.4）：</p>
@@ -823,7 +827,7 @@ L = L_p + L_v = -\frac{1}{B}\sum_{b=1}^{B}\sum_{a} \pi_{b,a}\,\log \hat p_{b,a}
 P'(s,a) = (1-\varepsilon)\,P(s,a) + \varepsilon\,\eta_a,\qquad
 \eta \sim \mathrm{Dirichlet}(\alpha),\quad \alpha = \frac{10}{|\mathcal{A}(s)|},\quad \varepsilon = 0.25
 \]</div>
-<p>程式碼（第 351–360 行）以 <span class="kbd">'auto'</span> 觸發 <span class="kbd">alpha = 10.0 / len(moves)</span> 混入 <span class="kbd">node.priors</span>；非根節點直接取網路先驗（第 362 行）；<span class="kbd">select_move()</span> 預設不開噪聲（<span class="kbd">dirichlet_alpha=None</span>，第 426 行）。</p>
+<p>程式碼先透過 <span class="kbd">_legal_priors()</span>（Rust 端為 <span class="kbd">expand_with_priors()</span>）將先驗在合法走法內歸一化，再以 <span class="kbd">'auto'</span> 觸發 <span class="kbd">alpha = 10.0 / len(moves)</span> 混入根節點 <span class="kbd">node.priors</span>；非根節點直接取歸一化後的網路先驗；<span class="kbd">select_move()</span> 預設不開噪聲（<span class="kbd">dirichlet_alpha=None</span>）。</p>
 
 <h4>4.3.3 Evaluation：純網路估值（D58 / D65 現況）</h4>
 <p>現行 <span class="kbd">mcts_search()</span> 僅以網路 Value 頭輸出 \(v_\theta(s)\) 作為葉節點估值（第 345–347 行）：</p>
@@ -966,7 +970,7 @@ p(a) \propto N(s,a)^{1/\tau}
 \]</div>
 <ul>
   <li><b>低溫（τ ≤ 0.01）</b>：在訪問數達門檻的子節點中取 <span class="kbd">-child_by_move[move].q</span> 最高者（第 432–446 行），比純看最多訪問數更穩健。</li>
-  <li><b>高溫（τ &gt; 0.01）</b>：以 <span class="kbd">n ** (1.0 / temp)</span> 歸一化加權取樣（第 447–452 行）。</li>
+  <li><b>高溫（τ &gt; 0.01）</b>：以 <span class="kbd">n ** (1.0 / temp)</span> 歸一化加權取樣；自 <span class="kbd">e81677d</span> 起自對弈另支援 <span class="kbd">--temp-moves</span>（<span class="kbd">sampling_temp(ply, temp, temp_moves, TEMP_MIN)</span>），控制前若干手採高溫探索、後續轉貪婪。</li>
 </ul>
 </section>
 
@@ -974,7 +978,7 @@ p(a) \propto N(s,a)^{1/\tau}
 <h2><span class="no">5</span>核心程式碼深度拆解<span class="side both">雙側</span></h2>
 
 <h3>5.1 自對弈迴圈與訓練更新：(s, π, z) 的生成與共用步驟</h3>
-<p><span class="kbd">self_play_game()</span>（第 682–743 行）支援 D22 兩階段配方：第一階段呼叫 C 引擎 <span class="kbd">_ce.mcts_search</span>（第 704–710 行），第二階段呼叫神經引導 <span class="kbd">mcts_search()</span>（第 696–698 行），每步產生三元組 <span class="kbd">(s, π, z)</span>（第 718–742 行，價值目標支援 <span class="kbd">root_mean</span> 或終局勝負）。Replay 上限預設 <span class="kbd">replay_cap = 500</span> 局；單／多進程均共用 <span class="kbd">_optimize_step()</span>（第 827–878 行），依局數權重取樣固定 128 筆並套用 8 態 D4 增強與 KL／交叉熵損失。</p>
+<p>自 D74–D75 起，兩階段自對弈分工明確：<b>Stage 1</b> 強制走原生 <span class="kbd">sba_selfplay --mode pure-mcts</span>（純 C 樹搜尋蒸餾，不再保留 Python fallback）；<b>Stage 2</b> 走 Python <span class="kbd">mp.Pool</span>（GPU 批推理）或原生 <span class="kbd">sba_selfplay</span>（burn/wgpu），每步產生未銳化的三元組 <span class="kbd">(s, π, z)</span>。預設 <span class="kbd">replay_cap = 3000</span> 局、<span class="kbd">steps_per_game = 1</span>（<span class="kbd">204fa60</span> 修正，降低對近期局的過擬合），並修正 <span class="kbd">_aug_perms(9)</span> 將 macro-major 走法索引 <span class="kbd">m*9+i</span> 透過空間座標 <span class="kbd">(mr*3+ir, mc*3+ic)</span> 正確映射 D4 8 態對稱（修復先前 7/8 終極模式樣本錯位的嚴重缺陷）。</p>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
@@ -1031,7 +1035,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 929–996 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 929–1003 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
     """One game's worth of SGD steps on a replay batch.
 
@@ -1043,33 +1047,40 @@ p(a) \propto N(s,a)^{1/\tau}
     total_loss = 0.0
     total_lp = 0.0
     total_lv = 0.0
-    weights = np.array([len(g[0]) for g in replay], dtype=np.float64)
-    w_sum = weights.sum()
-    if w_sum &lt;= 0:
+    lengths = np.array([len(g[0]) for g in replay], dtype=np.int64)
+    total_pos = int(lengths.sum())
+    if total_pos &lt;= 0:
         model.eval()
         return 0.0, 0.0, 0.0
-    probs = weights / w_sum
-    n_games = len(replay)
+    # Uniform over POSITIONS: sample a flat index into the concatenated replay
+    # and map it back to (game, position) with a cumulative offset. The old
+    # loop drew a game ∝ its length and then a position inside it — the same
+    # marginal distribution, but 128 Python-level draws per step instead of
+    # one vectorised call. Offsets are rebuilt per step because the replay
+    # changes between games.
+    offsets = np.zeros(len(lengths), dtype=np.int64)
+    if len(lengths) &gt; 1:
+        np.cumsum(lengths[:-1], out=offsets[1:])
     for _ in range(steps_per_game):
         # Fixed batch size (with replacement when replay is small) keeps one
         # tensor shape per process: MIOpen only looks up kernels once.
-        # Weight game choice by position count so short games are not overweighted.
-        g_choices = np.random.choice(n_games, 128, replace=True, p=probs)
+        flat = np.random.randint(0, total_pos, 128)
+        gi = np.searchsorted(offsets, flat, side="right") - 1
+        pi = flat - offsets[gi]
         states_batch = []
         targets_batch = []
         zs_batch = []
-        for gi in g_choices:
-            g_states, g_targets, g_zs = replay[int(gi)]
-            pi = random.randrange(len(g_states))
-            st_i = g_states[pi]
-            tg_i = g_targets[pi]
+        for g_idx, p_idx in zip(gi.tolist(), pi.tolist(), strict=True):
+            g_states, g_targets, g_zs = replay[g_idx]
+            st_i = g_states[p_idx]
+            tg_i = g_targets[p_idx]
             if augment:
                 t = random.randrange(8)
                 if t:
                     st_i, tg_i = _augment_sample(st_i, tg_i, t, size)
             states_batch.append(st_i)
             targets_batch.append(tg_i)
-            zs_batch.append(g_zs[pi])
+            zs_batch.append(g_zs[p_idx])
         batch = torch.stack(states_batch).to(DEVICE)
         target = torch.stack([torch.as_tensor(tg) for tg in targets_batch]).to(DEVICE)
         z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
@@ -1112,7 +1123,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1706–1795 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1721–1810 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
@@ -1212,7 +1223,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/engines/cengine.py</span> 第 744–762 行 — _c_minimax_pro：開關直達 C</span><span>Opts 橋</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c3"><span><span class="tag">src/engines/cengine.py</span> 第 747–765 行 — _c_minimax_pro：開關直達 C</span><span>Opts 橋</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _c_minimax_pro(game, depth):
     &quot;&quot;&quot;Minimax Pro via the C backend; None -&gt; Python fallback.
 
@@ -1243,7 +1254,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/engines/cengine.py</span> 第 667–707 行 — 執行緒編排與重用 pop</span><span>根並行</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c4"><span><span class="tag">src/engines/cengine.py</span> 第 670–710 行 — 執行緒編排與重用 pop</span><span>根並行</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    c_opts = _c_search_opts()
     # the multithreaded switch gates root parallelization; workers caps it
     threads = int(cfg_engine(&quot;workers&quot;, 8) or 1) if cfg_engine(&quot;multithreaded&quot;, False) else 1
@@ -1296,16 +1307,17 @@ p(a) \propto N(s,a)^{1/\tau}
 <h2><span class="no">6</span>訓練表現、超參數與效能優化<span class="side dl">深度學習側為主</span></h2>
 
 <h3>6.0 訓練環境與硬體規格</h3>
-<p>所有訓練與 GPU 診斷均於單台 Windows 原生 ROCm 桌機完成（不依賴雲端算力）；前向依賴固定形狀暖機（D17），搜尋熱路徑現由 C 承載（§3.8）。硬體與環境細節見 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
+<p>早期（2026-08）基準與本機驗證於 Windows 原生 ROCm 桌機完成；v1.6 / D75 大規模配方驗證與 Round 1（<span class="kbd">s1v3</span> / <span class="kbd">s2v3</span> / <span class="kbd">s2v3_rm</span> / <span class="kbd">s1v4</span>）則於 Google Colab Pro L4 GPU 執行。硬體與 ROCm 細節見 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
 <p class="tbl-cap" id="tbl2">表 2　硬體規格與在本專案中的角色</p>
 <table>
   <thead>
     <tr><th>硬體</th><th>規格</th><th>在本專案的角色</th></tr>
   </thead>
   <tbody>
-    <tr><td>CPU</td><td>AMD Ryzen 9 9950X 16-Core（16C / 32T，Zen 5）</td><td>MCTS 樹搜尋與 rollout 的 CPU 工作（多進程自對弈 8 workers，§5.2）</td></tr>
-    <tr><td>GPU</td><td>AMD Radeon RX 7900 XTX（gfx1100，24 GB GDDR6）</td><td>神經網路前向推論（Windows 原生 ROCm；D17 固定 256 寬批次）</td></tr>
-    <tr><td>RAM</td><td>64 GB</td><td>—</td></tr>
+    <tr><td>本機 CPU</td><td>AMD Ryzen 9 9950X 16-Core（16C / 32T，Zen 5）</td><td>本機 C MCTS 搜尋與 rollout（多進程自對弈 8–16 workers，§5.2）</td></tr>
+    <tr><td>本機 GPU</td><td>AMD Radeon RX 7900 XTX（gfx1100，24 GB GDDR6）</td><td>本機神經網路前向與延遲拆解（Windows 原生 ROCm；D17 固定 256 寬批次）</td></tr>
+    <tr><td>本機 RAM</td><td>64 GB</td><td>—</td></tr>
+    <tr><td>雲端（D75 戰役）</td><td>Google Colab Pro · NVIDIA L4（23,034 MiB VRAM）+ 12 vCPU</td><td>D75 修復後 Stage 1（<span class="kbd">s1v3</span> / <span class="kbd">s1v4</span>）與 Stage 2（<span class="kbd">s2v3</span> / <span class="kbd">s2v3_rm</span>）完整訓練戰役</td></tr>
   </tbody>
 </table>
 <p class="tbl-cap" id="tbl3">表 3　軟體與執行環境版本</p>
@@ -1314,38 +1326,38 @@ p(a) \propto N(s,a)^{1/\tau}
     <tr><th>軟體 / 環境</th><th>版本</th><th>備註</th></tr>
   </thead>
   <tbody>
-    <tr><td>OS</td><td>Windows 10 Pro for Workstations（build 2009）</td><td>原生 Windows 執行，無需 WSL2</td></tr>
-    <tr><td>Python</td><td>3.13.1</td><td>venv 與系統一致（<span class="kbd">alphazero.py</span> 以 spawn 池多進程）</td></tr>
-    <tr><td>PyTorch</td><td><span class="kbd">2.10.0a0+rocm7.10.0a20251120</span>（TheRock nightly）</td><td>AMD 官方 Windows wheel；此為現環境版本，6000 局訓練當時為同系列 nightly（確切 commit 未另記錄）</td></tr>
-    <tr><td>ROCm / HIP</td><td>ROCm 7.10 pre-release（隨 wheel）；WSL2 fallback ROCm 6.2.4</td><td>Windows 原生為主力路徑（docs/rocm-wsl2.md）</td></tr>
+    <tr><td>OS</td><td>Windows 10 Pro for Workstations（本機）/ Linux（Colab Pro）</td><td>原生執行；WSL2 僅為備案</td></tr>
+    <tr><td>Python</td><td>3.13.1（本機）/ 3.12（CI）</td><td>spawn 池多進程（D75 已補齊 <span class="kbd">if __name__ == "__main__":</span> 保護）</td></tr>
+    <tr><td>PyTorch</td><td>本機 <span class="kbd">2.10.0a0+rocm7.10.0a20251120</span>；Colab <span class="kbd">2.14.1+cu130</span></td><td>本機為 AMD 官方 Windows wheel；Colab L4 為 CUDA 13.0</td></tr>
+    <tr><td>ROCm / HIP</td><td>ROCm 7.10 pre-release（隨 wheel）；WSL2 fallback ROCm 6.2.4</td><td>Windows 原生為主力本地路徑（docs/rocm-wsl2.md）</td></tr>
     <tr><td>AMD 驅動</td><td>32.0.31035.1003（docs 記錄時點）</td><td>已註記偏舊，為 WSL2 <span class="kbd">/dev/kfd</span> 缺失主因</td></tr>
   </tbody>
 </table>
-<p class="src-label">來源：本機實測（<span class="kbd">python --version</span>、<span class="kbd">torch.__version__</span>、<span class="kbd">torch.cuda.is_available()</span>）；硬體由 Windows 系統資訊取得；GPU / ROCm / 驅動細節見 docs/rocm-wsl2.md。</p>
+<p class="src-label">來源：本機實測（<span class="kbd">python --version</span>、<span class="kbd">torch.__version__</span>、<span class="kbd">torch.cuda.is_available()</span>）與 Colab Pro L4 實測輸出；GPU / ROCm / 驅動細節見 docs/rocm-wsl2.md。</p>
 
 <h3>6.1 超參數總表</h3>
-<p class="tbl-cap" id="tbl4">表 4　超參數總表：2026-08 量測值與現行預設（v0.6.0）</p>
-<p class="tbl-note">表註：「量測值」欄為第 6 章各表量測當時（2026-08，v1.x 程式碼）的設定；「現行預設」欄為 v0.6.0 的預設值，出處行號皆指 v0.6.0 的 <span class="kbd">src/az/alphazero.py</span>（未另註明者）。</p>
+<p class="tbl-cap" id="tbl4">表 4　超參數總表：2026-08 量測值與現行預設（dev / D75）</p>
+<p class="tbl-note">表註：「量測值」欄為第 6 章早期表 5–6 量測當時（2026-08）的設定；「現行預設」欄為 <span class="kbd">dev</span>（<span class="kbd">912b8d0</span> / D75）預設值，出處皆指 <span class="kbd">src/az/alphazero.py</span>（D75 戰役 <span class="kbd">s1v3</span>/<span class="kbd">s1v4</span> 顯式覆寫的 <span class="kbd">sims</span> 與 <span class="kbd">lr</span> 另見表 7–8）。</p>
 <table>
   <thead>
-    <tr><th>參數</th><th>2026-08 量測值</th><th>現行預設（v0.6.0）</th><th>說明 / 現行出處</th></tr>
+    <tr><th>參數</th><th>2026-08 量測值</th><th>現行預設（dev / D75）</th><th>說明 / 現行出處</th></tr>
   </thead>
   <tbody>
-    <tr><td><span class="kbd">sims</span></td><td>80（訓練）/ 200（評估）</td><td>80（訓練）；<span class="kbd">--eval-sims</span> 800、對隨機評估 200</td><td>自對弈與評估的 MCTS 迭代預算（<span class="kbd">TrainCfg</span> 第 1313–1347 行；CLI 預設見 <span class="kbd">main()</span>）</td></tr>
-    <tr><td><span class="kbd">BATCH_SIZE</span></td><td>256</td><td>256</td><td>葉子並行批次寬度（第 187 行；D13 原為 16，D17 固定 256）</td></tr>
-    <tr><td>訓練批 / 梯度步</td><td>128 樣本 × 5 步 / 局</td><td>128 樣本 × 5 步 / 局</td><td>取樣批 128（第 809 行）；<span class="kbd">steps_per_game = 5</span></td></tr>
-    <tr><td><span class="kbd">replay_cap</span></td><td>100 局（6000 局舊配方）；500（D22 配方）</td><td>500 局</td><td>Replay Buffer 上限（<span class="kbd">--replay-cap</span> 預設 500；D18、D22）</td></tr>
+    <tr><td><span class="kbd">sims</span></td><td>80（訓練）/ 200（評估）</td><td>80（CLI 預設）；戰役用 800 / 1600</td><td>自對弈預算；<span class="kbd">s1v3=800</span>、<span class="kbd">s1v4=1600</span>（§6.2）</td></tr>
+    <tr><td><span class="kbd">BATCH_SIZE</span></td><td>256</td><td>256</td><td>葉子並行批次寬度（<span class="kbd">DEFAULT_BATCH_SIZE</span>；D17 固定 256）</td></tr>
+    <tr><td>訓練批 / 梯度步</td><td>128 樣本 × 5 步 / 局</td><td>128 樣本 × 1 步 / 局</td><td><span class="kbd">204fa60</span> 下調 <span class="kbd">steps_per_game = 1</span> 並開放 CLI 旗標</td></tr>
+    <tr><td><span class="kbd">replay_cap</span></td><td>100 局（舊配方）；500（D22）</td><td>3000 局</td><td><span class="kbd">204fa60</span> 上調至 3000，降低近期局過擬合</td></tr>
     <tr><td><span class="kbd">channels / blocks</span></td><td>128 / 5</td><td>128 / 5</td><td>網路容量（<span class="kbd">TrainCfg</span> 與 CLI 預設）</td></tr>
-    <tr><td>學習率</td><td>1e-3 → lr/5</td><td>1e-3 → lr/5</td><td>Adam + 線性退火 <span class="kbd">lr * max(0.2, 1 − t/T)</span>（第 1070、1531 行）</td></tr>
-    <tr><td>溫度 τ</td><td>1.0 → 0.05</td><td>1.0 → 0.05</td><td><span class="kbd">max(TEMP_MIN, 1 − t/T)</span>，<span class="kbd">TEMP_MIN = 0.05</span>（第 757 行；<span class="kbd">config.py</span> 第 110 行）</td></tr>
-    <tr><td>Dirichlet ε / α</td><td>0.25 / 10÷|moves|</td><td>0.25 / 10÷|moves|</td><td>根節點探索噪聲（第 188、340–341 行）</td></tr>
-    <tr><td><span class="kbd">ROLLOUT_WEIGHT</span></td><td>0.5</td><td>已移除</td><td>葉子價值混合：D58 改為 0（純網路配方，對齊 exe），D65 刪除程式碼</td></tr>
-    <tr><td><span class="kbd">VIRTUAL_LOSS</span></td><td>2.0</td><td>2.0</td><td>批選階段發散（第 186 行）</td></tr>
-    <tr><td><span class="kbd">C_puct</span></td><td>1.5</td><td>1.5</td><td>探索常數（<span class="kbd">mcts_search</span> 預設參數，第 258–261 行）</td></tr>
-    <tr><td>評估 / 檢查點週期</td><td>25 局（可調）</td><td>25 局</td><td><span class="kbd">--eval-every</span> / <span class="kbd">--ckpt-every</span> 預設</td></tr>
-    <tr><td><span class="kbd">workers</span></td><td>1–8</td><td>1；<span class="kbd">--selfplay-procs</span> 1</td><td>多進程自對弈；exe 行程數的 K 行程掃描持平，預設 1（D59）</td></tr>
-    <tr><td>價值目標 / 策略損失</td><td>—</td><td><span class="kbd">root_mean</span> / <span class="kbd">kl</span></td><td>D22 配方：<span class="kbd">--value-target</span>、<span class="kbd">--policy-loss</span></td></tr>
-    <tr><td>權重衰減 / 階段</td><td>—</td><td>1e-4 / <span class="kbd">--stage 2</span></td><td>AdamW[13]（D22）；兩階段自對弈，階段 1 不開網路（§5.1）</td></tr>
+    <tr><td>學習率 / 優化器</td><td>1e-3 → lr/5（當時實為 Adam）</td><td>1e-3 → lr/5（真 <span class="kbd">AdamW</span>）</td><td><span class="kbd">204fa60</span> 修正為 <span class="kbd">torch.optim.AdamW</span>[13]（<span class="kbd">wd=1e-4</span>）；<span class="kbd">s1v4</span> 採 <span class="kbd">5e-4</span></td></tr>
+    <tr><td>溫度 τ / 探索手數</td><td>1.0 → 0.05</td><td>1.0 → 0.05 ＋ <span class="kbd">--temp-moves</span></td><td><span class="kbd">e81677d</span> 新增每手溫度控制 <span class="kbd">sampling_temp()</span>（<span class="kbd">s1v4</span> 設 16）</td></tr>
+    <tr><td>Dirichlet ε / α</td><td>0.25 / 10÷|moves|</td><td>0.25 / 10÷|moves|（先歸一化）</td><td><span class="kbd">_legal_priors()</span> / <span class="kbd">expand_with_priors()</span> 先於噪聲混入前遮罩</td></tr>
+    <tr><td><span class="kbd">ROLLOUT_WEIGHT</span></td><td>0.5</td><td>已移除（純網路 w=0）</td><td>D58 改為 0（對齊 exe），D65 刪除程式碼</td></tr>
+    <tr><td><span class="kbd">VIRTUAL_LOSS</span></td><td>2.0</td><td>2.0</td><td>批選階段發散（第 204 行）</td></tr>
+    <tr><td><span class="kbd">C_puct</span></td><td>1.5</td><td>1.5</td><td>探索常數（<span class="kbd">mcts_search</span> 預設參數）</td></tr>
+    <tr><td>評估 / 檢查點週期</td><td>25 局（可調）</td><td>25 局；配對開局</td><td><span class="kbd">e81677d</span> 改固定 <span class="kbd">seed=2026</span>、<span class="kbd">open=2</span> 同預算雙向配對評估</td></tr>
+    <tr><td><span class="kbd">workers</span></td><td>1–8</td><td>1；<span class="kbd">--selfplay-procs</span> 1</td><td>Stage 1 走原生 <span class="kbd">sba_selfplay</span>（12–16 執行緒）；Stage 2 用 4–8 workers</td></tr>
+    <tr><td>價值目標 / 策略損失</td><td>—</td><td><span class="kbd">root_mean</span> / 遮罩 <span class="kbd">kl</span></td><td><span class="kbd">legal_mask_from_states()</span> + <span class="kbd">torch.where(target &gt; 0)</span>（D75）</td></tr>
+    <tr><td>權重格式</td><td><span class="kbd">.pt</span></td><td>單一 <span class="kbd">.safetensors</span></td><td>D74 移除雙格式寫入，避免 mtime 競態</td></tr>
   </tbody>
 </table>
 
@@ -1355,7 +1367,7 @@ p(a) \propto N(s,a)^{1/\tau}
 <h4>對等預算基準：AlphaZero vs MCTS（30 盤、雙方各 800 預算）</h4>
 <p>以 <span class="kbd">--bench --ai-a AlphaZero --ai-b MCTS --games 30 --iters 800</span>
 （終極模式、每局輪換先手）取代先前 6 盤、預算不對等（AZ 1600 vs MCTS 800）的紀錄：</p>
-<p class="tbl-cap" id="tbl5">表 5　對等預算基準：AlphaZero vs MCTS（30 局、800/800、±9%）</p>
+<p class="tbl-cap" id="tbl5">表 5　對等預算基準（舊配方 6000 局）：AlphaZero vs MCTS（30 局、800/800、±9%）</p>
 <table>
   <thead>
     <tr><th>引擎 A</th><th>引擎 B</th><th class="num">A 勝</th><th class="num">和</th><th class="num">B 勝</th><th class="num">A 得分率</th></tr>
@@ -1364,7 +1376,7 @@ p(a) \propto N(s,a)^{1/\tau}
     <tr><td><span class="kbd">AlphaZero</span></td><td><span class="kbd">MCTS</span></td><td class="num">6</td><td class="num">2</td><td class="num">22</td><td class="num"><strong>23.3%</strong></td></tr>
   </tbody>
 </table>
-<p class="tbl-note">表註：得分率 =（勝 + 0.5 × 和）／局數；\(n = 30\)，\(\sigma \approx 50\%/\sqrt{n} = \pm 9\%\) 為保守上界。本列與表 9 的 D22 對照列<b>同為 6000 局舊配方模型</b>，但是<b>兩次獨立的 30 局量測</b>（23.3% vs 20.0%，差 3.3 個百分點在 ±9% 之內），不可混用或視為兩個不同模型。</p>
+<p class="tbl-note">表註：得分率 =（勝 + 0.5 × 和）／局數；\(n = 30\)，\(\sigma \approx 50\%/\sqrt{n} = \pm 9\%\) 為保守上界。本列與表 11 的 D22 對照列<b>同為 6000 局舊配方模型</b>，但是<b>兩次獨立的 30 局量測</b>（23.3% vs 20.0%，差 3.3 個百分點在 ±9% 之內），不可混用或視為兩個不同模型。</p>
 <p class="cap">對等預算下 AZ 明顯落後（6W/2D/22L＝23.3%，n = 30、±9%）。差距來源即 6.4 節「搜尋退化」：全展開＋先驗引導在固定小預算下，先驗質量不足時訪問集中於少數高先驗分支，缺乏啟發式 rollout 的深層戰術修正。</p>
 
 <h4>逐 eval 損失與對隨機勝率（6000 局訓練日誌）</h4>
@@ -1429,32 +1441,80 @@ p(a) \propto N(s,a)^{1/\tau}
   </div>
 </div>
 
-<p class="tbl-cap" id="tbl7">表 7　多進程自對弈的每局時間與加速比</p>
+<h4>D75 配方全面修復與 Stage-1/2 完整消融（2026-12，純網路 w=0）</h4>
+<p>稽核原始碼與 D22 記錄後，我們發現舊管線仍有五項關鍵缺陷：<b>①</b> <span class="kbd">_aug_perms(9)</span> 將 macro-major 索引 <span class="kbd">m*9+i</span> 誤當空間 <span class="kbd">r*9+c</span> 處理，毀損 7/8（87.5%）的終極模式 D4 增強目標；<b>②</b> 搜尋與損失皆未做合法動作遮罩；<b>③</b> 優化器實為 <span class="kbd">Adam</span> 而非 <span class="kbd">AdamW</span>；<b>④</b> 政策目標遭額外銳化且未記錄 <span class="kbd">loss_p</span>/<span class="kbd">loss_v</span> 拆分；<b>⑤</b> Stage-1 純 C MCTS <span class="kbd">sims=80</span> 目標近乎均勻（第 1 手 max=0.175、熵 2.162/2.197；第 40 手 nnz=37、max=0.038）。升至 <span class="kbd">sims=800</span> 後第 40 手 max 升至 0.835（熵 0.539/1.099），進一步升至 <span class="kbd">sims=1600</span> 後 Stage-1 <span class="kbd">loss_v</span> 由 0.0362 降至 0.0213。</p>
+<p class="tbl-cap" id="tbl7">表 7　D75 配方修復與 Stage-1/2 完整消融矩陣（純網路 w=0、配對開局 open=2、seed=2026）</p>
 <table>
   <thead>
-    <tr><th>測量</th><th>串行</th><th>2 workers</th><th>4 workers</th><th>8 workers</th></tr>
+    <tr><th>模型（環境 / 階段）</th><th>局數 / sims / 目標</th><th>RAW vs 隨機（40g）</th><th>200v200 vs MCTS（40g）</th><th>800v800 / 1600v1600（30g）</th><th>價值探針（|v|&gt;0.9 / MSE）</th></tr>
   </thead>
   <tbody>
-    <tr><td>每局時間</td><td>3.17 s</td><td>≈ 2.11 s</td><td>≈ 1.30 s</td><td>≈ 1.07 s</td></tr>
-    <tr><td>加速比</td><td>1.00×</td><td>1.50×</td><td>2.43×</td><td>2.96×</td></tr>
-    <tr><td>6000 局牆鐘（另一記錄）</td><td>7.1 小時</td><td>—</td><td>—</td><td>62 分鐘</td></tr>
+    <tr><td><span class="kbd">s1v2</span>（修復前 Colab）</td><td>3000g / 80 / 壞 D4</td><td>77.5%</td><td>4W / 1D / 35L（11.3%）</td><td>—</td><td>0.0% / 0.9458</td></tr>
+    <tr><td><span class="kbd">az_local_fix_s1</span>（本機 S1）</td><td>1000g / 80 / root_mean</td><td>61.3%</td><td>g750: 7W / 1D / 32L（18.8%）</td><td>—</td><td>0.0% / 0.7425</td></tr>
+    <tr><td><span class="kbd">az_local_s1_800</span>（本機 S1）</td><td>2000g / 800 / root_mean</td><td>36W / 2D / 2L（92.5%）</td><td>g2000: 10W / 2D / 28L（27.5%）</td><td>—</td><td>0.0% / 0.7093</td></tr>
+    <tr><td><span class="kbd">az_local_s2_800</span>（本機 S2）</td><td>+300g / 800 / terminal</td><td>92.5%</td><td>g300: 8W / 4D / 28L（25.0%）</td><td>—</td><td>0.6% / 0.8195</td></tr>
+    <tr><td><span class="kbd">s1v3</span>（Colab L4 S1）</td><td>5000g / 800 / root_mean</td><td>40W / 0D / 0L（<b>100.0%</b>）</td><td>g5000: 29W / 2D / 9L（<b>75.0%</b>）</td><td>800v800: 6W / 1D / 23L（21.7%）</td><td>0.0% / 0.7400</td></tr>
+    <tr><td><span class="kbd">s2v3</span>（Colab L4 S2 對照）</td><td>自 s1v3 +750g / 800 / <b>terminal</b></td><td>98.8%–100.0%</td><td>g500: 4W / 5D / 31L（16.3%）</td><td>—（已證實崩跌中止）</td><td><b>10.7%</b> / 0.9317</td></tr>
+    <tr><td><span class="kbd">s2v3_rm</span>（Colab L4 S2）</td><td>自 s1v3 +1500g / 800 / root_mean</td><td>g1250: 40W / 0D / 0L（100.0%）</td><td>g1250: 28W / 3D / 9L（73.8%）</td><td>800v800: 4W / 5D / 21L（21.7%）</td><td>1.4% / 0.7702</td></tr>
+    <tr><td><b><span class="kbd">s1v4</span>（Round 1 冠軍）</b></td><td>s1v3 +10000g / <b>1600</b> / root_mean</td><td>40W / 0D / 0L（<b>100.0%</b>）</td><td>36W / 3D / 1L（<b>93.8%</b>）</td><td>800: 18W / 6D / 6L（<b>70.0%</b>）<br>1600: 15W / 8D / 7L（<b>63.3%</b>）</td><td>0.9% / <b>0.7274</b></td></tr>
   </tbody>
 </table>
-<p class="src-label">註：加速比與「7.1 小時 → 62 分鐘」來自不同的量測時點/環境，不互推；附錄 A 有說明。</p>
+<p class="tbl-note">表註：配對開局 <span class="kbd">RAW POLICY</span>（0 搜尋）為 40 局 vs Random（<span class="kbd">seed=1234</span>）；<span class="kbd">200v200</span> 為 40 局（<span class="kbd">±8%</span>）；<span class="kbd">800v800</span> 與 <span class="kbd">1600v1600</span> 為 30 局（<span class="kbd">±9%</span>）；價值探針取 60 局隨機對局（<span class="kbd">seed=2026</span>）。<span class="kbd">s2v3</span> <span class="kbd">terminal</span> 實驗中政策頭維持 98.8%–100.0% 但 <span class="kbd">tanh</span> 飽和率自 0.0% 飆升至 10.7%（g250: 13W / 3D / 24L = 36.3%、g500: 4W / 5D / 31L = 16.3%、g750: 12W / 3D / 25L = 33.8%）；<span class="kbd">s2v3_rm</span> 終點（g1500）RAW 為 39W / 0D / 1L（97.5%），H2H 對 <span class="kbd">s1v3</span> @200（30g）為 g1250: 10W / 3D / 17L（38.3%）、g1500: 8W / 5D / 17L（35.0%）。</p>
+
+<p class="tbl-cap" id="tbl8">表 8　s1v4（Round 1，累計 15,000 局、sims=1600）訓練曲線、對等預算與價值探針</p>
+<table>
+  <thead>
+    <tr><th>指標 / 里程碑</th><th>s1v3（5k, sims=800）</th><th>s1v4（+10k, sims=1600）</th><th>備註</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>10-bin 總損失（首 → 末）</td><td>0.2677 → 0.2019（全單調）</td><td>0.2093 → 0.1751（全單調）</td><td>s1v4 <span class="kbd">loss_p</span> 0.1813 → 0.1538；<span class="kbd">loss_v</span> 0.0280 → 0.0213</td></tr>
+    <tr><td>200v200 進度曲線</td><td>22.5% → 35.0% → 40.0% → 70.0% → 75.0%</td><td>72.5% → 73.8% → 88.8% → 82.5% → <b>93.8%</b></td><td>s1v4 末點 36W / 3D / 1L（<span class="kbd">g10000</span>）</td></tr>
+    <tr><td>800v800 vs C MCTS（30g）</td><td>6W / 1D / 23L（21.7%）</td><td><b>18W / 6D / 6L（70.0%）</b></td><td>較舊 6000g 基線 23.3% 提升 +46.7 pp</td></tr>
+    <tr><td>1600v1600 vs C MCTS（30g）</td><td>—</td><td><b>15W / 8D / 7L（63.3%）</b></td><td>236 s 完成；純網路 <span class="kbd">w=0</span> 首度全面勝過 C MCTS</td></tr>
+    <tr><td>價值分位數 / 符號準確率</td><td>[-0.425, -0.133, -0.004, 0.108, 0.371] / 58.2%</td><td>[-0.513, -0.138, 0.004, 0.139, 0.576] / <b>60.9%</b></td><td><span class="kbd">|v|&gt;0.9</span> 僅 0.9%，校準健康無過飽</td></tr>
+  </tbody>
+</table>
+
+<div class="grid2">
+  <div class="chart-wrap">
+    <h4>D75 配方修復後評估曲線（200v200）</h4>
+    <div class="cap" id="fig5"><b>圖 5　D75 配方修復後評估得分率（200v200 配對開局：s1v3 vs s1v4）。</b> s1v3（sims=800）於 5000 局達 75.0%；s1v4（sims=1600 續訓）於累計 15,000 局達 93.8%（36W/3D/1L），尚未見明顯平台期。</div>
+    <canvas id="chartPostFixEval"></canvas>
+  </div>
+  <div class="chart-wrap">
+    <h4>D75 10-bin 總損失收斂曲線</h4>
+    <div class="cap" id="fig6"><b>圖 6　D75 配方修復後 10-bin 總損失收斂曲線（s1v3 vs s1v4）。</b> 兩段訓練全部 10 個 bin 嚴格單調下降，對比舊配方（表 6，3500 局反彈至 3.087）震盪顯著消失。</div>
+    <canvas id="chartPostFixLoss"></canvas>
+  </div>
+</div>
+
+<p class="tbl-cap" id="tbl9">表 9　多進程自對弈的每局時間、加速比與硬體同步剖析</p>
+<table>
+  <thead>
+    <tr><th>測量</th><th>串行 / w=1</th><th>2 workers</th><th>4 workers</th><th>8 workers</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>2026-08 每局時間（本機 ROCm）</td><td>3.17 s</td><td>≈ 2.11 s</td><td>≈ 1.30 s</td><td>≈ 1.07 s</td></tr>
+    <tr><td>2026-08 加速比</td><td>1.00×</td><td>1.50×</td><td>2.43×</td><td>2.96×</td></tr>
+    <tr><td>6000 局牆鐘（另一記錄）</td><td>7.1 小時</td><td>—</td><td>—</td><td>62 分鐘</td></tr>
+    <tr><td>2026-12 Stage 2（sims=800，s/局）</td><td>3.6 s（7900 XTX）</td><td>—</td><td>1.70–1.80 s（L4, GPU 43–58%）</td><td><b>1.23–1.34 s（L4, GPU 70–93%）</b></td></tr>
+  </tbody>
+</table>
+<p class="src-label">註：RX 7900 XTX（<span class="kbd">AZNet(9,128,5)</span>、<span class="kbd">batch=256</span>）拆解實測純 GPU forward 為 2.616 ms/call，但加上 <span class="kbd">.cpu().numpy()</span> 同步後升至 4.952 ms/call（Windows ROCm host sync +2.34 ms/wave）；<span class="kbd">mcts_search(800)</span> 空盤 64.2 ms 中 Python+FFI 佔 40.3 ms（63%），故 <span class="kbd">workers=1</span> 閒置超過一半 GPU。Colab L4 開至 <span class="kbd">workers=8</span> 時 VRAM 2,878 MiB、GPU 利用率 70–93%、溫度 75–77°C。加速比與「7.1 小時 → 62 分鐘」來自不同時期量測，不互推。</p>
 
 <h3>6.3 GPU 利用率診斷（優化歷程）</h3>
-<p>在 Windows 原生 ROCm（RX 7900 XTX，見 <span class="kbd">docs/rocm-wsl2.md</span>）上，158 萬參數微型網路＋串行 MCTS 的瓶頸是 <b>kernel 啟動與同步延遲</b>，優化目標應定為<b>對局吞吐</b>而非單次 GPU 佔滿：</p>
+<p>在 Windows 原生 ROCm（RX 7900 XTX，見 <span class="kbd">docs/rocm-wsl2.md</span>）與雲端 CUDA（Colab L4）上，158 萬參數微型網路＋串行 MCTS 的瓶頸是 <b>kernel 啟動、host 同步與 Python/FFI 比例</b>，優化目標應定為<b>對局吞吐</b>：</p>
 <ul>
-  <li><b>壓縮啟動與同步開銷</b>：單次 conv kernel 啟動阻塞約 640 µs（佔自對弈 60%）；改採 256 寬葉子並行批推理（§4.4）後，每搜尋同步次數由 160 次降至個位數。</li>
-  <li><b>鎖定 MIOpen 形狀</b>：<span class="kbd">alphazero.py</span> 於啟動時設定 <span class="kbd">MIOPEN_FIND_MODE=1</span> 與固定 256 寬批次（第 34–48 行），配合去 shuffle、去冗餘 clone 與 numpy 化先驗，避免重複查核。</li>
-  <li><b>多進程重疊 GPU/CPU</b>：8 worker spawn 自對弈讓各核並行搜尋並與 GPU 前向重疊，使 6000 局牆鐘自 7.1 小時降至 62 分鐘（D18）。</li>
+  <li><b>壓縮啟動與同步開銷</b>：單次 conv kernel 啟動阻塞約 640 µs；改採 256 寬葉子並行批推理（§4.4）後，每搜尋同步次數由 160 次降至個位數（5–7 waves）。</li>
+  <li><b>鎖定 MIOpen 形狀</b>：<span class="kbd">alphazero.py</span> 於啟動時設定 <span class="kbd">MIOPEN_FIND_MODE=1</span> 與固定 256 寬批次，避免重複查核；本機 7900 XTX 仍承受每 wave +2.34 ms 的 Windows 同步成本。</li>
+  <li><b>多進程重疊 GPU/CPU</b>：Stage-2 單 worker 在 7900 XTX 上閒置 53–63% GPU；Colab L4 提升至 <span class="kbd">workers=8</span> 後可維持 70–93% GPU 利用率（1.23–1.34 s/局）。Stage-1 純 C 搜尋（<span class="kbd">s1v4</span>、<span class="kbd">sims=1600</span>、12 vCPU）則達 0.44 s/局（10,000 局共 4,361 s）。</li>
 </ul>
 
 <h3>6.4 診斷方法論：過擬合、策略崩塌與搜尋退化</h3>
 <ul>
-  <li><b>過擬合（Loss vs 勝率分離）</b>：<span class="kbd">replay_cap=100</span> 下模型會快速過擬近期自對弈分布（loss 降至 0.094 而對隨機已於 500 局飽和），需以獨立對戰得分率判斷泛化。</li>
-  <li><b>策略崩塌</b>：以 \(\varepsilon=0.25\) 根噪聲、\(\tau: 1.0 \to 0.05\) 退火，以及低溫改採訪問門檻內最大 <span class="kbd">-child.q</span> 選步（第 365–379 行）防止過早鎖定少數走法。</li>
-  <li><b>搜尋退化</b>：全展開＋弱先驗在低預算下易過度集中於少數分支（vs 隨機 96.3%，但對啟發式 MCTS 2W/1D/3L；純網路 \(w=0\) 停滯於 70–76%）。</li>
+  <li><b>過擬合（Loss vs 勝率分離）</b>：舊 <span class="kbd">replay_cap=100</span> + <span class="kbd">steps_per_game=5</span> 會讓 loss 非單調震盪（3500 局反升至 3.087）並快速過擬近期分布；將 <span class="kbd">replay_cap</span> 升至 3000、<span class="kbd">steps_per_game</span> 降為 1 並修復 D4 與遮罩後，<span class="kbd">s1v3</span> 與 <span class="kbd">s1v4</span> 全程 10-bin 損失嚴格單調下降。</li>
+  <li><b>Value Head 飽和（terminal ±1 vs root_mean）</b>：<span class="kbd">s2v3</span> 對照實驗證明：從已收斂策略接續純 <span class="kbd">terminal ±1</span> 目標時，策略頭仍保持 98.8%–100.0%，但 Value 頭 <span class="kbd">|v|&gt;0.9</span> 飆升至 10.7%、MSE 惡化至 0.9317，直接導致對戰得分率自 75.0% 崩跌至 16.3%。</li>
+  <li><b>搜尋退化（已被 D75 突破）</b>：早期純網路（<span class="kbd">w=0</span>）停滯於 70–76%（vs 隨機）與 23.3%（vs MCTS@800）的主因並非 AlphaZero 架構本身無法求解 UTTT，而是 D4 錯位、無遮罩先驗/損失、誤用 <span class="kbd">Adam</span> 與過淺 Stage-1 蒸餾目標（<span class="kbd">sims=80</span>）的疊加缺陷。修復後純網路 <span class="kbd">s1v4</span> 在 200/800/1600 三個對等預算全面超越 C 端 MCTS。</li>
 </ul>
 
 </section>
@@ -1465,15 +1525,15 @@ p(a) \propto N(s,a)^{1/\tau}
 <h3>7.1 小結</h3>
 <ul>
   <li><b>遊戲側</b>：Minimax Pro 與 MCTS 家族已全數下沉 C 後端（D51、D65）；在現行優化基準下，MCTS / RAVE / GRAVE 實測統計持平（D21）。</li>
-  <li><b>深度學習側</b>：舊配方 6000 局對隨機達 96.3%（38W/1D/1L），對等預算 MCTS 僅 23.3%（6W/2D/22L）；D22 改版配方將 600 局模型在同對戰下由 20.0% 拉升至 50.0%（13W/4D/13L）。</li>
-  <li><b>工程整合</b>：256 寬固定批次與 spawn 多進程有效壓低 Windows ROCm 的 kernel 啟動開銷；C 引擎（~37×）與 Rust 狀態層（D48）維持嚴格單向依賴（D2）。</li>
+  <li><b>深度學習側（歷史 → D75 突破）</b>：舊配方 6000 局對等預算 MCTS 僅 23.3%（6W/2D/22L）；修復 macro-major D4、遮罩先驗/KL、真 <span class="kbd">AdamW</span>、未銳化策略目標與 Stage-1 尖銳度後（D75），純網路 <span class="kbd">s1v4</span>（累計 15,000 局、<span class="kbd">sims=1600</span>）達 <b>RAW 100.0%</b>（40W/0D/0L）、<b>200v200 93.8%</b>（36W/3D/1L）、<b>800v800 70.0%</b>（18W/6D/6L）、<b>1600v1600 63.3%</b>（15W/8D/7L），且證實 <span class="kbd">terminal ±1</span> Stage-2 會造成 <span class="kbd">tanh</span> 飽和崩跌。</li>
+  <li><b>工程整合</b>：256 寬固定批次、單一 <span class="kbd">.safetensors</span> 權重（D74）、免 <span class="kbd">torch</span> Rust 推論（D72）、跨語言配方契約測試與 <span class="kbd">worker.rs</span> atomic <span class="kbd">Release</span>/<span class="kbd">Acquire</span> 競態修復（<span class="kbd">912b8d0</span>），讓訓練、測試與 CI 跨平台全綠。</li>
 </ul>
 
 <h3>7.2 後續方向</h3>
 <ul>
-  <li><b>潛在模型與低預算搜尋延伸</b>：以 MuZero[14] / LightZero[15] 的轉移學習取代手工 4 通道特徵設計，或評估以 Gumbel AlphaZero[17] 改善低預算下的先驗與策略改進品質。</li>
-  <li><b>原生效能壓縮</b>：接續 D27（C 核心）與 D48（Rust 位板），以 SIMD 壓縮搜尋每迭代常數，並評估 158 萬參數網路的 CPU 端量化／剪枝。</li>
-  <li><b>對戰基準與訓練容錯</b>：建立對 Minimax Pro／GRAVE 的標準化多預算對戰矩陣，並為多進程 worker（第 1525–1555 行已實作逾時重派與失敗記錄）補齊中斷後自動續訓；微觀殘局（空格 ≤ 2）亦可直查 <span class="kbd">build_micro_tablebase()</span>。</li>
+  <li><b>Round 2 訓練與混合價值目標</b>：由於 <span class="kbd">s1v4</span> 在 15,000 局尚未出現平台期，後續可測試混合目標（如 <span class="kbd">0.7 * root_mean + 0.3 * terminal</span>）搭配 Stage-1 replay carry-over，或延長 <span class="kbd">sims=1600/3200</span> 蒸餾，並補齊對 Minimax Pro／GRAVE 的標準化多預算對戰矩陣。</li>
+  <li><b>原生推論管線（<span class="kbd">docs/PROPOSAL.md</span>）</b>：取代或加速現行 <span class="kbd">burn/wgpu</span>（載入期折疊 13 層 Conv+BatchNorm、單 caller 跳過 2ms padding、評估原生 Vulkan <span class="kbd">ash</span> / CoopMat 或 CPU SIMD 推論線）。</li>
+  <li><b>低預算搜尋與訓練容錯</b>：評估 Gumbel AlphaZero[17]（可比預算 \(T \ge 162\)）、MuZero[14] / LightZero[15] 及等參數架構對照；為多進程 worker 補齊中斷後自動續訓，並評估微觀殘局（空格 ≤ 2）直查 <span class="kbd">build_micro_tablebase()</span> 與 158 萬參數網路 CPU 量化／剪枝。</li>
 </ul>
 </section>
 
@@ -1481,7 +1541,7 @@ p(a) \propto N(s,a)^{1/\tau}
 <h2><span class="no">附</span>附錄：資料來源、決策對照與差異註記</h2>
 
 <h3>A.1 決策編號對照（docs/decisions.md）</h3>
-<p class="tbl-cap" id="tbl8">表 8　決策編號對照（D2–D69）</p>
+<p class="tbl-cap" id="tbl10">表 10　決策編號對照（D2–D75）</p>
 <table>
   <thead>
     <tr><th>編號</th><th>決策</th><th>報告引用處</th></tr>
@@ -1525,13 +1585,16 @@ p(a) \propto N(s,a)^{1/\tau}
     <tr><td>D67</td><td>所有編譯產物集中到 <span class="kbd">bin/</span></td><td>A.6</td></tr>
     <tr><td>D55–D56、D64</td><td>Rust 優先核心整併、Phase A 驗收、後端探針收案</td><td>—（研究線，不在本報告範圍）</td></tr>
     <tr><td>D66、D68–D69</td><td>原生層與 AlphaZero 的 UI 診斷；IKB 主題</td><td>—（UI，本報告未涵蓋）</td></tr>
+    <tr><td>D70–D73</td><td>三分授權 <span class="kbd">NOTICE</span>；模糊 SVG 背景；免 <span class="kbd">torch</span> <span class="kbd">sba_debug serve</span> 推論；<span class="kbd">dev.py check</span> 統一 10 門禁</td><td>§1.1、A.6</td></tr>
+    <tr><td>D74</td><td>單一 <span class="kbd">.safetensors</span> 權重、跨語言配方契約、否決 <span class="kbd">burn 0.21.0</span>、退役 Python Stage-1 包裝</td><td>§1、§5.1、§6.1</td></tr>
+    <tr><td>D75</td><td>修復 macro-major D4、遮罩 prior/KL、真 <span class="kbd">AdamW</span>、未銳化目標與 <span class="kbd">worker.rs</span> 競態；Colab L4 <span class="kbd">s1v4</span> 全面勝過 C MCTS</td><td>§1、§2.6、§4.2、§6.2、§6.4、§7</td></tr>
     <tr><td>其餘</td><td>D1、D5–D7、D9–D10、D16、D24、D40、D42、D44–D45、D47、D49、D52、D62：入口、授權、字型、UI、CLI、CI 與工具鏈</td><td>—（與本報告內容無直接對應）</td></tr>
   </tbody>
 </table>
-<p class="src-label">D19–D23 為 v1.1 補列，D25–D35 為 v1.4 補列，D36–D69 為 v1.5 補列；其中未在內文展開者列此僅為與 <span class="kbd">docs/decisions.md</span> 對齊。</p>
+<p class="src-label">D19–D23 為 v1.1 補列，D25–D35 為 v1.4 補列，D36–D69 為 v1.5 補列，D70–D75 為 v1.6 補列；其中未在內文展開者列此僅為與 <span class="kbd">docs/decisions.md</span> 對齊。</p>
 
 <h3>A.2 數據來源與引用標註</h3>
-<p class="tbl-cap" id="tbl9">表 9　數據來源與引用標註</p>
+<p class="tbl-cap" id="tbl11">表 11　數據來源與引用標註</p>
 <table>
   <thead>
     <tr><th>數據</th><th>數值</th><th>來源</th></tr>
@@ -1562,24 +1625,26 @@ p(a) \propto N(s,a)^{1/\tau}
     <tr><td>D4 增強一致性檢查</td><td>8 對稱 × 81 走法：終極版 432／567 不一致；普通模式不受影響</td><td>設計文件 v1.1 §9.1、附錄 B</td></tr>
     <tr><td>值視角檢查</td><td>「下一步即勝」局面：<span class="kbd">root.q = +0.9650</span> vs <span class="kbd">_root_value = −0.9648</span></td><td>設計文件 v1.1 §9.2、附錄 B</td></tr>
     <tr><td>GRAVE 共享表結構</td><td>400 sims：nodes = 401、unique refs = 1、同一 <span class="kbd">rave</span> 表內 mover ∈ {None, X, O}</td><td>設計文件 v1.1 §17.3</td></tr>
+    <tr><td>D75 本機驗證 CSV（RX 7900 XTX）</td><td><span class="kbd">az_local_fix_s1</span> (g751–1000: 0.2271)、<span class="kbd">az_local_s1_800</span> (g1001–2000: 0.2281)、<span class="kbd">az_local_s2_800</span> (g151–300: 0.8229)</td><td>本地 <span class="kbd">models/az_local_*.csv</span>（gitignored）</td></tr>
+    <tr><td>D75 Colab L4 戰役（<span class="kbd">s1v3</span> / <span class="kbd">s2v3</span> / <span class="kbd">s1v4</span>）</td><td><span class="kbd">s1v4</span>：RAW 40W/0D/0L（100.0%）、200v200 36W/3D/1L（93.8%）、800v800 18W/6D/6L（70.0%）、1600v1600 15W/8D/7L（63.3%）</td><td>docs/decisions.md（D75）；Drive 備份 <span class="kbd">s1v3.csv</span> / <span class="kbd">s2v3_rm.csv</span> / <span class="kbd">s1v4.csv</span></td></tr>
   </tbody>
 </table>
 
 <h3>A.3 差異與誠實註記</h3>
 <ol>
-  <li><b>SearchNode 註解 vs 實際展開</b>：類別註解（<span class="kbd">src/az/alphazero.py</span> 第 193–200 行）仍稱「逐一展開」，但 <span class="kbd">mcts_search</span>（第 348–371 行）實為<b>首次訪問全展開</b>（標準 AZ，D13）；本報告以實作為準。</li>
-  <li><b>PUCT 分母（v1.2 更正）</b>：<span class="kbd">src/az/alphazero.py</span>（第 229–244 行）含經典 AZ 的 <span class="kbd">+1</span>（\(c\,P\sqrt{N+N_v}/(1+N+N_v)\)），僅 C 引擎傳統樹為 UCT（<span class="kbd">sba_mcts.c</span> 第 207–208 行、<span class="kbd">sba_rave.c</span>）。</li>
+  <li><b>SearchNode 註解 vs 實際展開</b>：類別註解（<span class="kbd">src/az/alphazero.py</span> 第 193–200 行）仍稱「逐一展開」，但 <span class="kbd">mcts_search</span> 實為<b>首次訪問全展開</b>（標準 AZ，D13）；本報告以實作為準。</li>
+  <li><b>PUCT 分母（v1.2 更正）</b>：<span class="kbd">src/az/alphazero.py</span> 含經典 AZ 的 <span class="kbd">+1</span>（\(c\,P\sqrt{N+N_v}/(1+N+N_v)\)），僅 C 引擎傳統樹為 UCT（<span class="kbd">sba_mcts.c</span>、<span class="kbd">sba_rave.c</span>）。</li>
   <li><b>bitboard 開關（已退役）</b>：舊開關已隨純 Python 堆疊於 D65 移除；現行位板固定內建於 Rust 狀態層（D48，§2.4）。</li>
   <li><b>BATCH_SIZE 演進</b>：D13 記錄 16、D17 固定 256；現行程式碼為 256。</li>
-  <li><b>損失曲線與勝率圖基準</b>：800 局（3.37→1.29）與 6000 局（2.846→0.094）為起訖端點，虛線僅示意；400 局 97.5% 與 800 局 90% 來自不同 run，不代表非單調。</li>
+  <li><b>損失曲線與勝率圖基準</b>：早期 800 局（3.37→1.29）與 6000 局（2.846→0.094）為起訖端點，虛線僅示意；圖 1–4 保留歷史量測，圖 5–6 為 D75 修復後同量規（<span class="kbd">open=2, seed=2026</span>）之單次完整 run。</li>
   <li><b>加速比與牆鐘不互推</b>：「3.17 s/局 → 2.96×」與「7.1 h → 62 min」屬不同時期量測，不可直接相乘比較。</li>
-  <li><b>硬體與環境</b>：GPU 數據量於 Windows 原生 ROCm（RX 7900 XTX）；WSL2 路徑因 <span class="kbd">/dev/kfd</span> 問題僅作備案（<span class="kbd">docs/rocm-wsl2.md</span>）。</li>
-  <li><b>行號對齊與基準凍結</b>：v1.5 全書程式碼區塊、檔名與行號對齊 v0.6.0，並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對；§6 歷史量測保留原值。</li>
+  <li><b>硬體與樣本誤差棒</b>：本機量測於 Windows 原生 ROCm（RX 7900 XTX，WSL2 僅作備案見 <span class="kbd">docs/rocm-wsl2.md</span>）；D75 大規模戰役於 Google Colab Pro L4 GPU（CUDA 13.0，12 vCPU）執行。所有對戰分數保守誤差上界為 \(n=40\Rightarrow\pm 8\%\)、\(n=30\Rightarrow\pm 9\%\)。</li>
+  <li><b>程式碼區塊逐字對齊</b>：v1.6 程式碼區塊已全數同步並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對。</li>
 </ol>
 
 <h3 id="a4">A.4 參考文獻</h3>
 <p>本報告的技術主張可回溯至以下原始文獻；編號對應內文方括號引用標記 [n]，「用於本報告」欄標示對應章節或 <span class="kbd">docs/decisions.md</span> 的決策編號。</p>
-<p class="tbl-cap" id="tbl10">表 10　參考文獻（17 筆）</p>
+<p class="tbl-cap" id="tbl12">表 12　參考文獻（17 筆）</p>
 <table>
   <thead>
     <tr><th>#</th><th>文獻</th><th>用於本報告</th></tr>
@@ -1607,7 +1672,7 @@ p(a) \propto N(s,a)^{1/\tau}
 <p class="src-label">卷期頁碼以出版方頁面為準；第 13、15、17 項附 arXiv／OpenReview 公開頁面連結。</p>
 
 <h3>A.5 符號表</h3>
-<p class="tbl-cap" id="tbl11">表 11　符號表</p>
+<p class="tbl-cap" id="tbl13">表 13　符號表</p>
 <table>
   <thead>
     <tr><th>符號</th><th>意義</th></tr>
@@ -1660,7 +1725,7 @@ python docs/static-build/check-report-blocks.py
 </code></pre>
 
 <h3>A.7 版本紀錄</h3>
-<p class="tbl-cap" id="tbl12">表 12　版本紀錄（v1.0–v1.5）</p>
+<p class="tbl-cap" id="tbl14">表 14　版本紀錄（v1.0–v1.6）</p>
 <table>
   <thead>
     <tr><th>版本</th><th>日期</th><th>變更</th></tr>
@@ -1670,14 +1735,15 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.1</td><td>2026-09-27</td><td>新增 §6.5 運算資源、§8 研究延伸（GRAVE-PUCT v1.1）與 A.4 參考文獻；套用 Endfield 主題與深／淺切換</td></tr>
     <tr><td>v1.2</td><td>2026-09-27</td><td>§1 擴充為中英摘要／貢獻／非目標；新增 §8.7 缺陷影響評估（更正 v1.1 的「尚未影響產品線」宣稱）、§9–§12、A.5–A.7；圖表編號與清單；對戰表補 \(n\) 與 \(\pm\sigma\)；更正 A.2 的 20.0% → 23.3% 並補 D22 配方對照列</td></tr>
     <tr><td>v1.3</td><td>2026-09-28</td><td>§7.2 未來研究補六項（β 排程理論化、共享統計收斂條件、共享類設計換遊戲、Gumbel 家族整合、量測儀器 artifact）；新增文獻 [17]（Gumbel AlphaZero）；文獻 [16] 更新為設計文件 v1.2 與 D1–D29；同步設計文件 §18（β 更正、量測規範）與 §19（未來研究方向）</td></tr>
-    <tr><td>v1.4</td><td>2026-11-07</td><td>新增 §3.8 原生 C 引擎後端（D25–D30）；§1、§3.5.4、§3.6、§5.5 同步 C 化現況；sba.toml 更名 config.toml（D28）；移除 §6.5 雲端資源雜談與研究軌章節；表 8 對照延伸至 D35</td></tr>
-    <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 8 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
+    <tr><td>v1.4</td><td>2026-11-07</td><td>新增 §3.8 原生 C 引擎後端（D25–D30）；§1、§3.5.4、§3.6、§5.5 同步 C 化現況；sba.toml 更名 config.toml（D28）；移除 §6.5 雲端資源雜談與研究軌章節；表 10 對照延伸至 D35</td></tr>
+    <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 10 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
+    <tr><td>v1.6</td><td>2026-12-20</td><td>對齊 <span class="kbd">dev</span> <span class="kbd">912b8d0</span> / D70–D75：更新 §1、§2.6、§4.2、§4.3.2、§4.5、§5.1、§6.0–6.4、§7、A.1–A.3；新增表 7–8 與圖 5–6（完整 <span class="kbd">s1v2</span>→<span class="kbd">s1v3</span>→<span class="kbd">s2v3</span>→<span class="kbd">s2v3_rm</span>→<span class="kbd">s1v4</span> 消融與 10-bin 收斂曲線、RX 7900 XTX vs Colab L4 剖析）</td></tr>
   </tbody>
 </table>
 </section>
 
 <footer>
-  本報告 v1.5：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/ 與 src/sba-game/，v0.6.0 現況）與 docs/decisions.md、docs/rocm-wsl2.md 撰寫；
+  本報告 v1.6：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/、src/sba-game/ 與 src/sba-core/，dev 912b8d0 現況）與 docs/decisions.md（D1–D75）、docs/rocm-wsl2.md 撰寫；
   所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later；內嵌元件保留各自授權：Noto Sans TC © 2014–2021 Adobe（SIL OFL 1.1，見 docs/assets/fonts/OFL.txt）、highlight.js 主題（BSD-3-Clause）與 MathJax 3（Apache-2.0）。
 </footer>
 
@@ -1794,6 +1860,73 @@ new Chart(document.getElementById('chartSpeed'), {
       y: { min: 0, title: { display: true, text: '加速比（對串行）' } }
     },
     plugins: { legend: { display: false } }
+  }
+});
+
+new Chart(document.getElementById('chartPostFixEval'), {
+  type: 'line',
+  data: {
+    datasets: [
+      {
+        label: 's1v3 (sims=800)',
+        data: [{x: 1000, y: 22.5}, {x: 2000, y: 35.0}, {x: 3000, y: 40.0}, {x: 4000, y: 70.0}, {x: 5000, y: 75.0}],
+        borderColor: '#60a5fa',
+        backgroundColor: '#60a5fa',
+        pointRadius: 4,
+        tension: 0.1
+      },
+      {
+        label: 's1v4 (sims=1600, 接續 s1v3)',
+        data: [{x: 7000, y: 72.5}, {x: 9000, y: 73.8}, {x: 11000, y: 88.8}, {x: 13000, y: 82.5}, {x: 15000, y: 93.8}],
+        borderColor: '#14b8a6',
+        backgroundColor: '#14b8a6',
+        pointRadius: 5,
+        tension: 0.1
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    scales: {
+      x: { type: 'linear', title: { display: true, text: '累計自對弈局數' }, min: 0, max: 16000 },
+      y: { min: 0, max: 100, title: { display: true, text: '200v200 得分率 %' } }
+    },
+    plugins: { legend: { position: 'bottom' } }
+  }
+});
+
+new Chart(document.getElementById('chartPostFixLoss'), {
+  type: 'line',
+  data: {
+    labels: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+    datasets: [
+      {
+        label: 's1v3 (5k, sims=800)',
+        data: [0.2677, 0.2476, 0.2346, 0.2286, 0.2191, 0.2153, 0.2119, 0.2064, 0.2043, 0.2019],
+        borderColor: '#60a5fa',
+        backgroundColor: '#60a5fa',
+        pointRadius: 3,
+        tension: 0.1
+      },
+      {
+        label: 's1v4 (+10k, sims=1600)',
+        data: [0.2093, 0.2059, 0.2010, 0.1940, 0.1907, 0.1855, 0.1807, 0.1783, 0.1763, 0.1751],
+        borderColor: '#14b8a6',
+        backgroundColor: '#14b8a6',
+        pointRadius: 3,
+        tension: 0.1
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    scales: {
+      x: { title: { display: true, text: '分段區間（10-bin 等分）' } },
+      y: { min: 0.15, max: 0.28, title: { display: true, text: '平均總損失 (Lp + Lv)' } }
+    },
+    plugins: { legend: { position: 'bottom' } }
   }
 });
 </script>
