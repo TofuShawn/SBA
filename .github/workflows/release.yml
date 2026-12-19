@@ -1,18 +1,19 @@
 name: Release
 
-# Publish a release package: the tracked source tree (git archive; docs/ is
+# Publish release packages: the tracked source tree (git archive; docs/ is
 # export-ignored via .gitattributes — the notes live on the release page,
-# the paper trail stays in the repo) plus the natively built sba_engine.dll
-# and sba_game.dll, and a start.bat that bootstraps .venv on first launch —
-# users only need Python, not a compiler or a Rust toolchain.
+# the paper trail stays in the repo) plus the natively built engines
+# (sba_engine/sba_game) and a venv-bootstrapping launcher (start.bat on
+# Windows x64, start.sh on Linux x64) — users only need Python, not a
+# compiler or a Rust toolchain.
 #
 # Triggers: push a v* tag, or run manually from the Actions tab. The manual
 # run publishes only when the `tag` input is filled (e.g. v0.1.0 — the tag
 # is created on the checked-out commit automatically); an empty input keeps
 # it artifact-only for testing the packaging.
 #
-# Linux/macOS users build from source: `pip install -r requirements.txt`
-# then `python src/tools/build.py` (see README §2).
+# macOS users build from source: `pip install -r requirements.txt` then
+# `python src/tools/build.py` (see README §2).
 
 on:
   push:
@@ -28,7 +29,7 @@ permissions:
   contents: write
 
 jobs:
-  package:
+  package-windows:
     name: Package (windows-x64)
     runs-on: windows-latest
     timeout-minutes: 15
@@ -177,13 +178,139 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  package-linux:
+    name: Package (linux-x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      # Required, not optional: since D65 the Ultimate game has no Python
+      # implementation left, so a package without sba_game.so can only run
+      # Normal mode and raises on the first Ultimate board.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native engines (sba_engine.so + sba_game.so)
+        run: python src/tools/build.py
+
+      - name: Smoke-load the engines
+        run: |
+          test -f bin/sba_engine.so || {
+            echo "sba_engine.so missing — no search backend"; exit 1; }
+          test -f bin/sba_game.so || {
+            echo "sba_game.so missing — Ultimate cannot run"; exit 1; }
+          ldd bin/sba_engine.so bin/sba_game.so
+          python -c "import ctypes; ctypes.CDLL('bin/sba_engine.so'); print('engine ok')"
+          python -c "import ctypes; ctypes.CDLL('bin/sba_game.so'); print('game layer ok')"
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package source + prebuilt engine
+        env:
+          TAG: ${{ steps.tag.outputs.tag || format('dev-{0}', github.run_number) }}
+        run: |
+          mkdir -p dist
+          TAR="dist/SBA-${TAG}-linux-x64.tar"
+          TGZ="${TAR}.gz"
+          git archive --format=tar -o "$TAR" HEAD
+          # ship the repo's own launcher when tracked; otherwise generate
+          # the venv-bootstrap start.sh (mirrors the sba.py entry point)
+          HAS_START_SH=0
+          if git cat-file -e HEAD:start.sh 2>/dev/null; then
+            HAS_START_SH=1
+          fi
+          python - "$TAR" "$HAS_START_SH" <<'PY'
+          import io, sys, tarfile
+
+          tar_path, has_start = sys.argv[1], sys.argv[2] == '1'
+          launcher = '\n'.join([
+              '#!/usr/bin/env sh',
+              'set -eu',
+              'cd "$(dirname "$0")"',
+              'PY=".venv/bin/python"',
+              'if [ ! -x "$PY" ]; then',
+              '    echo "[SBA] Creating virtual environment ..."',
+              '    python3 -m venv .venv',
+              '    echo "[SBA] Installing dependencies ..."',
+              '    "$PY" -m pip install -r requirements.txt',
+              'fi',
+              'echo "[SBA] Starting ..."',
+              'exec "$PY" sba.py "$@"',
+          ]) + '\n'
+
+          def add_exec(tf, src, arcname):
+              ti = tf.gettarinfo(src, arcname=arcname)
+              ti.mode = 0o755
+              with open(src, 'rb') as fh:
+                  tf.addfile(ti, fh)
+
+          with tarfile.open(tar_path, 'a') as tf:
+              if has_start:
+                  add_exec(tf, 'start.sh', 'start.sh')
+                  print('packed: tracked start.sh + engines')
+              else:
+                  data = launcher.encode('utf-8')
+                  ti = tarfile.TarInfo('start.sh')
+                  ti.size = len(data)
+                  ti.mode = 0o755
+                  tf.addfile(ti, io.BytesIO(data))
+                  print('packed: generated start.sh + engines')
+              add_exec(tf, 'bin/sba_engine.so', 'bin/sba_engine.so')
+              add_exec(tf, 'bin/sba_game.so', 'bin/sba_game.so')
+          PY
+          gzip -9 -n "$TAR"
+          sha256sum "$TGZ" > "$TGZ".sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SBA-linux-x64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [package-windows, package-linux]
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: SBA-*
+          path: dist
+          merge-multiple: true
+
       - name: Create GitHub Release
-        if: steps.tag.outputs.tag != ''
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
+          ls -lh dist/
           # written notes win (docs/releases/<tag>.md); tags without one
           # fall back to the auto-generated commit list
           if [ -f "docs/releases/${TAG}.md" ]; then
