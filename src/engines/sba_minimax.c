@@ -524,25 +524,58 @@ static ProEntry *pro_lookup(ProSearch *ps, const uint64_t k[3]) {
     return NULL;
 }
 
+/* Store with depth-preferred replacement.
+ *
+ * The table is capped at tt_max entries. The old code stopped storing as
+ * soon as that cap was reached, so once the first tt_max distinct positions
+ * were in, the table froze on stale (often shallow) entries for the rest of
+ * the search. Now, when the table is at its cap, a new entry may replace the
+ * shallowest slot seen in its probe window — but only if it is strictly
+ * deeper, so deep results are never evicted by shallow ones.
+ */
 static void pro_store(ProSearch *ps, const uint64_t k[3], int32_t depth,
                       int32_t flag, double score, int32_t move) {
-    if (ps->used >= ps->tt_max) return;
     uint32_t idx = (uint32_t)(pro_hash(k) & (uint64_t)(ps->cap - 1));
+    uint32_t victim = 0;
+    int32_t victim_depth = 0;
+    int32_t have_victim = 0;
     for (int32_t guard = 0; guard < 64; guard++) {
         ProEntry *e = &ps->slots[idx];
-        if (!e->used) { ps->used++; e->used = 1; }
-        else if (e->k[0] != k[0] || e->k[1] != k[1] || e->k[2] != k[2]) {
-            idx = (idx + 1) & (uint32_t)(ps->cap - 1);
-            continue;
-        } else if (e->depth > depth) {
+        if (!e->used) {
+            if (ps->used < ps->tt_max) {
+                ps->used++;
+                e->used = 1;
+                e->depth = depth;
+                e->flag = flag;
+                e->score = score;
+                e->move = move;
+                e->k[0] = k[0]; e->k[1] = k[1]; e->k[2] = k[2];
+                return;
+            }
+            break;   /* at cap: replace the shallowest slot in this window */
+        }
+        if (e->k[0] == k[0] && e->k[1] == k[1] && e->k[2] == k[2]) {
+            if (e->depth > depth) return;
+            e->depth = depth;
+            e->flag = flag;
+            e->score = score;
+            e->move = move;
             return;
         }
+        if (!have_victim || e->depth < victim_depth) {
+            victim_depth = e->depth;
+            victim = idx;
+            have_victim = 1;
+        }
+        idx = (idx + 1) & (uint32_t)(ps->cap - 1);
+    }
+    if (have_victim && depth > victim_depth) {
+        ProEntry *e = &ps->slots[victim];
         e->depth = depth;
         e->flag = flag;
         e->score = score;
         e->move = move;
         e->k[0] = k[0]; e->k[1] = k[1]; e->k[2] = k[2];
-        return;
     }
 }
 

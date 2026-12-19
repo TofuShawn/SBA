@@ -198,6 +198,15 @@ def get_ai_move(game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=Non
       {'engine', 'budget', 'depth', 'picked_text', 'top': [(text, share, wr)],
       'note'} so UIs can display what the engine considered.
     """
+    if game.is_over():
+        # no move exists on a finished board: return None instead of letting
+        # Random/Basic/Solver index an empty list, or MCTS report a misleading
+        # "Ultimate boards only". Callers already treat None as "no move".
+        if trace is not None:
+            trace.setdefault("engine", ai_type)
+            trace["picked_text"] = ""
+            trace["note"] = "game over"
+        return None
     move = _get_ai_move_impl(game, ai_type, mcts_budget, minimax_depth, on_progress, trace)
     if move is None:
         # last-resort fallback: never hand the UI a None move on a live board
@@ -205,7 +214,7 @@ def get_ai_move(game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=Non
         move = random.choice(legal) if legal else None
     if trace is not None:
         trace.setdefault("engine", ai_type)
-        trace["picked_text"] = move_text(move)
+        trace["picked_text"] = move_text(move) if move is not None else ""
     return move
 
 

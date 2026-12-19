@@ -199,6 +199,38 @@ def test_c_minimax_pro_prefers_the_faster_win():
     assert _ce().minimax_pro(g, 5) == (2, 2)
 
 
+def test_c_minimax_pro_tt_replacement_keeps_scores_exact():
+    """Depth-preferred TT replacement must not change the search value: a
+    tiny table (which now replaces shallow entries once it is at its cap)
+    and a huge one must agree on the score for the same position."""
+    import ctypes
+
+    ce = _ce()
+    lib = ce._load()
+    if lib is None:
+        pytest.skip("native engine not built")
+    g = _out_of_book()
+    ca, ma, player, active = ce._serialized_arrays(g)
+    scores = []
+    for tt_max in (4, 8, 64, 300000):
+        opts = ce.ProOpts(1, 1, 1, 1, 1, tt_max)
+        best = ctypes.c_int32(-1)
+        score = ctypes.c_double(0.0)
+        lib.sba_minimax_pro(
+            ca,
+            ma,
+            player,
+            active,
+            4,
+            8000,
+            ctypes.byref(opts),
+            ctypes.byref(best),
+            ctypes.byref(score),
+        )
+        scores.append(score.value)
+    assert len(set(scores)) == 1, scores
+
+
 def test_c_minimax_pro_time_limit_stays_sane():
     """A tight cap must return promptly (the fallback move path)."""
     g = _out_of_book()
