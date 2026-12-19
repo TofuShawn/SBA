@@ -1,0 +1,208 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Specialized 3x3 same-padding conv for channels=128 (AZNet main backbone).
+// Implicit-GEMM over M = N*81 output positions, K = 9*128 = 1152 (tap-major,
+// ic inner), N = 128 output channels, with shared-memory A/B tiles and
+// register double-buffering. Bias + optional ReLU + optional residual add are
+// fused in the epilogue. Compile-time variant knobs:
+//   -DTILE_M=32  -DTILE_N=32 -DRTM=4 -DRTN=4  (small / low batch, 64 threads)
+//   -DTILE_M=64  -DTILE_N=64 -DRTM=4 -DRTN=4  (large / batched, 256 threads)
+#version 460
+
+#ifndef TILE_M
+#define TILE_M 64
+#endif
+#ifndef TILE_N
+#define TILE_N 64
+#endif
+#ifndef RTM
+#define RTM 4
+#endif
+#ifndef RTN
+#define RTN 4
+#endif
+
+#define WMT (TILE_M / RTM)
+#define WNT (TILE_N / RTN)
+#define THREADS (WMT * WNT)
+#define A_VECS_STRIDE (TILE_M / 4 + 1)
+#define B_VECS_STRIDE (TILE_N / 4 + 1)
+#define K_TILE 16u
+#define N_VECS (TILE_N / 4)
+#define B_UNITS (K_TILE * N_VECS)
+#define B_VECS_PER_THREAD (B_UNITS / THREADS)
+
+layout(local_size_x = THREADS) in;
+
+// vec4 views: activations are NHWC (pixel stride 128 floats = 32 vec4),
+// weights are [K=1152][128] floats (row stride 32 vec4).
+layout(std430, set = 0, binding = 0) readonly buffer Src { vec4 src4[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { vec4 dst4[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { vec4 res4[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { vec4 w4[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // weight float offset (vec4 aligned)
+    uint p1; // bias float offset (vec4 aligned)
+    uint p2; // total_m = N * 81
+    uint p3; // flags: bit0 relu, bit1 residual add
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+shared vec4 sA[2][K_TILE][A_VECS_STRIDE];
+shared vec4 sB[2][K_TILE][B_VECS_STRIDE];
+
+vec4 load_a_pixel(uint mg, int ky, int kx, uint ic_vec) {
+    if (mg >= pc.p2) return vec4(0.0);
+    uint n = mg / 81u;
+    uint p = mg - n * 81u;
+    int y = int(p / 9u);
+    int x = int(p - uint(y) * 9u);
+    int iy = y + ky;
+    int ix = x + kx;
+    if (iy < 0 || iy > 8 || ix < 0 || ix > 8) return vec4(0.0);
+    uint pixel = n * 81u + uint(iy * 9 + ix);
+    return src4[pixel * 32u + ic_vec];
+}
+
+void prefetch_a(uint kt, uint tile_m, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
+    uint tid = gl_LocalInvocationIndex;
+    uint mvec = tid >> 2;
+    uint icg = tid & 3u;
+    uint tap = kt >> 3;
+    uint ic_vec = ((kt & 7u) << 2) + icg;
+    int ky = int(tap / 3u) - 1;
+    int kx = int(tap - (tap / 3u) * 3u) - 1;
+    uint base = tile_m + (mvec << 2);
+    r0 = load_a_pixel(base + 0u, ky, kx, ic_vec);
+    r1 = load_a_pixel(base + 1u, ky, kx, ic_vec);
+    r2 = load_a_pixel(base + 2u, ky, kx, ic_vec);
+    r3 = load_a_pixel(base + 3u, ky, kx, ic_vec);
+}
+
+vec4 prefetch_b(uint kt, uint tile_n, uint unit) {
+    uint k_local = unit / N_VECS;
+    uint n_vec = unit - k_local * N_VECS;
+    uint kg = kt * K_TILE + k_local;
+    return w4[(pc.p0 >> 2) + kg * 32u + (tile_n >> 2) + n_vec];
+}
+
+#if RTM == 8
+#define DECL_ACC vec4 acc0 = vec4(0.0), acc1 = vec4(0.0), acc2 = vec4(0.0), acc3 = vec4(0.0); \
+                 vec4 acc4 = vec4(0.0), acc5 = vec4(0.0), acc6 = vec4(0.0), acc7 = vec4(0.0);
+#define STEP(K) { \
+    vec4 b = sB[buf][K][ty]; \
+    vec4 a0 = sA[buf][K][tx * 2u]; \
+    vec4 a1 = sA[buf][K][tx * 2u + 1u]; \
+    acc0 = fma(vec4(a0.x), b, acc0); \
+    acc1 = fma(vec4(a0.y), b, acc1); \
+    acc2 = fma(vec4(a0.z), b, acc2); \
+    acc3 = fma(vec4(a0.w), b, acc3); \
+    acc4 = fma(vec4(a1.x), b, acc4); \
+    acc5 = fma(vec4(a1.y), b, acc5); \
+    acc6 = fma(vec4(a1.z), b, acc6); \
+    acc7 = fma(vec4(a1.w), b, acc7); }
+#define STORE_ROWS(V) { \
+    V(0, acc0) V(1, acc1) V(2, acc2) V(3, acc3) \
+    V(4, acc4) V(5, acc5) V(6, acc6) V(7, acc7) }
+#else
+#define DECL_ACC vec4 acc0 = vec4(0.0), acc1 = vec4(0.0), acc2 = vec4(0.0), acc3 = vec4(0.0);
+#define STEP(K) { \
+    vec4 b = sB[buf][K][ty]; \
+    vec4 a0 = sA[buf][K][tx]; \
+    acc0 = fma(vec4(a0.x), b, acc0); \
+    acc1 = fma(vec4(a0.y), b, acc1); \
+    acc2 = fma(vec4(a0.z), b, acc2); \
+    acc3 = fma(vec4(a0.w), b, acc3); }
+#define STORE_ROWS(V) { V(0, acc0) V(1, acc1) V(2, acc2) V(3, acc3) }
+#endif
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint tx = tid % WMT;
+    uint ty = tid / WMT;
+    uint tile_m = gl_WorkGroupID.x * TILE_M;
+    uint tile_n = gl_WorkGroupID.y * TILE_N;
+
+    DECL_ACC
+    vec4 r0 = vec4(0.0), r1 = vec4(0.0), r2 = vec4(0.0), r3 = vec4(0.0);
+    if (tid < TILE_M) {
+        prefetch_a(0u, tile_m, r0, r1, r2, r3);
+    }
+    vec4 pfB[B_VECS_PER_THREAD];
+    for (uint bi = 0u; bi < uint(B_VECS_PER_THREAD); ++bi) {
+        pfB[bi] = prefetch_b(0u, tile_n, tid + bi * THREADS);
+    }
+
+    {
+        if (tid < TILE_M) {
+            uint mvec = tid >> 2;
+            uint kb = (tid & 3u) << 2;
+            sA[0][kb + 0u][mvec] = vec4(r0.x, r1.x, r2.x, r3.x);
+            sA[0][kb + 1u][mvec] = vec4(r0.y, r1.y, r2.y, r3.y);
+            sA[0][kb + 2u][mvec] = vec4(r0.z, r1.z, r2.z, r3.z);
+            sA[0][kb + 3u][mvec] = vec4(r0.w, r1.w, r2.w, r3.w);
+        }
+        for (uint bi = 0u; bi < uint(B_VECS_PER_THREAD); ++bi) {
+            uint unit = tid + bi * THREADS;
+            uint kl = unit / N_VECS;
+            uint nv = unit - kl * N_VECS;
+            sB[0][kl][nv] = pfB[bi];
+        }
+    }
+    barrier();
+
+    const uint NUM_KT = 72u; // 1152 / 16
+    for (uint kt = 0u; kt < NUM_KT; ++kt) {
+        uint buf = kt & 1u;
+        // Issue global loads for the next tile while computing this one.
+        if (kt + 1u < NUM_KT) {
+            if (tid < TILE_M) {
+                prefetch_a(kt + 1u, tile_m, r0, r1, r2, r3);
+            }
+            for (uint bi = 0u; bi < uint(B_VECS_PER_THREAD); ++bi) {
+                pfB[bi] = prefetch_b(kt + 1u, tile_n, tid + bi * THREADS);
+            }
+        }
+        STEP(0) STEP(1) STEP(2) STEP(3)
+        STEP(4) STEP(5) STEP(6) STEP(7)
+        STEP(8) STEP(9) STEP(10) STEP(11)
+        STEP(12) STEP(13) STEP(14) STEP(15)
+        barrier();
+        if (kt + 1u < NUM_KT) {
+            uint nbuf = buf ^ 1u;
+            if (tid < TILE_M) {
+                uint mvec = tid >> 2;
+                uint kb = (tid & 3u) << 2;
+                sA[nbuf][kb + 0u][mvec] = vec4(r0.x, r1.x, r2.x, r3.x);
+                sA[nbuf][kb + 1u][mvec] = vec4(r0.y, r1.y, r2.y, r3.y);
+                sA[nbuf][kb + 2u][mvec] = vec4(r0.z, r1.z, r2.z, r3.z);
+                sA[nbuf][kb + 3u][mvec] = vec4(r0.w, r1.w, r2.w, r3.w);
+            }
+            for (uint bi = 0u; bi < uint(B_VECS_PER_THREAD); ++bi) {
+                uint unit = tid + bi * THREADS;
+                uint kl = unit / N_VECS;
+                uint nv = unit - kl * N_VECS;
+                sB[nbuf][kl][nv] = pfB[bi];
+            }
+            barrier();
+        }
+    }
+
+    vec4 bias = w4[(pc.p1 >> 2) + (tile_n >> 2) + ty];
+    uint col_vec = (tile_n >> 2) + ty;
+#define STORE_ROW(R, ACC) { \
+    uint mg = tile_m + tx * RTM + uint(R); \
+    if (mg < pc.p2) { \
+        vec4 v = (ACC) + bias; \
+        uint idx = mg * 32u + col_vec; \
+        if ((pc.p3 & 2u) != 0u) v += res4[idx]; \
+        if ((pc.p3 & 1u) != 0u) v = max(v, vec4(0.0)); \
+        dst4[idx] = v; \
+    } }
+    STORE_ROWS(STORE_ROW)
+}

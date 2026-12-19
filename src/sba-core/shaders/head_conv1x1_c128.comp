@@ -1,0 +1,62 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Specialized channels=128 1x1 conv head (pol_conv / val_conv).
+// One workgroup per sample: stages the NHWC activations transposed into LDS
+// ([ic][pixel]) with coalesced vec4 global loads, then computes all 8x81
+// outputs with conflict-free LDS reads. Writes NCHW [N,8,81] (torch flatten
+// order) with bias + ReLU fused.
+#version 460
+
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { vec4 src4[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { vec4 res4[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // weight float offset ([128][8], vec4 aligned)
+    uint p1; // bias float offset
+    uint p2; // N batch
+    uint p3;
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+shared float sIn[128u * 81u]; // [ic][pixel]
+shared float sW[128u * 8u];   // [ic][oc]
+
+void main() {
+    uint n = gl_WorkGroupID.x;
+    if (n >= pc.p2) return;
+    uint tid = gl_LocalInvocationID.x;
+    // Global input is NHWC [pixel][128] = 2592 vec4 per sample.
+    for (uint u = tid; u < 2592u; u += 128u) {
+        uint p = u >> 5;
+        uint icg = u & 31u;
+        vec4 v = src4[n * 2592u + u];
+        uint base_ic = icg << 2;
+        sIn[(base_ic + 0u) * 81u + p] = v.x;
+        sIn[(base_ic + 1u) * 81u + p] = v.y;
+        sIn[(base_ic + 2u) * 81u + p] = v.z;
+        sIn[(base_ic + 3u) * 81u + p] = v.w;
+    }
+    // Weights [128][8] = 1024 floats at the aligned offset.
+    for (uint i = tid; i < 1024u; i += 128u) {
+        sW[i] = w[pc.p0 + i];
+    }
+    barrier();
+    uint base = n * 648u;
+    for (uint idx = tid; idx < 648u; idx += 128u) {
+        uint p = idx % 81u;
+        uint oc = idx / 81u;
+        float acc = w[pc.p1 + oc];
+        for (uint ic = 0u; ic < 128u; ++ic) {
+            acc = fma(sIn[ic * 81u + p], sW[ic * 8u + oc], acc);
+        }
+        dst[base + idx] = max(acc, 0.0);
+    }
+}

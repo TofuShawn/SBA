@@ -12,7 +12,10 @@ pub mod records;
 pub mod runner;
 pub mod search;
 pub mod tree;
+#[cfg(feature = "vulkan")]
+pub mod vulkan;
 pub mod wave;
+pub mod weights;
 pub mod worker;
 
 pub use net::{infer_arch, read_f32s, shape, AzNet, ResBlock};

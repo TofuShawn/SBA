@@ -31,8 +31,13 @@ path = "src/sba_debug.rs"
 default = ["wgpu"]
 wgpu = ["burn/wgpu"]
 cpu = ["burn/candle"]
+# Opt-in native Vulkan compute backend (ash + embedded SPIR-V, no build-time
+# shader compiler). Keeps wgpu as the default; --no-default-features --features
+# cpu stays completely free of ash / Vulkan.
+vulkan = ["dep:ash"]
 
 [dependencies]
+ash = { version = "0.38", optional = true }
 burn = { version = "0.16", default-features = false }
 safetensors = "0.8"
 bytemuck = "1"

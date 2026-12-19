@@ -12,8 +12,12 @@
 
 use clap::{Parser, Subcommand};
 use rand::{Rng, SeedableRng};
-use sba_core::net::{infer_arch, AzNet};
-use sba_core::{default_device, search, worker, DefaultBackend};
+use sba_core::net::infer_arch;
+#[cfg(not(feature = "vulkan"))]
+use sba_core::net::AzNet;
+use sba_core::search;
+#[cfg(not(feature = "vulkan"))]
+use sba_core::{default_device, worker, DefaultBackend};
 use std::io::{BufRead, Write};
 
 #[derive(Parser)]
@@ -56,24 +60,28 @@ enum Cmd {
     },
 }
 
-fn load_worker_model(
-    weights: &std::path::Path,
-) -> (
-    AzNet<DefaultBackend>,
-    <DefaultBackend as burn::tensor::backend::Backend>::Device,
-    usize,
-    usize,
-) {
+#[cfg(not(feature = "vulkan"))]
+type Eval = worker::DirectEvaluator<DefaultBackend>;
+#[cfg(feature = "vulkan")]
+type Eval = sba_core::vulkan::VulkanEvaluator;
+
+/// Load the model into the single-caller direct evaluator (no 2 ms bucket
+/// wait, no 1->16 padding): Vulkan when built with `--features vulkan`, the
+/// default burn backend otherwise.
+fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize), String> {
     let bytes = std::fs::read(weights)
-        .unwrap_or_else(|e| fail(&format!("cannot read weights {}: {e}", weights.display())));
-    let device = default_device();
-    let (channels, blocks) =
-        infer_arch(&bytes).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
-    let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
-    model
-        .try_load_safetensors(&bytes, &device)
-        .unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
-    (model, device, channels, blocks)
+        .map_err(|e| format!("cannot read weights {}: {e}", weights.display()))?;
+    let (channels, blocks) = infer_arch(&bytes)?;
+    #[cfg(not(feature = "vulkan"))]
+    let eval = {
+        let device = default_device();
+        let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
+        model.try_load_safetensors(&bytes, &device)?;
+        worker::DirectEvaluator::new(model, device)
+    };
+    #[cfg(feature = "vulkan")]
+    let eval = sba_core::vulkan::VulkanEvaluator::from_safetensors(&bytes)?;
+    Ok((eval, channels, blocks))
 }
 
 fn fail(message: &str) -> ! {
@@ -135,9 +143,8 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
         }
     }
 
-    let (model, device, _channels, _blocks) = load_worker_model(weights);
-
-    let mut eval = worker::DirectEvaluator::new(model, device);
+    let (mut eval, _channels, _blocks) =
+        load_eval(weights).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
     let limits = search::SearchLimits {
         sims,
         c_puct: 1.5,
@@ -316,8 +323,8 @@ fn handle_serve_request(
 }
 
 fn cmd_serve(weights: &std::path::Path) {
-    let (model, device, channels, blocks) = load_worker_model(weights);
-    let mut eval = worker::DirectEvaluator::new(model, device);
+    let (mut eval, channels, blocks) =
+        load_eval(weights).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
     let mut cache: Option<search::SearchCache> = None;
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());

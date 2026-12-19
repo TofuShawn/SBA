@@ -1,0 +1,36 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Policy linear head: head[N,648] x weight[648,81] + bias -> raw logits[N,81]
+// written at the start of the out buffer (no softmax).
+#version 460
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { float res[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // weight float offset ([648][81])
+    uint p1; // bias float offset
+    uint p2; // N batch
+    uint p3;
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.p2 * 81u) return;
+    uint o = idx % 81u;
+    uint n = idx / 81u;
+    float acc = w[pc.p1 + o];
+    for (uint k = 0u; k < 648u; ++k) {
+        acc += src[n * 648u + k] * w[pc.p0 + k * 81u + o];
+    }
+    dst[idx] = acc;
+}

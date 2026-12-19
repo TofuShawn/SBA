@@ -1,0 +1,39 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// 1x1 conv head (pol_conv / val_conv): NHWC padded input -> NCHW head
+// [N, 8, 81] flatten order matching PyTorch flatten(1, 3). Fuses bias + ReLU.
+#version 460
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { float res[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // weight float offset ([cin_pad][8])
+    uint p1; // bias float offset
+    uint p2; // N batch
+    uint p3; // cin_pad
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.p2 * 8u * 81u) return;
+    uint p = idx % 81u;
+    uint t = idx / 81u;
+    uint oc = t % 8u;
+    uint n = t / 8u;
+    float acc = w[pc.p1 + oc];
+    uint src_base = (n * 81u + p) * pc.p3;
+    for (uint ic = 0u; ic < pc.p3; ++ic) {
+        acc += src[src_base + ic] * w[pc.p0 + ic * 8u + oc];
+    }
+    dst[idx] = max(acc, 0.0);
+}
