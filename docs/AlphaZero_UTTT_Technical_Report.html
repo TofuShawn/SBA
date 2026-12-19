@@ -837,7 +837,7 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/az/alphazero.py</span> 第 264–325 行 — mcts_search（一）：初始化、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-16"><span><span class="tag">src/az/alphazero.py</span> 第 315–375 行 — mcts_search（一）：初始化、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def mcts_search(
     game,
     model,
@@ -903,7 +903,7 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/az/alphazero.py</span> 第 326–371 行 — mcts_search（二）：批次推論、clone_apply 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-17"><span><span class="tag">src/az/alphazero.py</span> 第 377–420 行 — mcts_search（二）：批次推論、clone_apply 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
   <pre><code class="language-python">        # One batched forward, padded to a fixed shape so MIOpen keeps one kernel.
         if leaves:
             n_real = len(leaves)
@@ -927,18 +927,16 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
                 if node.untried:
                     # expand in full (idempotent: duplicate leaves skip)
                     moves = node.untried
+                    legal_p = _legal_priors(probs, node.state, moves)
                     if dirichlet_alpha is not None and node is root:
                         alpha = 10.0 / len(moves) if dirichlet_alpha == "auto" else dirichlet_alpha
                         eta = np.random.dirichlet([alpha] * len(moves))
                         node.priors = {
-                            m: (
-                                (1.0 - dirichlet_eps) * float(probs[move_index(node.state, m)])
-                                + dirichlet_eps * float(e)
-                            )
-                            for m, e in zip(moves, eta, strict=False)
+                            m: (1.0 - dirichlet_eps) * p + dirichlet_eps * float(e)
+                            for m, p, e in zip(moves, legal_p, eta, strict=False)
                         }
                     else:
-                        node.priors = {m: float(probs[move_index(node.state, m)]) for m in moves}
+                        node.priors = dict(zip(moves, legal_p, strict=False))
                     for m in moves:
                         if isinstance(node.state, rustbridge.RustUltimateGame):
                             # clone + apply in one FFI round trip
@@ -980,7 +978,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 737–784 行 — self_play_game：神經網路 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 798–845 行 — self_play_game：神經網路 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def self_play_game(
     make_game_fn,
     model,
@@ -1033,7 +1031,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 868–925 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 929–996 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
     """One game's worth of SGD steps on a replay batch.
 
@@ -1077,11 +1075,21 @@ p(a) \propto N(s,a)^{1/\tau}
         z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
         optimizer.zero_grad()
         pred_p, pred_v = model(batch)
-        logp = F.log_softmax(pred_p, dim=1)
+        legal_mask = legal_mask_from_states(batch)
+        has_legal = legal_mask.any(dim=1, keepdim=True)
+        safe_mask = torch.where(has_legal, legal_mask, torch.ones_like(legal_mask))
+        masked_logits = pred_p.masked_fill(~safe_mask, -1e9)
+        logp = F.log_softmax(masked_logits, dim=1)
         if policy_loss == "kl":
-            loss_p = (target * (target.clamp_min(1e-8).log() - logp)).sum(dim=1).mean()
+            kl_terms = torch.where(
+                target &gt; 0,
+                target * (target.clamp_min(1e-8).log() - logp),
+                torch.zeros_like(logp),
+            )
+            loss_p = kl_terms.sum(dim=1).mean()
         else:
-            loss_p = -(logp * target).sum(dim=1).mean()
+            ce_terms = torch.where(target &gt; 0, -(logp * target), torch.zeros_like(logp))
+            loss_p = ce_terms.sum(dim=1).mean()
         loss_v = F.mse_loss(pred_v[:, 0], z)
         (loss_p + loss_v).backward()
         optimizer.step()
@@ -1104,7 +1112,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1635–1724 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1706–1795 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
