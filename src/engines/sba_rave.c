@@ -60,10 +60,14 @@ typedef struct {
     double amaf_w[81];     /* RAVE win sums per move */
 } RaveNode;
 
+#define SBA_TREE_MAGIC_RAVE  0x53524156u
+#define SBA_TREE_MAGIC_GRAVE 0x53475256u
+
 typedef struct {
     RaveNode *arena;
     int32_t cap;
     int32_t n;
+    uint32_t magic;
 } RaveTree;
 
 /* The D4 table and the equivalence test live in sba_tree_common.h now —
@@ -73,7 +77,7 @@ static int32_t rave_pos_equivalent(const RaveNode *a, const RaveNode *b) {
                               b->cells, b->macro, b->player, b->active);
 }
 
-static RaveTree *rave_tree_alloc(int32_t cap) {
+static RaveTree *rave_tree_alloc(int32_t cap, int32_t grave) {
     RaveTree *t = (RaveTree *)calloc(1, sizeof(RaveTree));
     if (!t) return NULL;
     if (sba_arena_init((void **)&t->arena, &t->cap, &t->n, cap,
@@ -81,6 +85,7 @@ static RaveTree *rave_tree_alloc(int32_t cap) {
         free(t);
         return NULL;
     }
+    t->magic = grave ? SBA_TREE_MAGIC_GRAVE : SBA_TREE_MAGIC_RAVE;
     return t;
 }
 
@@ -141,52 +146,57 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return NULL;
     if (k < 0) k = 0;
 
-    RaveTree *tree = rave_tree_alloc(iterations * 2 + 64);
+    RaveTree *tree = rave_tree_alloc(iterations * 2 + 64, grave);
     if (!tree) return NULL;
     RaveNode *arena = tree->arena;
     int32_t max_nodes = tree->cap;
     RaveNode *root = NULL;
     int32_t *remap = NULL;
+    uint32_t expect_magic = grave ? SBA_TREE_MAGIC_GRAVE : SBA_TREE_MAGIC_RAVE;
 
     /* --- tree reuse: walk the prev root down the one differing cell --- */
     if (prev_tree != NULL) {
         const RaveTree *prev = (const RaveTree *)prev_tree;
-        const RaveNode *par = prev->arena;
-        int32_t cur = 0, matched = 0;
-        for (int32_t guard = 0; guard < 128; guard++) {
-            int32_t diffs = 0, diff_idx = -1;
-            for (int32_t i = 0; i < 81; i++) {
-                if (par[cur].cells[i] != cells[i]) { diffs++; diff_idx = i; }
-            }
-            if (diffs == 0) { matched = 1; break; }
-            if (diffs != 1) break;
-            int32_t c = -1;
-            for (int32_t ch = par[cur].child; ch != -1; ch = par[ch].next) {
-                if (par[ch].move == diff_idx) { c = ch; break; }
-            }
-            if (c < 0) break;
-            cur = c;
-        }
-        if (matched && par[cur].player == player && par[cur].active == active) {
-            int32_t macro_match = 1;
-            for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-                if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
-            }
-            remap = macro_match
-                        ? (int32_t *)malloc((size_t)prev->n * sizeof(int32_t))
-                        : NULL;
-            if (remap) {
-                for (int32_t i = 0; i < prev->n; i++) remap[i] = -1;
-                int32_t new_root = rave_copy_subtree(tree, prev, cur, -1,
-                                                     grave, remap);
-                if (new_root >= 0 && tree->n + iterations + 8 <= max_nodes) {
-                    root = &arena[new_root];
-                    root->parent = -1;
-                } else {
-                    tree->n = 0;
+        if (prev->magic == expect_magic && prev->arena && prev->n > 0) {
+            const RaveNode *par = prev->arena;
+            int32_t cur = 0, matched = 0;
+            for (int32_t guard = 0; guard < 128; guard++) {
+                if (cur < 0 || cur >= prev->n) break;
+                int32_t diffs = 0, diff_idx = -1;
+                for (int32_t i = 0; i < 81; i++) {
+                    if (par[cur].cells[i] != cells[i]) { diffs++; diff_idx = i; }
                 }
-                free(remap);
-                remap = NULL;
+                if (diffs == 0) { matched = 1; break; }
+                if (diffs != 1) break;
+                int32_t c = -1;
+                for (int32_t ch = par[cur].child; ch != -1; ch = par[ch].next) {
+                    if (ch < 0 || ch >= prev->n) break;
+                    if (par[ch].move == diff_idx) { c = ch; break; }
+                }
+                if (c < 0) break;
+                cur = c;
+            }
+            if (matched && par[cur].player == player && par[cur].active == active) {
+                int32_t macro_match = 1;
+                for (int32_t m = 0; m < SBA_N_MACROS; m++) {
+                    if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
+                }
+                remap = macro_match
+                            ? (int32_t *)malloc((size_t)prev->n * sizeof(int32_t))
+                            : NULL;
+                if (remap) {
+                    for (int32_t i = 0; i < prev->n; i++) remap[i] = -1;
+                    int32_t new_root = rave_copy_subtree(tree, prev, cur, -1,
+                                                         grave, remap);
+                    if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
+                        root = &arena[new_root];
+                        root->parent = -1;
+                    } else {
+                        tree->n = 0;
+                    }
+                    free(remap);
+                    remap = NULL;
+                }
             }
         }
     }
@@ -406,25 +416,15 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
             int32_t amaf_p = bn->player;
             double amaf_win = (result == 3) ? 0.5
                             : (result == amaf_p ? 1.0 : 0.0);
-            if (grave) {
-                /* each referenced table updates at most once per playout */
-                RaveNode *ref = bn->ref >= 0 ? &arena[bn->ref] : bn;
-                if (ref->stamp != it) {
-                    ref->stamp = it;
-                    for (int32_t i = 0; i < n_moves; i++) {
-                        if (move_p[i] != amaf_p) continue;
-                        int32_t mv = moves[i];
-                        ref->amaf_v[mv]++;
-                        ref->amaf_w[mv] += amaf_win;
-                    }
-                }
-            } else {
-                for (int32_t i = 0; i < n_moves; i++) {
-                    if (move_p[i] != amaf_p) continue;
-                    int32_t mv = moves[i];
-                    bn->amaf_v[mv]++;
-                    bn->amaf_w[mv] += amaf_win;
-                }
+            /* AMAF is stored on each node in that node's own side-to-move frame.
+             * GRAVE reads an ancestor ref with ref->player == node->player during
+             * selection; writing child stats directly into ref during backprop
+             * polluted ref with the opposite player's moves and blocked ref's update. */
+            for (int32_t i = 0; i < n_moves; i++) {
+                if (move_p[i] != amaf_p) continue;
+                int32_t mv = moves[i];
+                bn->amaf_v[mv]++;
+                bn->amaf_w[mv] += amaf_win;
             }
             bn = bn->parent >= 0 ? &arena[bn->parent] : NULL;
         }
@@ -467,7 +467,12 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     }
     if (out_count) *out_count = cnt;
     if (out_best) *out_best = best_idx;
-    if (out_tree) *out_tree = (SbaTreeHandle)tree;
+    if (out_tree) {
+        *out_tree = (SbaTreeHandle)tree;
+    } else {
+        sba_tree_free((SbaTreeHandle)tree);
+        return (RaveTree *)1;  /* non-NULL success sentinel */
+    }
     return tree;
 }
 

@@ -403,6 +403,9 @@ pub fn minimax_ultimate(game: &SbaGame, depth: i32, opts: &CSearchOpts) -> Optio
 
 /// Run C Flat MCTS directly on `game`.
 pub fn flat_mcts(game: &SbaGame, per_move: i32, seed: u64, opts: &CSearchOpts) -> Option<i32> {
+    if per_move <= 0 {
+        return None;
+    }
     let (cells, mac, player, active) = game.to_c_parts();
     let mut best = -1i32;
     let rc = unsafe {

@@ -347,3 +347,18 @@ def test_move_text_and_tt_key_shapes():
     # (X played, so it is O's turn — the flip is unconditional on ultimate)
     assert len(key) == 84 and key.count(".") == 80
     assert key.endswith("|4O")
+
+
+def test_flat_mcts_zero_per_move_and_prev_tree_type_check():
+    """Regression: flat_mcts rejects per_move <= 0 instead of returning NaN-picked
+    move 0, and passing a GRAVE tree handle to sba_mcts_search is safely ignored."""
+    ce = _ce()
+    if not ce.available(engine=True):
+        pytest.skip("full engine DLL not built")
+    g = RustUltimateGame()
+    assert ce.flat_mcts(g, per_move=0) is None
+    grave_mv, grave_stats, grave_tree = ce.grave_search(g, 80, k=150)
+    assert grave_mv is not None and grave_stats and grave_tree is not None
+    # cross-type handle must be rejected by magic tag without crashing
+    mcts_mv, mcts_stats, _ = ce.mcts_search(g, 80, prev=grave_tree)
+    assert mcts_mv is not None and mcts_stats

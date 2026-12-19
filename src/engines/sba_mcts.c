@@ -38,12 +38,15 @@ typedef struct {
     int32_t active;
 } MctsNode;
 
+#define SBA_TREE_MAGIC_MCTS 0x534D4354u
+
 /* A C-owned search tree. malloc() gives suitably aligned storage, so the
  * uint8_t* -> MctsNode* cast (and its alignment assumption) is gone. */
 typedef struct {
     MctsNode *arena;
     int32_t cap;
     int32_t n;
+    uint32_t magic;
 } SbaTree;
 
 /* Same 8 D4 permutations as ai.py's _D4 (verified against it) — the one
@@ -81,6 +84,7 @@ static SbaTree *tree_alloc(int32_t cap) {
         free(t);
         return NULL;
     }
+    t->magic = SBA_TREE_MAGIC_MCTS;
     return t;
 }
 
@@ -138,33 +142,37 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
     /* --- tree reuse --- */
     if (prev_tree != NULL) {
         const SbaTree *prev = (const SbaTree *)prev_tree;
-        const MctsNode *par = prev->arena;
-        int32_t cur = 0, matched = 0;
-        for (int32_t guard = 0; guard < 128; guard++) {
-            int32_t diffs = 0, diff_idx = -1;
-            for (int32_t i = 0; i < 81; i++) {
-                if (par[cur].cells[i] != cells[i]) { diffs++; diff_idx = i; }
+        if (prev->magic == SBA_TREE_MAGIC_MCTS && prev->arena && prev->n > 0) {
+            const MctsNode *par = prev->arena;
+            int32_t cur = 0, matched = 0;
+            for (int32_t guard = 0; guard < 128; guard++) {
+                if (cur < 0 || cur >= prev->n) break;
+                int32_t diffs = 0, diff_idx = -1;
+                for (int32_t i = 0; i < 81; i++) {
+                    if (par[cur].cells[i] != cells[i]) { diffs++; diff_idx = i; }
+                }
+                if (diffs == 0) { matched = 1; break; }
+                if (diffs != 1) break;
+                int32_t c = -1;
+                for (int32_t ch = par[cur].child; ch != -1; ch = par[ch].next) {
+                    if (ch < 0 || ch >= prev->n) break;
+                    if (par[ch].move == diff_idx) { c = ch; break; }
+                }
+                if (c < 0) break;
+                cur = c;
             }
-            if (diffs == 0) { matched = 1; break; }
-            if (diffs != 1) break;
-            int32_t c = -1;
-            for (int32_t ch = par[cur].child; ch != -1; ch = par[ch].next) {
-                if (par[ch].move == diff_idx) { c = ch; break; }
-            }
-            if (c < 0) break;
-            cur = c;
-        }
-        if (matched && par[cur].player == player && par[cur].active == active) {
-            int32_t macro_match = 1;
-            for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-                if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
-            }
-            int32_t new_root = macro_match ? copy_subtree(tree, prev, cur, -1) : -1;
-            if (new_root >= 0 && tree->n + iterations + 8 <= max_nodes) {
-                root = &arena[new_root];
-                root->parent = -1;
-            } else {
-                tree->n = 0;   /* overflow: start from a fresh root */
+            if (matched && par[cur].player == player && par[cur].active == active) {
+                int32_t macro_match = 1;
+                for (int32_t m = 0; m < SBA_N_MACROS; m++) {
+                    if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
+                }
+                int32_t new_root = macro_match ? copy_subtree(tree, prev, cur, -1) : -1;
+                if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
+                    root = &arena[new_root];
+                    root->parent = -1;
+                } else {
+                    tree->n = 0;   /* overflow: start from a fresh root */
+                }
             }
         }
     }
@@ -374,5 +382,6 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
     if (out_count) *out_count = cnt;
     if (out_best) *out_best = best_idx;
     if (out_tree) *out_tree = (SbaTreeHandle)tree;
+    else sba_tree_free((SbaTreeHandle)tree);
     return 0;
 }

@@ -402,6 +402,9 @@ int32_t __stdcall sba_flat_mcts(const int32_t *cells, const int32_t *macro,
                                 int32_t player, int32_t active,
                                 int32_t per_move, uint64_t seed,
                                 const SbaSearchOpts *opts, int32_t *out_best) {
+    if (out_best) *out_best = -1;
+    if (!cells || !macro || (player != 1 && player != 2) || per_move <= 0)
+        return -2;
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     int32_t use_pattern = opts ? opts->use_pattern : 0;
     int32_t heuristic = opts ? opts->rollout_heuristic : 1;
@@ -646,7 +649,6 @@ static double pro_negamax(SbaState *st, int32_t depth, double alpha,
     }
     if (depth <= 0) return eval_ultt(st, st->player, use_tb);
 
-    double alpha0 = alpha;
     uint64_t key[3];
     pro_key(st, key);
     ProEntry *entry = pro_lookup(ps, key);
@@ -656,6 +658,8 @@ static double pro_negamax(SbaState *st, int32_t depth, double alpha,
         else if (entry->flag == 1 && entry->score < beta) beta = entry->score;
         if (alpha >= beta) return entry->score;
     }
+    double alpha_eff = alpha;
+    double beta_eff = beta;
     int32_t tt_move = entry ? entry->move : -1;
 
     int32_t moves[81];
@@ -692,8 +696,8 @@ static double pro_negamax(SbaState *st, int32_t depth, double alpha,
         }
     }
     int32_t flag = 0;
-    if (best <= alpha0) flag = 1;
-    else if (best >= beta) flag = -1;
+    if (best <= alpha_eff) flag = 1;
+    else if (best >= beta_eff) flag = -1;
     pro_store(ps, key, depth, flag, best, best_move);
     return best;
 }
@@ -718,13 +722,15 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
 
     ProSearch ps;
     int32_t tt_cap_req = o->tt_max > 0 ? o->tt_max : 4096;
+    int64_t target_cap = (int64_t)tt_cap_req * 2;
     int32_t cap = 4096;
-    while (cap < tt_cap_req && cap < (1 << 18)) cap <<= 1;
+    while ((int64_t)cap < target_cap && cap < (1 << 20)) cap <<= 1;
     ps.slots = (ProEntry *)calloc((size_t)cap, sizeof(ProEntry));
     if (!ps.slots) return -2;
     ps.cap = cap;
     ps.used = 0;
-    ps.tt_max = tt_cap_req;
+    int32_t max_fill = (cap / 4) * 3;
+    ps.tt_max = tt_cap_req < max_fill ? tt_cap_req : max_fill;
     for (int32_t d = 0; d < 64; d++) {
         ps.killers[d][0] = -1;
         ps.killers[d][1] = -1;
