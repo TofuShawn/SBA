@@ -68,7 +68,7 @@ def _reexport_weights(out_path):
         for k, v in ckpt["state_dict"].items()
         if v.dtype.is_floating_point  # int64 num_batches_tracked is torch-only
     }
-    save_file(sd, out_path)
+    save_file(sd, out_path, metadata={"format_version": "1"})
     with open(out_path, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
 

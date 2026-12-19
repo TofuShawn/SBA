@@ -260,6 +260,57 @@ class SearchNode:
         return best
 
 
+def _legal_priors(probs, state, moves):
+    """Slice ``probs`` to ``moves`` and renormalize over legal moves.
+
+    Falls back to uniform 1/len(moves) when the legal probability sum is
+    non-positive or non-finite, matching ``tree.rs::expand_with_priors``.
+    """
+    n = len(moves)
+    if n == 0:
+        return []
+    raw = [float(probs[move_index(state, m)]) for m in moves]
+    total = sum(raw)
+    if total > 0.0 and math.isfinite(total):
+        inv = 1.0 / total
+        return [p * inv for p in raw]
+    return [1.0 / n] * n
+
+
+def _macro_won_mask(blk):
+    """Return [B, 9] bool tensor marking 3x3 macro boards with 3 in a row."""
+    b = blk > 0.5
+    rows = b.all(dim=3).any(dim=2)
+    cols = b.all(dim=2).any(dim=2)
+    d1 = b[:, :, 0, 0] & b[:, :, 1, 1] & b[:, :, 2, 2]
+    d2 = b[:, :, 0, 2] & b[:, :, 1, 1] & b[:, :, 2, 0]
+    return rows | cols | d1 | d2
+
+
+def legal_mask_from_states(states):
+    """Derive exact legal-move bool mask [B, size*size] from [B, 4, size, size].
+
+    Output indices match ``move_index(game, move)``: cell index ``0..8`` for
+    Normal (3x3) and macro-major ``m * 9 + i`` for Ultimate (9x9).
+    """
+    bsz, _ch, h, _w = states.shape
+    if h == 3:
+        return ((states[:, 0] == 0) & (states[:, 1] == 0)).reshape(bsz, 9)
+    # Reshape spatial [B, 9, 9] -> macro-major [B, 9, 3, 3] (m, ir, ic).
+    x_blk = states[:, 0].view(bsz, 3, 3, 3, 3).permute(0, 1, 3, 2, 4).reshape(bsz, 9, 3, 3)
+    o_blk = states[:, 1].view(bsz, 3, 3, 3, 3).permute(0, 1, 3, 2, 4).reshape(bsz, 9, 3, 3)
+    empty_blk = (x_blk == 0) & (o_blk == 0)
+    open_macro = ~(_macro_won_mask(x_blk) | _macro_won_mask(o_blk))
+    active_blk = (
+        (states[:, 3] > 0.5).view(bsz, 3, 3, 3, 3).permute(0, 1, 3, 2, 4).reshape(bsz, 9, 3, 3)
+    )
+    has_active = active_blk.reshape(bsz, 81).any(dim=1).view(bsz, 1, 1, 1)
+    allowed_blk = torch.where(
+        has_active, active_blk, open_macro.view(bsz, 9, 1, 1).expand_as(x_blk)
+    )
+    return (empty_blk & allowed_blk).reshape(bsz, 81)
+
+
 @torch.no_grad()
 def mcts_search(
     game,
@@ -346,18 +397,16 @@ def mcts_search(
                 if node.untried:
                     # expand in full (idempotent: duplicate leaves skip)
                     moves = node.untried
+                    legal_p = _legal_priors(probs, node.state, moves)
                     if dirichlet_alpha is not None and node is root:
                         alpha = 10.0 / len(moves) if dirichlet_alpha == "auto" else dirichlet_alpha
                         eta = np.random.dirichlet([alpha] * len(moves))
                         node.priors = {
-                            m: (
-                                (1.0 - dirichlet_eps) * float(probs[move_index(node.state, m)])
-                                + dirichlet_eps * float(e)
-                            )
-                            for m, e in zip(moves, eta, strict=False)
+                            m: (1.0 - dirichlet_eps) * p + dirichlet_eps * float(e)
+                            for m, p, e in zip(moves, legal_p, eta, strict=False)
                         }
                     else:
-                        node.priors = {m: float(probs[move_index(node.state, m)]) for m in moves}
+                        node.priors = dict(zip(moves, legal_p, strict=False))
                     for m in moves:
                         if isinstance(node.state, rustbridge.RustUltimateGame):
                             # clone + apply in one FFI round trip
@@ -679,19 +728,31 @@ def _aug_state(state, t):
 def _aug_perms(size):
     """Policy-index permutations of the 8 D4 transforms of an NxN board.
 
-    Derived by simulating ``_aug_state`` on one-hot grids, so the policy
-    permutation is guaranteed to match the spatial tensor transform.
+    Derived by simulating ``_aug_state`` on one-hot grids in ``move_index``
+    order (flat ``0..8`` for 3x3; macro-major ``m * 9 + i`` for 9x9), so the
+    policy permutation matches the spatial tensor transform for both modes.
     """
     perms = []
     for t in range(8):
         perm = []
-        for i in range(size * size):
-            r, c = divmod(i, size)
+        for idx in range(size * size):
+            if size == 9:
+                m, cell = divmod(idx, 9)
+                mr, mc = divmod(m, 3)
+                ir, ic = divmod(cell, 3)
+                r, c = mr * 3 + ir, mc * 3 + ic
+            else:
+                r, c = divmod(idx, size)
             grid = torch.zeros(1, size, size)
             grid[0, r, c] = 1.0
             moved = _aug_state(grid, t)
             rr, cc = torch.nonzero(moved[0])[0].tolist()
-            perm.append(rr * size + cc)
+            if size == 9:
+                mr2, ir2 = divmod(rr, 3)
+                mc2, ic2 = divmod(cc, 3)
+                perm.append((mr2 * 3 + mc2) * 9 + (ir2 * 3 + ic2))
+            else:
+                perm.append(rr * size + cc)
         perms.append(perm)
     return perms
 
@@ -908,11 +969,21 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
         z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
         optimizer.zero_grad()
         pred_p, pred_v = model(batch)
-        logp = F.log_softmax(pred_p, dim=1)
+        legal_mask = legal_mask_from_states(batch)
+        has_legal = legal_mask.any(dim=1, keepdim=True)
+        safe_mask = torch.where(has_legal, legal_mask, torch.ones_like(legal_mask))
+        masked_logits = pred_p.masked_fill(~safe_mask, -1e9)
+        logp = F.log_softmax(masked_logits, dim=1)
         if policy_loss == "kl":
-            loss_p = (target * (target.clamp_min(1e-8).log() - logp)).sum(dim=1).mean()
+            kl_terms = torch.where(
+                target > 0,
+                target * (target.clamp_min(1e-8).log() - logp),
+                torch.zeros_like(logp),
+            )
+            loss_p = kl_terms.sum(dim=1).mean()
         else:
-            loss_p = -(logp * target).sum(dim=1).mean()
+            ce_terms = torch.where(target > 0, -(logp * target), torch.zeros_like(logp))
+            loss_p = ce_terms.sum(dim=1).mean()
         loss_v = F.mse_loss(pred_v[:, 0], z)
         (loss_p + loss_v).backward()
         optimizer.step()
@@ -1044,7 +1115,7 @@ def train(cfg, ctx=None, hooks=None):
             )
     else:
         model = AZNet(size, channels, blocks).to(DEVICE)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     def make_game_fn():
         return make_game(game_type)
@@ -1515,8 +1586,8 @@ class TrainCfg:
     lr: float = 1e-3
     save: bool = True
     quiet: bool = False
-    steps_per_game: int = 5
-    replay_cap: int = 500
+    steps_per_game: int = 1
+    replay_cap: int = 3000
     size: int = 9
     channels: int = 128
     blocks: int = 5
@@ -1927,7 +1998,7 @@ def main(argv=None):
         "--lr",
         type=float,
         default=1e-3,
-        help="Adam learning rate, linearly annealed to 1/5 by the last game (default: 1e-3)",
+        help="AdamW learning rate, linearly annealed to 1/5 by the last game (default: 1e-3)",
     )
     tr.add_argument(
         "--seed", type=int, default=None, help="random seed for reproducible runs (default: None)"
@@ -1978,9 +2049,20 @@ def main(argv=None):
         help="exe processes per rust round, disjoint seed ranges merged into "
         "one round (default: 1). Round game threads split across them.",
     )
-    tr.add_argument("--replay-cap", type=int, default=500, help="replay buffer cap (default: 500)")
     tr.add_argument(
-        "--weight-decay", type=float, default=1e-4, help="Adam L2 weight decay (default: 1e-4)"
+        "--steps-per-game",
+        type=int,
+        default=1,
+        help="optimizer steps per completed game (default: 1)",
+    )
+    tr.add_argument(
+        "--replay-cap", type=int, default=3000, help="replay buffer cap (default: 3000)"
+    )
+    tr.add_argument(
+        "--weight-decay",
+        type=float,
+        default=1e-4,
+        help="AdamW decoupled weight decay (default: 1e-4)",
     )
     tr.add_argument(
         "--value-target",
@@ -2041,6 +2123,7 @@ def main(argv=None):
                 ckpt_every=args.ckpt_every,
                 dirichlet_eps=args.dirichlet_eps,
                 workers=args.workers,
+                steps_per_game=args.steps_per_game,
                 replay_cap=args.replay_cap,
                 weight_decay=args.weight_decay,
                 value_target=normalize_value_target(args.value_target),

@@ -333,8 +333,9 @@ impl Tree {
     }
 }
 
-/// Full expansion on first visit; root-only Dirichlet mixing (1-eps)*p + eps*eta with
-/// alpha = 10/n — non-root keeps the raw prior, mirroring python's branch exactly.
+/// Full expansion on first visit; legal priors are renormalized over `moves`
+/// (uniform fallback when the legal mass is non-positive or non-finite), then
+/// root-only Dirichlet mixing (1-eps)*p + eps*eta with alpha = 10/n is applied.
 pub(crate) fn expand_with_priors(
     tree: &mut Tree,
     leaf: u32,
@@ -346,6 +347,10 @@ pub(crate) fn expand_with_priors(
     let parent_state = tree.nodes[leaf as usize].state;
     let moves = parent_state.legal();
     let n = moves.len();
+    let legal_sum: f32 = moves.iter().map(|&k| probs[k as usize]).sum();
+    let use_norm = legal_sum > 0.0 && legal_sum.is_finite();
+    let inv_sum = if use_norm { 1.0 / legal_sum } else { 0.0 };
+    let uniform = if n > 0 { 1.0 / n as f32 } else { 0.0 };
     let use_dirichlet = at_root && limits.dirichlet_eps > 0.0 && n > 0;
     let eta: Vec<f64> = if use_dirichlet {
         if n == 1 {
@@ -364,7 +369,11 @@ pub(crate) fn expand_with_priors(
     let count = u16::try_from(n).map_err(|_| String::from("legal moves exceed u16"))?;
     tree.nodes.reserve(n);
     for (j, &k) in moves.iter().enumerate() {
-        let p = probs[k as usize];
+        let p = if use_norm {
+            probs[k as usize] * inv_sum
+        } else {
+            uniform
+        };
         let prior = if use_dirichlet {
             (1.0 - limits.dirichlet_eps) * p + limits.dirichlet_eps * eta[j] as f32
         } else {
@@ -476,10 +485,16 @@ mod tests {
         let first_id = tree.root_node().first_child;
         let first_children = tree.children(first_id);
         assert_eq!(first_children.len(), 8); // k=0 routes play to macro 0
+        let legal_sum: f32 = first_children
+            .iter()
+            .map(|c| probs[c.move_code as usize])
+            .sum();
         for c in first_children {
-            // raw prob, NOT (1-eps)*p — exact f32 equality holds post-fix
-            assert_eq!(c.prior, probs[c.move_code as usize]);
+            // renormalized legal prob, NOT (1-eps)*p
+            assert!((c.prior - probs[c.move_code as usize] / legal_sum).abs() < 1e-6);
         }
+        let non_root_sum: f32 = first_children.iter().map(|c| c.prior).sum();
+        assert!((non_root_sum - 1.0).abs() < 1e-5);
         // root side: the mix still normalizes to 1 and actually mixed noise
         let sum: f32 = tree.root_children().iter().map(|c| c.prior).sum();
         assert!((sum - 1.0).abs() < 1e-4);
@@ -487,6 +502,49 @@ mod tests {
             .root_children()
             .iter()
             .any(|c| c.prior != probs[c.move_code as usize]));
+    }
+
+    #[test]
+    fn expand_with_priors_renormalizes_legal_before_dirichlet() {
+        let mut g = SbaGame::fresh();
+        g.apply(0, 0); // routed to macro 0: 8 legal moves (k=1..=8)
+        let mut logits = vec![0.0f32; 81];
+        logits[40] = 20.0; // illegal move dominates unmasked softmax
+        let probs = softmax81(&logits);
+        let raw_legal_sum: f32 = g.legal().iter().map(|&k| probs[k as usize]).sum();
+        assert!(raw_legal_sum < 0.01);
+
+        let limits = SearchLimits {
+            sims: 1,
+            c_puct: 1.5,
+            dirichlet_eps: 0.25,
+            batch_size: 1,
+        };
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let mut tree = Tree::new(g);
+        let root = tree.root;
+        expand_with_priors(&mut tree, root, &probs, &limits, &mut rng).unwrap();
+        let sum: f32 = tree.root_children().iter().map(|c| c.prior).sum();
+        assert!((sum - 1.0).abs() < 1e-5, "sum {sum}");
+        // Non-root with dirichlet off also sums to 1.0 even when legal mass is tiny
+        let mut tree_no_noise = Tree::new(g);
+        let root_no_noise = tree_no_noise.root;
+        let no_noise = SearchLimits {
+            sims: 1,
+            c_puct: 1.5,
+            dirichlet_eps: 0.0,
+            batch_size: 1,
+        };
+        expand_with_priors(
+            &mut tree_no_noise,
+            root_no_noise,
+            &probs,
+            &no_noise,
+            &mut rng,
+        )
+        .unwrap();
+        let sum2: f32 = tree_no_noise.root_children().iter().map(|c| c.prior).sum();
+        assert!((sum2 - 1.0).abs() < 1e-5, "sum2 {sum2}");
     }
 
     /// batch_size 1 keeps the serial mode: no wave loop, one settled evaluate per sim.
