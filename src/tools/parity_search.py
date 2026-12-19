@@ -55,11 +55,11 @@ import numpy as np  # noqa: E402
 
 from az.alphazero import (  # noqa: E402
     DEVICE,
-    AZNet,
     _root_value,
     alphazero_move,
     apply_move,
     export_safetensors,
+    load_checkpoint,
     make_game,
     mcts_search,
 )
@@ -79,19 +79,15 @@ def _first_argmax(vec):
 
 
 def _load_model(weights):
-    """The train() checkpoint layout ({state_dict, size, channels, blocks})
-    -> (model, label)."""
+    """Load a `.safetensors` (or legacy `.pt`) checkpoint -> (model, label)."""
     if not os.path.isfile(weights):
         raise SystemExit(f"weights not found: {weights}")
-    import torch
-
-    ckpt = torch.load(weights, map_location=DEVICE, weights_only=True)
-    if not isinstance(ckpt, dict) or "state_dict" not in ckpt:
-        raise SystemExit(f"{weights}: not a _save_model checkpoint (state_dict/size/...)")
-    size, channels, blocks = ckpt["size"], ckpt.get("channels", 128), ckpt.get("blocks", 5)
-    model = AZNet(size, channels, blocks).to(DEVICE)
-    model.load_state_dict(ckpt["state_dict"])
-    model.eval()
+    try:
+        model, size, channels, blocks = load_checkpoint(
+            weights, device=DEVICE, default_channels=128, default_blocks=5
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     return model, f"{weights} (size={size} ch={channels} blk={blocks})"
 
 
@@ -314,7 +310,7 @@ def _layer4(exe, weights, model, games, sims, seed):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--weights", default="models/az_ultimate.pt")
+    ap.add_argument("--weights", default="models/az_ultimate.safetensors")
     ap.add_argument("--layer", choices=["3", "4", "both"], default="both")
     ap.add_argument("--positions", type=int, default=200, help="layer 3 position count")
     ap.add_argument("--games", type=int, default=20, help="layer 4 game count")

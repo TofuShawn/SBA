@@ -392,7 +392,7 @@ class TrainTUI(App):
             "stage": stage,
             "ckpt_every": ckpt_every,
             "resume": resume,
-            "model_path": model_path or "models/az_ult_tui.pt",
+            "model_path": model_path or "models/az_ult_tui.safetensors",
             "csv_path": csv_path,
         }
         self._auto_exit = auto_exit

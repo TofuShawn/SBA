@@ -128,9 +128,6 @@ def test_ai_routes_to_rustinfer_without_torch(monkeypatch, tmp_path):
     monkeypatch.setattr(rustinfer, "available", lambda root=None: True)
     monkeypatch.setattr(rustinfer, "safetensors_path", lambda gt="ultimate", root=None: str(st))
     monkeypatch.setattr(
-        rustinfer, "checkpoint_path", lambda gt="ultimate", root=None: str(tmp_path / "none.pt")
-    )
-    monkeypatch.setattr(
         ai,
         "_az_module",
         lambda: (_ for _ in ()).throw(AssertionError("torch/az must not be loaded")),
@@ -144,26 +141,32 @@ def test_ai_routes_to_rustinfer_without_torch(monkeypatch, tmp_path):
     assert ai.az_policy_priors(NormalGame()) is None
 
 
-def test_save_model_and_ensure_safetensors(tmp_path):
-    pytest.importorskip("torch")
+def test_save_model_writes_single_safetensors(tmp_path):
+    torch = pytest.importorskip("torch")
     from az import alphazero
 
     model = alphazero.AZNet(9, channels=8, blocks=1).eval()
-    pt_path = tmp_path / "az_ultimate.pt"
-    alphazero._save_model(model, 9, 8, 1, str(pt_path))
     st_path = tmp_path / "az_ultimate.safetensors"
-    assert pt_path.exists()
+    alphazero._save_model(model, 9, 8, 1, str(st_path))
     assert st_path.exists()
+    assert not (tmp_path / "az_ultimate.pt").exists()
+    loaded, size, ch, blk = alphazero.load_checkpoint(str(st_path), device="cpu")
+    assert (size, ch, blk) == (9, 8, 1)
+    assert len(loaded.state_dict()) == len(model.state_dict())
 
-    # ensure_safetensors rebuilds missing/stale sidecar from legacy .pt
-    st_path.unlink()
-    rebuilt = alphazero.ensure_safetensors(str(pt_path))
-    assert rebuilt == str(st_path)
-    assert st_path.exists()
-    # Normal (3x3) does not emit an Ultimate .safetensors sidecar
-    pt3 = tmp_path / "az_normal.pt"
-    alphazero._save_model(alphazero.AZNet(3, channels=8, blocks=1), 3, 8, 1, str(pt3))
-    assert not (tmp_path / "az_normal.safetensors").exists()
+    # Normal (3x3) also writes a single .safetensors checkpoint
+    st3 = tmp_path / "az_normal.safetensors"
+    m3 = alphazero.AZNet(3, channels=8, blocks=1).eval()
+    alphazero._save_model(m3, 3, 8, 1, str(st3))
+    assert st3.exists() and not (tmp_path / "az_normal.pt").exists()
+    _, size3, ch3, blk3 = alphazero.load_checkpoint(str(st3), device="cpu")
+    assert (size3, ch3, blk3) == (3, 8, 1)
+
+    # Legacy .pt remains readable via load_checkpoint for backwards compatibility
+    legacy_pt = tmp_path / "legacy.pt"
+    torch.save({"state_dict": model.state_dict(), "size": 9, "channels": 8, "blocks": 1}, legacy_pt)
+    _, sl, cl, bl = alphazero.load_checkpoint(str(legacy_pt), device="cpu")
+    assert (sl, cl, bl) == (9, 8, 1)
 
 
 @pytest.mark.skipif(rustinfer.find_exe() is None, reason="sba_debug not built")

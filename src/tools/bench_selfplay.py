@@ -46,9 +46,12 @@ for _p in (SRC, ROOT):  # SRC for the sba packages under src/
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import torch  # noqa: E402
-
-from az.alphazero import DEVICE, AZNet, _mp_worker_init, export_safetensors  # noqa: E402
+from az.alphazero import (  # noqa: E402
+    DEVICE,
+    _mp_worker_init,
+    export_safetensors,
+    load_checkpoint,
+)
 from config import TEMP_MIN  # noqa: E402
 from az.rustselfplay import RoundArgs, build_round_cmd, find_exe, load_records, run_round  # noqa: E402
 
@@ -186,24 +189,22 @@ def probe_batch_stats(exe, weights, games, sims, threads):
 
 
 def _load_model(weights):
-    """Load the checkpoint the way train() does ({state_dict, size,
-    channels, blocks}) — returns (model, meta, label)."""
+    """Load a `.safetensors` (or legacy `.pt`) checkpoint — returns (model, meta, label)."""
     if not os.path.isfile(weights):
         raise SystemExit(f"weights not found: {weights}")
-    ckpt = torch.load(weights, map_location=DEVICE, weights_only=True)
-    if not isinstance(ckpt, dict) or "state_dict" not in ckpt:
-        raise SystemExit(f"{weights}: not a _save_model checkpoint (state_dict/size/...)")
-    size, channels, blocks = ckpt["size"], ckpt.get("channels", 128), ckpt.get("blocks", 5)
-    model = AZNet(size, channels, blocks).to(DEVICE)
-    model.load_state_dict(ckpt["state_dict"])
-    model.eval()
+    try:
+        model, size, channels, blocks = load_checkpoint(
+            weights, device=DEVICE, default_channels=128, default_blocks=5
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     label = f"{weights} (size={size} ch={channels} blk={blocks})"
     return model, (size, channels, blocks), label
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--weights", default="models/az_ultimate.pt")
+    ap.add_argument("--weights", default="models/az_ultimate.safetensors")
     ap.add_argument("--games", type=int, default=16)
     ap.add_argument("--sims", type=int, default=800)
     ap.add_argument("--threads", type=int, default=8)

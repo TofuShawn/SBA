@@ -441,10 +441,10 @@ def test_alphazero_report_names_torch_and_the_checkpoint(monkeypatch, tmp_path):
 
     report = SBA.alphazero_report("ultimate")
     assert report is not None
-    assert report["missing"] == ["torch", "az_ultimate.pt"]
+    assert report["missing"] == ["torch", "az_ultimate.safetensors"]
     text = report["text"]
     assert "torch" in text
-    assert "az_ultimate.pt" in text
+    assert "az_ultimate.safetensors" in text
     assert "pip install torch" in text  # checkout branch
     assert "train-az" in text
     assert report["summary"].startswith("AlphaZero unavailable")
@@ -462,7 +462,7 @@ def test_alphazero_report_is_none_when_torch_and_the_model_are_present(monkeypat
 
     monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
     (tmp_path / "models").mkdir()
-    (tmp_path / "models" / "az_ultimate.pt").write_bytes(b"x")
+    (tmp_path / "models" / "az_ultimate.safetensors").write_bytes(b"x")
     monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: object())
     assert SBA.alphazero_report("ultimate") is None
 

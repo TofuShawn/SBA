@@ -9,14 +9,14 @@ result(), clone(), make_move(...), current.
 
 The CLI trains/evaluates the Ultimate model (recommended — Normal Tic Tac
 Toe is a solved game); the train()/load_model() functions also accept
-'normal' and will use models/az_normal.pt:
+'normal' and will use models/az_normal.safetensors:
 
     python alphazero.py train --games 400 --sims 80
 
 Evaluation vs random:
     python alphazero.py eval --games 30 --sims 200
 
-Models are saved to ./models/az_<game>.pt
+Models are saved to ./models/az_<game>.safetensors
 
 Maintenance notes:
 - The CLI targets Ultimate (decision D4); Normal support is kept in the
@@ -462,7 +462,7 @@ def alphazero_move(game, model, budget=800, batch_size=BATCH_SIZE):
 
 
 def model_path(game_type):
-    return os.path.join(MODEL_DIR, "az_%s.pt" % game_type)
+    return os.path.join(MODEL_DIR, "az_%s.safetensors" % game_type)
 
 
 def alphazero_model_dir():
@@ -481,38 +481,70 @@ def make_game(game_type):
 
 
 def _save_model(model, size, channels, blocks, path):
+    export_safetensors(model, path, size=size, channels=channels, blocks=blocks)
+
+
+def _infer_arch_from_sd(sd, default_channels=32, default_blocks=3):
+    pol_w = sd.get("pol_fc.weight")
+    size = (9 if int(pol_w.shape[0]) == 81 else 3) if pol_w is not None else 9
+    conv_w = sd.get("conv_in.weight")
+    channels = int(conv_w.shape[0]) if conv_w is not None else default_channels
+    block_ids = set()
+    for k in sd:
+        if k.startswith("blocks."):
+            parts = k.split(".")
+            if len(parts) >= 2 and parts[1].isdigit():
+                block_ids.add(int(parts[1]))
+    blocks = (max(block_ids) + 1) if block_ids else default_blocks
+    return size, channels, blocks
+
+
+def load_checkpoint(path, *, device=None, default_channels=32, default_blocks=3):
+    """Load an AZNet checkpoint from `.safetensors` (canonical) or legacy `.pt`.
+
+    Returns ``(model, size, channels, blocks)`` in eval mode on ``device``.
+    """
+    target = DEVICE if device is None else device
     safe = writable_path(path)
-    os.makedirs(os.path.dirname(safe) or ".", exist_ok=True)
-    torch.save(
-        {"state_dict": model.state_dict(), "size": size, "channels": channels, "blocks": blocks},
-        safe,
-    )
-    if size == 9:
-        st_path = os.path.splitext(safe)[0] + ".safetensors"
-        export_safetensors(model, st_path)
+    if safe.endswith(".safetensors"):
+        from safetensors import safe_open
 
-
-def ensure_safetensors(pt_path, st_path=None):
-    """Export sidecar .safetensors beside a .pt checkpoint when missing or stale."""
-    safe_pt = writable_path(pt_path)
-    safe_st = writable_path(st_path or (os.path.splitext(safe_pt)[0] + ".safetensors"))
-    if os.path.isfile(safe_st) and os.path.getmtime(safe_st) >= os.path.getmtime(safe_pt):
-        return safe_st
-    ckpt = torch.load(safe_pt, map_location="cpu", weights_only=True)
-    size = ckpt["size"]
-    if size != 9:
-        return None
-    model = AZNet(size, ckpt.get("channels", 128), ckpt.get("blocks", 5))
-    model.load_state_dict(ckpt["state_dict"])
+        with safe_open(safe, framework="pt", device="cpu") as fh:
+            meta = fh.metadata() or {}
+            sd = {k: fh.get_tensor(k) for k in fh.keys()}  # noqa: SIM118  # safe_open isn't iterable
+        inf_size, inf_ch, inf_blk = _infer_arch_from_sd(
+            sd, default_channels=default_channels, default_blocks=default_blocks
+        )
+        size = int(meta.get("size", inf_size))
+        channels = int(meta.get("channels", inf_ch))
+        blocks = int(meta.get("blocks", inf_blk))
+        model = AZNet(size, channels, blocks).to(target)
+        incompatible = model.load_state_dict(sd, strict=False)
+        bad_missing = [
+            k for k in incompatible.missing_keys if not k.endswith(".num_batches_tracked")
+        ]
+        if bad_missing or incompatible.unexpected_keys:
+            raise ValueError(
+                f"{safe}: incompatible weights (missing={bad_missing}, "
+                f"unexpected={incompatible.unexpected_keys})"
+            )
+    else:
+        ckpt = torch.load(safe, map_location="cpu", weights_only=True)
+        if not isinstance(ckpt, dict) or "state_dict" not in ckpt:
+            raise ValueError(f"{safe}: not a _save_model checkpoint (state_dict/size/...)")
+        size = ckpt["size"]
+        channels = ckpt.get("channels", default_channels)
+        blocks = ckpt.get("blocks", default_blocks)
+        model = AZNet(size, channels, blocks).to(target)
+        model.load_state_dict(ckpt["state_dict"])
     model.eval()
-    export_safetensors(model, safe_st)
-    return safe_st
+    return model, size, channels, blocks
 
 
-def export_safetensors(model, path):
-    """Save eval weights for the Rust self-play exe (sba-core net.rs reads
-    these names 1:1). Returns the file's sha256 — records carry it so a
-    record can be traced to the weights that generated it."""
+def export_safetensors(model, path, *, size=None, channels=None, blocks=None):
+    """Save eval weights in the single canonical `.safetensors` format shared by
+    PyTorch and Rust (`sba-core` net.rs reads tensor names 1:1). Returns the
+    file's sha256 so self-play records trace to the exact weights used."""
     import hashlib
 
     from safetensors.torch import save_file
@@ -522,8 +554,16 @@ def export_safetensors(model, path):
         for k, v in model.state_dict().items()
         if v.dtype.is_floating_point  # int64 num_batches_tracked is torch-only
     }
+    meta = {"format_version": "1"}
+    if size is not None:
+        meta["size"] = str(int(size))
+    if channels is not None:
+        meta["channels"] = str(int(channels))
+    if blocks is not None:
+        meta["blocks"] = str(int(blocks))
     safe = writable_path(path)
-    save_file(sd, safe)
+    os.makedirs(os.path.dirname(safe) or ".", exist_ok=True)
+    save_file(sd, safe, metadata=meta)
     with open(safe, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
 
@@ -533,7 +573,7 @@ def _ckpt_path(save_path, game):
     scale curve needs EVERY ckpt_every point on disk — the old code
     overwrote one path and the 600/2000/6000 curve points were lost."""
     stem, ext = os.path.splitext(save_path)
-    return "%s_%04d%s" % (stem, game, ext or ".pt")
+    return "%s_%04d%s" % (stem, game, ext or ".safetensors")
 
 
 class _TrainingCsv:
@@ -980,13 +1020,9 @@ def train(cfg, ctx=None, hooks=None):
         torch.manual_seed(seed)
     size = 3 if game_type == "normal" else 9
     if resume:
-        ckpt = torch.load(resume, map_location="cpu", weights_only=True)
-        size = ckpt["size"]
-        channels = ckpt.get("channels", 128)
-        blocks = ckpt.get("blocks", 5)
-        model = AZNet(size, channels, blocks).to(DEVICE)
-        model.load_state_dict(ckpt["state_dict"])
-        model.eval()
+        model, size, channels, blocks = load_checkpoint(
+            resume, device=DEVICE, default_channels=128, default_blocks=5
+        )
         if not quiet:
             print(
                 "[%s] resumed from %s (channels=%d blocks=%d)"
@@ -1730,11 +1766,11 @@ def _train_multiprocess(cfg, ctx, hooks=None):
 def load_model(game_type):
     path = model_path(game_type)
     if not os.path.exists(path):
-        return None
-    ckpt = torch.load(path, map_location="cpu", weights_only=True)
-    model = AZNet(ckpt["size"], ckpt.get("channels", 32), ckpt.get("blocks", 3)).to(DEVICE)
-    model.load_state_dict(ckpt["state_dict"])
-    model.eval()
+        legacy = os.path.join(MODEL_DIR, "az_%s.pt" % game_type)
+        if not os.path.exists(legacy):
+            return None
+        path = legacy
+    model, _size, _channels, _blocks = load_checkpoint(path, device=DEVICE)
     return model
 
 
@@ -1880,7 +1916,7 @@ def main(argv=None):
         "--model-path",
         type=str,
         default=None,
-        help="where to save the model (default: models/az_<game>.pt)",
+        help="where to save the model (default: models/az_<game>.safetensors)",
     )
     ev = sub.add_parser(
         "eval",

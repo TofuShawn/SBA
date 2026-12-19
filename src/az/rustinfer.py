@@ -36,13 +36,6 @@ def safetensors_path(game_type="ultimate", root=None):
     return os.path.join(base, "models", f"{stem}.safetensors")
 
 
-def checkpoint_path(game_type="ultimate", root=None):
-    """Canonical PyTorch .pt checkpoint path for ``game_type``."""
-    base = ROOT if root is None else root
-    stem = _MODEL_STEMS.get(game_type, f"az_{game_type}")
-    return os.path.join(base, "models", f"{stem}.pt")
-
-
 def find_exe(root=None):
     """Locate the Rust inference server binary, or None if not built."""
     return rustselfplay.find_exe(name="sba_debug", root=root)

@@ -122,14 +122,7 @@ def _rust_weights_for(game):
     if isinstance(game, NormalGame) or not rustinfer.available():
         return None
     st_path = rustinfer.safetensors_path("ultimate")
-    pt_path = rustinfer.checkpoint_path("ultimate")
-    has_st = os.path.isfile(st_path)
-    has_pt = os.path.isfile(pt_path)
-    if has_pt and (not has_st or os.path.getmtime(pt_path) > os.path.getmtime(st_path)):
-        az = _az_module()
-        if az is not None and hasattr(az, "ensure_safetensors"):
-            return az.ensure_safetensors(pt_path, st_path)
-    return st_path if has_st else None
+    return st_path if os.path.isfile(st_path) else None
 
 
 def alphazero_move(game, budget=800):
@@ -146,7 +139,7 @@ def alphazero_move(game, budget=800):
     model = load_az_model(game)
     if model is None:
         key = "normal" if isinstance(game, NormalGame) else "ultimate"
-        raise RuntimeError(f"AlphaZero needs a trained model (models/az_{key}.pt)")
+        raise RuntimeError(f"AlphaZero needs a trained model (models/az_{key}.safetensors)")
     return az.alphazero_move(game, model, budget)
 
 

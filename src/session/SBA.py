@@ -419,38 +419,38 @@ def native_report():
 # needs a third and fourth thing on top — the optional torch stack and a
 # trained checkpoint for THIS board size — and neither ships with the default
 # install: requirements.txt leaves torch out on purpose, and models/ is
-# gitignored, so a fresh clone has no az_ultimate.pt. The menu used to offer
-# AlphaZero anyway and say nothing, which meant the choice looked free until
-# the first AI move raised inside a worker thread.
+# gitignored, so a fresh clone has no az_ultimate.safetensors. The menu used to
+# offer AlphaZero anyway and say nothing, which meant the choice looked free
+# until the first AI move raised inside a worker thread.
 
-_AZ_MODEL_NAME = {"normal": "az_normal.pt", "ultimate": "az_ultimate.pt"}
+_AZ_MODEL_NAME = {"normal": "az_normal.safetensors", "ultimate": "az_ultimate.safetensors"}
 
 
 def alphazero_report(game_type):
     """Diagnose the AlphaZero engine for one board size. None when it can run.
 
     Ultimate can run torch-free on the Rust inference binary whenever
-    `models/az_ultimate.safetensors` exists (Phase 1); otherwise torch +
-    `models/az_<key>.pt` are required. Uses `find_spec` so menus never pay
-    torch's multi-second import cost.
+    `models/az_ultimate.safetensors` exists (D72); otherwise torch +
+    `models/az_<key>.safetensors` (or legacy `.pt`) are required. Uses
+    `find_spec` so menus never pay torch's multi-second import cost.
     """
     key = "normal" if game_type == "normal" else "ultimate"
-    model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
-    st_model = os.path.join(ROOT, "models", f"az_{key}.safetensors")
+    st_model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
+    legacy_pt = os.path.join(ROOT, "models", f"az_{key}.pt")
     has_torch = importlib.util.find_spec("torch") is not None
-    has_model = os.path.isfile(model)
     has_st = os.path.isfile(st_model)
+    has_legacy = os.path.isfile(legacy_pt)
     has_rust_exe = key == "ultimate" and rustinfer.find_exe(root=ROOT) is not None
 
-    if (has_rust_exe and has_st) or (has_torch and has_model):
+    if (has_rust_exe and has_st) or (has_torch and (has_st or has_legacy)):
         return None
 
     missing, reasons = [], []
     if has_rust_exe:
-        if has_model and not has_torch:
+        if has_legacy and not has_torch:
             missing.append("torch")
             reasons.append(
-                "  torch — az_ultimate.pt exists, install torch (or export az_ultimate.safetensors)"
+                "  torch — legacy az_ultimate.pt exists, install torch (or re-save as .safetensors)"
             )
         else:
             missing.append("az_ultimate.safetensors")
@@ -461,7 +461,7 @@ def alphazero_report(game_type):
             reasons.append(
                 "  torch — AlphaZero's network needs it, and requirements.txt leaves it out"
             )
-        if not has_model:
+        if not (has_st or has_legacy):
             missing.append(_AZ_MODEL_NAME[key])
             reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
 
@@ -469,7 +469,7 @@ def alphazero_report(game_type):
         fix = ["From this source tree:"]
         if not has_torch and not has_rust_exe:
             fix.append("  pip install torch --index-url https://download.pytorch.org/whl/cpu")
-        if (has_rust_exe and not has_st) or (not has_rust_exe and not has_model):
+        if (has_rust_exe and not has_st) or (not has_rust_exe and not (has_st or has_legacy)):
             fix.append("  python sba.py --train-az      (writes models/%s)" % _AZ_MODEL_NAME[key])
     else:
         fix = [
@@ -479,7 +479,7 @@ def alphazero_report(game_type):
 
     lines = ["AlphaZero is not available on this install."]
     lines += reasons
-    lines += ["", "Looked for:"] + ["  " + (st_model if has_rust_exe else model)] + [""] + fix
+    lines += ["", "Looked for:"] + ["  " + st_model] + [""] + fix
     summary = "AlphaZero unavailable — %s." % " / ".join(missing)
     return {"missing": missing, "text": "\n".join(lines), "summary": summary}
 
