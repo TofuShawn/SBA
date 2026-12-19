@@ -357,7 +357,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-rs3">
-  <label class="codecap" for="cb-rs3"><span><span class="tag">src/az/rustbridge.py</span> 第 266–272、371–384 行 — make_move 與 clone_apply</span><span>熱路徑</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-rs3"><span><span class="tag">src/az/rustbridge.py</span> 第 266–272、373–386 行 — make_move 與 clone_apply</span><span>熱路徑</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    def make_move(self, m, i):
         rc = _LIB.sba_game_apply(self._h, m, i)  # type: ignore[union-attr]  # _LIB is live: instances exist only after __init__/_load() succeeded
         if rc != 0:
@@ -541,7 +541,7 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-7">
-  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 753–805 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 759–811 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
   <pre><code class="language-c">    for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
         double alpha = -1e300, beta = 1e300;
         if (o-&gt;use_aspiration &amp;&amp; d &gt; 1 &amp;&amp; have_prev) {
@@ -1112,7 +1112,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1516–1605 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1538–1627 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    mpctx = mp.get_context("spawn")
     results_q = mpctx.Queue()
     pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
@@ -1212,7 +1212,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/engines/cengine.py</span> 第 727–745 行 — _c_minimax_pro：開關直達 C</span><span>Opts 橋</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c3"><span><span class="tag">src/engines/cengine.py</span> 第 744–762 行 — _c_minimax_pro：開關直達 C</span><span>Opts 橋</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _c_minimax_pro(game, depth):
     &quot;&quot;&quot;Minimax Pro via the C backend; None -&gt; Python fallback.
 
@@ -1243,7 +1243,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/engines/cengine.py</span> 第 667–691 行 — 執行緒編排與重用 pop</span><span>根並行</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c4"><span><span class="tag">src/engines/cengine.py</span> 第 667–707 行 — 執行緒編排與重用 pop</span><span>根並行</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    c_opts = _c_search_opts()
     # the multithreaded switch gates root parallelization; workers caps it
     threads = int(cfg_engine(&quot;workers&quot;, 8) or 1) if cfg_engine(&quot;multithreaded&quot;, False) else 1
@@ -1253,22 +1253,38 @@ p(a) \propto N(s,a)^{1/\tau}
     # storing it would pin a dead arena between moves
     reuse = bool(cfg_engine(&quot;tree_reuse&quot;, True))
     prev = _pop_prev(&quot;MCTS&quot;, reuse)
+    results: list[Any] = []
+    parked = False
+    try:
+        if threads &lt;= 1:
+            results = [mcts_search(game, budget, opts=c_opts, prev=prev)]
+        else:
+            per = max(100, budget // threads)
+            slots: list[Any] = [None] * threads
+            errors: list[BaseException | None] = [None] * threads
 
-    if threads &lt;= 1:
-        results: list[Any] = [mcts_search(game, budget, opts=c_opts, prev=prev)]
-    else:
-        per = max(100, budget // threads)
-        slots: list[Any] = [None] * threads
+            def _work(k):
+                try:
+                    slots[k] = mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
+                except BaseException as exc:
+                    errors[k] = exc
 
-        def _work(k):
-            slots[k] = mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
+            workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join()
+            first_err = next((e for e in errors if e is not None), None)
+            if first_err is not None:
+                raise first_err
+            results = [r for r in slots if r]
 
-        workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
-        for w in workers:
-            w.start()
-        for w in workers:
-            w.join()
-        results = [r for r in slots if r]</code></pre>
+        stats, tree = _merge_mcts_results(results)
+        _park_prev(&quot;MCTS&quot;, tree, prev if not stats else None, reuse)
+        parked = True
+    finally:
+        if not parked:
+            _park_prev(&quot;MCTS&quot;, None, prev, reuse)</code></pre>
 </div>
 
 <p>合併與所有權的交接（<span class="kbd">_merge_mcts_results</span> / <span class="kbd">_park_prev</span>）：四元統計 <span class="kbd">(visits, wins, mover, draws)</span> 逐鍵相加（mover 計數也曾因只加首線程而靜默失真）；活 arena 取第一個非空者寫回 <span class="kbd">_C_PREV['MCTS']</span>；搜尋半途陣亡且無新 arena 時，把<b>未動過的熱樹原樣歸還</b>槽位（<span class="kbd">sba_mcts_search</span> 對 prev 是唯讀——不會污染）。D63 的所有權規則貫穿全段：熱 arena 在鎖下 <b>pop</b>，搜尋獨佔直到寫回；並行的 analysis 錯過槽位便自建 arena，絕不讀取搜尋中的樹。</p>
