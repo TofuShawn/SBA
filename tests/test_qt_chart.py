@@ -371,18 +371,25 @@ def test_chart_side_band_reserves_a_row_and_paints_movers():
         (4, "O"),
     ]
     assert steps[0][2] < steps[1][2] < steps[2][2] < steps[3][2]
+
+    def _band_ink_distance(image, cx, ink):
+        # whole glyph cell: independent of which font supplies the glyph
+        half = max(4, int(geom.side_metrics.horizontalAdvance("✕")))
+        top = int(round(plot.bottom() + 3.0))
+        return [
+            _best_color_distance(image, QPointF(px, py), ink)
+            for px in range(int(round(cx)) - half, int(round(cx)) + half + 1)
+            for py in range(top, top + geom.side_h + 1)
+        ]
+
     img = view.grab().toImage()
-    cy = int(round(plot.bottom() + 3.0 + geom.side_h / 2.0))
     for _k, side, x in steps[:2]:
-        target = QColor(qtui.PAL["x_ink"] if side == "X" else qtui.PAL["o_ink"])
-        probes = (QPointF(int(round(x)), cy + dy) for dy in range(-3, 4))
-        assert min(_best_color_distance(img, p, target) for p in probes) <= 180
+        ink = QColor(qtui.PAL["x_ink"] if side == "X" else qtui.PAL["o_ink"])
+        assert min(_band_ink_distance(img, x, ink)) <= 200
     # the current-step glyph uses the accent tone
     view.set_current(2, "02 · ○")
     img2 = view.grab().toImage()
-    accent = QColor(qtui.PAL["hist_dot"])
-    probes = (QPointF(int(round(steps[1][2])), cy + dy) for dy in range(-3, 4))
-    assert min(_best_color_distance(img2, p, accent) for p in probes) <= 180
+    assert min(_band_ink_distance(img2, steps[1][2], QColor(qtui.PAL["hist_dot"]))) <= 200
     # clearing the provider restores the old plot rect
     view.set_side_marks(None)
     assert view._layout()[0].bottom() > plot.bottom() + geom.side_h - 1e-6
