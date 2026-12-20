@@ -185,7 +185,7 @@ def _mcts_move(game, ai_type, budget, on_progress=None, trace=None):
     """
     if isinstance(game, NormalGame):
         raise RuntimeError("the MCTS family applies to Ultimate boards only")
-    if not (_ce.available(engine=True) and cfg_engine("c_mcts", True)):
+    if not _ce.available(engine=True):
         raise RuntimeError("the MCTS family requires the native engine (python dev.py build)")
     if ai_type == "MCTS":
         mv = _c_mcts_move(game, budget, on_progress, trace)
@@ -250,7 +250,7 @@ def _get_ai_move_impl(
     if ai_type == "Basic":
         return get_basic_move(game)
     if ai_type == "Minimax":
-        if not (_ce.available(engine=True) and cfg_engine("c_minimax", True)):
+        if not _ce.available(engine=True):
             raise RuntimeError("Minimax requires the native engine (python dev.py build)")
         if isinstance(game, NormalGame):
             r = _ce.minimax_normal(game.board, game.current)
@@ -262,7 +262,7 @@ def _get_ai_move_impl(
         # the C backend (negamax + TT + killers + LMR + ID) serves both
         # board sizes: on Normal minimax_normal IS the full solve, so the
         # python full-solve fallback retired with minimax.py
-        if not (_ce.available(engine=True) and cfg_engine("c_minimax", True)):
+        if not _ce.available(engine=True):
             raise RuntimeError("Minimax Pro requires the native engine (python dev.py build)")
         if isinstance(game, NormalGame):
             r = _ce.minimax_normal(game.board, game.current)
@@ -276,7 +276,7 @@ def _get_ai_move_impl(
         # the C flat kernel serializes Ultimate boards only
         if isinstance(game, NormalGame):
             raise RuntimeError("Flat MCTS applies to Ultimate boards only")
-        if not (_ce.available(engine=True) and cfg_engine("c_mcts", True)):
+        if not _ce.available(engine=True):
             raise RuntimeError("Flat MCTS requires the native engine (python dev.py build)")
         moves = game.legal_moves()
         if not moves:
@@ -288,7 +288,7 @@ def _get_ai_move_impl(
             return solver_move(game, mcts_budget)
         # Ultimate: the native tree search IS the solver (the python MCTS
         # fallback retired with the removal project)
-        if not (_ce.available(engine=True) and cfg_engine("c_mcts", True)):
+        if not _ce.available(engine=True):
             raise RuntimeError("Solver requires the native engine (python dev.py build)")
         return _c_mcts_move(game, mcts_budget, on_progress, trace)
     if ai_type == "AlphaZero":

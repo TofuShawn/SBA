@@ -93,17 +93,17 @@ def test_dispatch_raves_use_the_c_backend(monkeypatch):
     assert calls == [False, True]
 
 
-def test_dispatch_raves_require_the_c_backend():
-    """c_mcts off -> a clear RuntimeError (the pure-Python RAVE/GRAVE trees
-    retired with the removal project; there is no DLL-less MCTS contract)."""
-    set_engine_config({"engine": {"c_mcts": False}})
-    try:
-        g = _out_of_book()
-        for engine in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE"):
-            with pytest.raises(RuntimeError):
-                get_ai_move(g, engine, 100)
-    finally:
-        set_engine_config()
+def test_dispatch_raves_require_the_c_backend(monkeypatch):
+    """Missing engine DLL -> clear RuntimeError (the pure-Python RAVE/GRAVE
+    trees retired with the removal project; there is no DLL-less MCTS
+    contract, and no c_mcts switch to turn the family off)."""
+    from engines import ai as _ai
+
+    monkeypatch.setattr(_ai._ce, "available", lambda engine=False: False)
+    g = _out_of_book()
+    for engine in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE"):
+        with pytest.raises(RuntimeError):
+            get_ai_move(g, engine, 100)
 
 
 def test_tree_reuse_switch_gates_the_c_mcts_path(monkeypatch):
@@ -169,8 +169,8 @@ def test_tree_reuse_switch_gates_the_c_rave_path(monkeypatch):
 
 
 def test_c_minimax_pro_dispatch_and_normal_delegation(monkeypatch):
-    """Pro dispatch: C backend under c_minimax for Ultimate; NormalGame
-    delegates to the Python Pro (which routes to the full 3x3 solve)."""
+    """Pro dispatch: C backend for Ultimate; NormalGame delegates to the
+    full 3x3 solve (never reaches the C Pro wrapper)."""
     calls = []
     real = ai._c_minimax_pro
 
@@ -242,10 +242,9 @@ def test_c_minimax_pro_time_limit_stays_sane():
 
 
 def test_c_minimax_pro_pruning_switches_reach_the_backend(monkeypatch):
-    """The MINIMAX PRO group must reach the C Pro backend, not only the
-    Python fallback. cengine defaults all four switches to True, so a
-    missing kwarg silently turns the whole settings group into a no-op
-    whenever c_minimax is on (the same contract bug D53 fixed for
+    """The MINIMAX PRO group must reach the C Pro backend. cengine defaults
+    all four switches to True, so a missing kwarg silently turns the whole
+    settings group into a no-op (the same contract bug D53 fixed for
     tree_reuse).
     """
     seen = []
@@ -263,7 +262,6 @@ def test_c_minimax_pro_pruning_switches_reach_the_backend(monkeypatch):
                 {
                     "engine": {
                         "opening_book": False,
-                        "c_minimax": True,
                         "use_lmr": flag,
                         "use_killers": flag,
                         "use_aspiration": flag,

@@ -24,7 +24,7 @@ def _config_file(tmp_path, monkeypatch):
     touches the real config.toml (same pattern as test_config_env)."""
     path = tmp_path / "config.toml"
     path.write_text(
-        "[engine]\nc_mcts = true\n\n[session]\nmcts_budget = 800\n"
+        "[engine]\ntree_reuse = true\n\n[session]\nmcts_budget = 800\n"
         'minimax_depth = 4\ntheme = "DARK"\n',
         encoding="utf-8",
     )

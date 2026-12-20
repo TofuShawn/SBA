@@ -101,7 +101,7 @@ def _c_ultt_analysis(game, mcts_budget):
     the tree, analysis misses the reuse and starts fresh on its own arena;
     both searches still run concurrently because their arenas are private.
     """
-    if not (_ce.available(engine=True) and cfg_engine("c_mcts", True)):
+    if not _ce.available(engine=True):
         return None
     reuse = bool(cfg_engine("tree_reuse", True))
     prev = _pop_prev("MCTS", reuse)

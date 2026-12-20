@@ -413,11 +413,6 @@ def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
         assert page.nn_measured_label.text().startswith("Measured — 量測值:")
 
         labels = [lab.text() for lab in page.findChildren(qt_pages.QLabel)]
-        assert any(
-            "Master switches for the two native families" in text
-            and "兩個原生引擎家族的主開關" in text
-            for text in labels
-        )
         assert any("Curated opening plies" in text and "策展開局手" in text for text in labels)
         assert any(
             "take effect from the next move or analysis" in text
@@ -443,9 +438,13 @@ def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
         assert _card(page.az_model_label) is _card(page.nn_engine_label)
         assert _card(page.az_model_label) is not _card(page.theme_combo)
 
+        # the retired engine-family master switches are gone from Settings
+        assert "c_mcts" not in page._checks and "c_minimax" not in page._checks
+        assert "c_mcts" not in page.KEY_LABELS and "c_minimax" not in page.KEY_LABELS
+        assert "ENGINE FAMILIES" not in page._cards
+
         # each switch/spin sits in the card whose behaviour it actually changes
         groups = {
-            "ENGINE FAMILIES": ("c_mcts", "c_minimax"),
             "MCTS SEARCH": (
                 "rollout_heuristic",
                 "c_rollout_pattern",
@@ -470,11 +469,9 @@ def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
             for key in keys:
                 assert card.isAncestorOf(page._checks[key]), (deck, key)
         assert page._cards["MCTS SEARCH"].isAncestorOf(page.workers_spin)
-        assert not page._cards["ENGINE FAMILIES"].isAncestorOf(page.workers_spin)
         assert page._cards["MINIMAX PRO"].isAncestorOf(page.pro_time_spin)
         assert page._cards["AI ASSISTANT"].isAncestorOf(page.assistant_sims_spin)
         assert not page._cards["MCTS SEARCH"].isAncestorOf(page.assistant_sims_spin)
-        assert not page._cards["ENGINE FAMILIES"].isAncestorOf(page._checks["c_rollout_pattern"])
         assert page._cards["MINIMAX PRO"].isAncestorOf(page._checks["micro_tablebase"])
         assert not page._cards["MINIMAX PRO"].isAncestorOf(page._checks["symmetry"])
 

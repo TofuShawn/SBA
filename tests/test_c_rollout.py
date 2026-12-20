@@ -95,7 +95,7 @@ def test_pattern_kernel_smoke():
 def test_tree_reuse_carries_visits():
     """D30: passing the previous tree back accumulates visits and keeps the
     best-move selection consistent."""
-    set_engine_config({"engine": {"c_mcts": True, "opening_book": False, "multithreaded": False}})
+    set_engine_config({"engine": {"opening_book": False, "multithreaded": False}})
     try:
         g = _out_of_book_position()
         mv1, s1, tree = _ce.mcts_search(g, 200)
@@ -121,7 +121,7 @@ def test_tree_reuse_carries_visits():
 def test_concurrent_mcts_searches_are_safe():
     """D29 regression: assistant + AI move searches run concurrently and must
     not corrupt each other (per-call arenas)."""
-    set_engine_config({"engine": {"c_mcts": True, "opening_book": False, "multithreaded": False}})
+    set_engine_config({"engine": {"opening_book": False, "multithreaded": False}})
     try:
         g = _out_of_book_position()
         outs = [None, None]
@@ -147,9 +147,7 @@ def test_c_mcts_thread_count_scales_with_budget(monkeypatch):
     with threads = min(workers, budget // 400). Budget 200 must stay
     single-threaded; 800 spawns 2 threads splitting the budget (the review
     found no test pinned either number)."""
-    set_engine_config(
-        {"engine": {"c_mcts": True, "opening_book": False, "multithreaded": True, "workers": 8}}
-    )
+    set_engine_config({"engine": {"opening_book": False, "multithreaded": True, "workers": 8}})
     calls = []
     real = _ce.mcts_search
 
@@ -183,7 +181,7 @@ def test_flat_mcts_c_backend_abi_and_dispatch():
     raise ctypes.ArgumentError while all Python-only tests stayed green."""
     assert _ce.available(engine=True)
     assert len(_ce._lib.sba_flat_mcts.argtypes) == 8
-    set_engine_config({"engine": {"c_mcts": True, "opening_book": False}})
+    set_engine_config({"engine": {"opening_book": False}})
     try:
         g = _out_of_book_position()
         assert get_ai_move(g, "Flat MCTS", 200, 3) in g.legal_moves()
@@ -287,7 +285,6 @@ def test_search_opts_reach_every_c_backend(monkeypatch):
                 "symmetry": False,
                 "c_rollout_pattern": True,
                 "opening_book": False,
-                "c_mcts": True,
             }
         }
     )

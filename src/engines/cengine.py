@@ -745,12 +745,12 @@ def _c_rave_grave_move(game, budget, grave, on_progress=None, trace=None):
 
 
 def _c_minimax_pro(game, depth):
-    """Minimax Pro via the C backend; None -> Python fallback.
+    """Minimax Pro via the C backend; None when the engine DLL is unavailable.
 
     The four pruning switches are C-side capabilities too (sba_minimax_pro
     reads o->use_*), but minimax_pro defaults them all to True. Passing them
     explicitly is what keeps the MINIMAX PRO group on the settings page
-    from being a no-op whenever c_minimax is on.
+    from being a no-op.
     """
     if not available(engine=True):
         return None

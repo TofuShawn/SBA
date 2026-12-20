@@ -330,8 +330,6 @@ class SettingsPage(EndfieldPage):
     IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
 
     KEY_LABELS = {
-        "c_mcts": ("MCTS family", "MCTS 家族開關"),
-        "c_minimax": ("Minimax family", "Minimax 家族開關"),
         "c_rollout_pattern": ("Pattern rollout", "Pattern 變體"),
         "rollout_heuristic": ("Heuristic rollouts", "啟發式 rollout"),
         "tree_reuse": ("Tree reuse", "跨手重用搜尋樹"),
@@ -350,18 +348,6 @@ class SettingsPage(EndfieldPage):
     # [switch keys]). Every key lives in the [engine] section of config.toml;
     # the numeric knobs are attached to their matching deck via GROUP_SPINS.
     GROUPS = [
-        (
-            "ENGINE FAMILIES",
-            "引擎家族開關",
-            "Master switches for the two native families — the C engine is the "
-            "only backend (no Python fallback). Turning MCTS off also disables "
-            "Ultimate Solver and C analysis; turning Minimax off disables "
-            "Minimax, Minimax Pro and the Normal solve.",
-            "兩個原生引擎家族的主開關——C 引擎是唯一後端（沒有 Python 回退）。"
-            "關閉 MCTS 也會停用終極棋 Solver 與 C 分析；關閉 Minimax 則 Minimax、"
-            "Minimax Pro 與 Normal 求解都停用。",
-            ["c_mcts", "c_minimax"],
-        ),
         (
             "MCTS SEARCH",
             "MCTS 搜尋行為",
