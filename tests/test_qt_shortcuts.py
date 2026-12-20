@@ -101,9 +101,11 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
     page, s = _page(monkeypatch, moves=(0, 4))
     try:
         keys = {sc.key().toString() for sc in page._shortcuts}
-        assert {"B", "P", "[", "]", "Left", "Right", "Space", "H", "J", "K", "L"} <= keys
+        assert {"B", "P", "[", "]", "Left", "Right", "Space", "W", "A", "S", "D"} <= keys
         assert {str(n) for n in range(1, 10)} <= keys
         assert "B" in page.revert_btn.toolTip() and "P" in page.pause_btn.toolTip()
+        hint = page.keys_lbl.text()
+        assert "↑↓←→ / WASD" in hint and "[ ]" in hint and "Space" in hint and "1-9" in hint
 
         assert page.step_idx == 2
         _key(page, Qt.Key_BracketLeft)
@@ -114,10 +116,10 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
         assert page.step_idx == 0  # already at the start
         _key(page, Qt.Key_BracketRight)
         assert page.step_idx == 1 and page.board.cursor == 4
-        _key(page, Qt.Key_Right)
-        assert page.step_idx == 2
+        _key(page, Qt.Key_Right)  # arrows move the cursor, never history
+        assert page.step_idx == 1 and page.board.cursor == 5
         _key(page, Qt.Key_Left)
-        assert page.step_idx == 1
+        assert page.step_idx == 1 and page.board.cursor == 4
         _key(page, Qt.Key_B)
         assert page.step_idx == 0 and page.board.cursor == 0
 
@@ -128,21 +130,21 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
         _key(page, Qt.Key_Space)
         assert page.step_idx == 2 and s["moves"] == [0, 4]
 
-        # hjkl walk the legal cells geometrically from the first legal cell
+        # WASD walk the legal cells geometrically from the first legal cell
         assert page.board.cursor == 1
-        _key(page, Qt.Key_L)
+        _key(page, Qt.Key_D)
         assert page.board.cursor == 2
-        _key(page, Qt.Key_J)
+        _key(page, Qt.Key_S)
         assert page.board.cursor == 5
-        _key(page, Qt.Key_H)
+        _key(page, Qt.Key_A)
         assert page.board.cursor == 3
-        _key(page, Qt.Key_K)
+        _key(page, Qt.Key_W)
         assert page.board.cursor == 3  # above cell 3 is the occupied cell 0
         _key(page, Qt.Key_BracketLeft)
         _key(page, Qt.Key_BracketLeft)
         assert page.step_idx == 0 and page.board.cursor == 0
         _key(page, Qt.Key_Down)
-        assert page.board.cursor == 3  # up/down also move the cursor
+        assert page.board.cursor == 3  # arrow keys also move the cursor
     finally:
         page.close()
         page.deleteLater()

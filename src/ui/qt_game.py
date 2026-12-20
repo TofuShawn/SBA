@@ -231,25 +231,25 @@ class GamePage(EndfieldPage):
 
     def _install_shortcuts(self):
         """Same keys as the TUI GameScreen/Board: b revert, p CvC pause,
-        [ ] and ←/→ history, 1-9 flash a best move, hjkl / ↑↓ move the board
+        [ ] history, 1-9 flash a best move, arrow keys / WASD move the board
         cursor, Space plays it. WidgetWithChildrenShortcut fires wherever
         focus sits inside this page, so lists/buttons cannot swallow them."""
         board = self.board
         cursor_keys = (
-            ("H", lambda: board.move_cursor(0, -1)),
-            ("L", lambda: board.move_cursor(0, 1)),
-            ("J", lambda: board.move_cursor(1, 0)),
-            ("K", lambda: board.move_cursor(-1, 0)),
+            ("W", lambda: board.move_cursor(-1, 0)),
+            ("S", lambda: board.move_cursor(1, 0)),
+            ("A", lambda: board.move_cursor(0, -1)),
+            ("D", lambda: board.move_cursor(0, 1)),
             ("Up", lambda: board.move_cursor(-1, 0)),
             ("Down", lambda: board.move_cursor(1, 0)),
+            ("Left", lambda: board.move_cursor(0, -1)),
+            ("Right", lambda: board.move_cursor(0, 1)),
         )
         bindings = [
             ("B", self.on_revert_clicked),
             ("P", self.on_pause_shortcut),
             ("[", lambda: self._hist_step(-1)),
             ("]", lambda: self._hist_step(1)),
-            ("Left", lambda: self._hist_step(-1)),
-            ("Right", lambda: self._hist_step(1)),
             ("Space", self.on_play_cursor),
             *cursor_keys,
         ] + [(str(n), functools.partial(self.on_best_move_shortcut, n)) for n in range(1, 10)]
@@ -258,6 +258,23 @@ class GamePage(EndfieldPage):
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(slot)
             self._shortcuts.append(shortcut)
+
+    def _keys_hint(self):
+        """Always-visible shortcut legend (rich text: keys in the accent)."""
+        accent = qtui.PAL["active_outline"]
+
+        def key(label):
+            return f'<span style="color:{accent}; font-weight:700;">{label}</span>'
+
+        parts = (
+            (key("B"), t("revert", "回退")),
+            (key("P"), t("pause (CvC)", "暫停（電腦對戰）")),
+            (key("[ ]"), t("history", "歷史")),
+            (key("↑↓←→ / WASD"), t("cursor", "游標")),
+            (key("Space"), t("play", "落子")),
+            (key("1-9"), t("best move", "最佳步")),
+        )
+        return " · ".join(f"{k} {label}" for k, label in parts)
 
     def on_pause_shortcut(self):
         """P: pause/resume the CvC loop (ignored outside CvC, like the TUI)."""
@@ -326,6 +343,7 @@ class GamePage(EndfieldPage):
             bar.setStyleSheet(f"background: {qtui.PAL[key]};")
         self._apply_chart_theme()
         self._update_transport_icons()
+        self.keys_lbl.setText(self._keys_hint())
         if self.game is not None:
             self.refresh()  # re-colors the status mark
             self._update_clock_chips()
@@ -500,16 +518,20 @@ class GamePage(EndfieldPage):
         self.board = BoardWidget()
         self.board.setToolTip(
             t(
-                "hjkl / ↑↓: move cursor · Space: play · b: revert · p: pause (CvC)"
-                " · [ ] / ←→: history · 1-9: best move",
-                "hjkl／↑↓：移動游標 · Space：落子 · b：回退 · p：暫停（電腦對戰）"
-                " · [ ]／←→：歷史 · 1-9：最佳步",
+                "↑↓←→ / WASD: move cursor · Space: play · b: revert · p: pause (CvC)"
+                " · [ ]: history · 1-9: best move",
+                "↑↓←→／WASD：移動游標 · Space：落子 · b：回退 · p：暫停（電腦對戰）"
+                " · [ ]：歷史 · 1-9：最佳步",
             )
         )
         self.board.cell_clicked.connect(self.on_cell_click)
         board_col.addWidget(self.board, 2)
         board_col.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
         board_col.addWidget(self.hist_chart_view, 1)
+        self.keys_lbl = qtui.deck_label("", size=10)
+        self.keys_lbl.setTextFormat(Qt.RichText)
+        self.keys_lbl.setWordWrap(True)
+        board_col.addWidget(self.keys_lbl)
         body.addLayout(board_col, 1)
         body.addWidget(self._build_side_panel())
         return body
