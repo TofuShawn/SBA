@@ -308,10 +308,122 @@ def test_drawn_chunk_gets_gray_hash_mask_and_click_reveals(monkeypatch):
         Qt.NoModifier,
     )
     w.mousePressEvent(press)
-    assert w._revealed_macro == 3
-    w._reveal_blend = 1.0
-    w.update()
+    assert 3 in w.revealed_macros()
     revealed = w.grab().toImage()
     assert revealed != masked
     w.deleteLater()
     _qapp().processEvents()
+
+
+def test_multiple_masks_stay_open_and_toggle_all(monkeypatch):
+    """Masks are independent (several can stay open) and one call reveals
+    every sealed chunk, or masks them all when all are already open."""
+    _qapp()
+    from az.rustbridge import RustUltimateGame
+    from core.game import apply_move
+    from ui import qtui
+
+    monkeypatch.setattr(qtui, "anim_enabled", lambda: False)
+    g = RustUltimateGame()
+    for mv in _DRAW_GAME:
+        apply_move(g, mv)
+    w = qtui.BoardWidget()
+    w.resize(540, 540)
+    w.set_game(g)
+    sealed = w.sealed_macros()
+    assert len(sealed) >= 3
+    masked = w.grab().toImage()
+
+    w._toggle_reveal(3)
+    assert w.revealed_macros() == {3}
+    one = w.grab().toImage()
+    another = next(m for m in sealed if m != 3)
+    w._toggle_reveal(another)
+    assert w.revealed_macros() == {3, another}  # not mutually exclusive
+    both = w.grab().toImage()
+    assert both not in (masked, one)
+
+    assert w.toggle_all_reveals() is True
+    assert sealed <= w.revealed_macros()
+    all_open = w.grab().toImage()
+    assert all_open != both
+    assert w.toggle_all_reveals() is False
+    assert not (sealed & w.revealed_macros())
+    assert w.grab().toImage() == masked
+
+    # history stepping keeps the opened set; only reset_reveal clears it
+    w._toggle_reveal(3)
+    w.set_game(g)
+    assert w.revealed_macros() == {3}
+    w.reset_reveal()
+    assert w.revealed_macros() == set()
+    assert w.grab().toImage() == masked
+    w.deleteLater()
+    _qapp().processEvents()
+
+
+def test_game_page_reveal_all_button_shortcut_and_reset_rules(monkeypatch):
+    _qapp()
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from session.SBA import new_session, replay_to
+    from ui import qtui
+
+    monkeypatch.setattr(qtui, "anim_enabled", lambda: False)
+    page = qtui.GamePage()
+    page.resize(1200, 800)
+    s = new_session()
+    s["game_type"] = "ultimate"
+    s["mode"] = "pvp"
+    s["assistant_enabled"] = False
+    s["clock"] = None
+    s["moves"] = list(_DRAW_GAME)
+    s["history"] = [(0.5, 0.0, 0.5)] * (len(_DRAW_GAME) + 1)
+    g, k = replay_to(s, len(_DRAW_GAME))
+    s["game"] = g
+    page.session = s
+    page.game = g
+    page.step_idx = k
+    page.board.set_game(g)
+    page.board.reset_reveal()
+    page.refresh()
+    page.show()
+    page.setFocus()
+    _qapp().processEvents()
+    try:
+        sealed = page.board.sealed_macros()
+        assert sealed
+        assert not page.reveal_all_btn.isHidden()
+        assert "Reveal all" in page.reveal_all_btn.text()
+        page.reveal_all_btn.click()
+        _qapp().processEvents()
+        assert sealed <= page.board.revealed_macros()
+        assert "Mask all" in page.reveal_all_btn.text()
+        QTest.keyClick(page, Qt.Key_R)
+        _qapp().processEvents()
+        assert not (sealed & page.board.revealed_macros())
+        QTest.keyClick(page, Qt.Key_R)
+        _qapp().processEvents()
+        assert sealed <= page.board.revealed_macros()
+
+        # stepping through history keeps opened masks
+        page.go_to_step(1)
+        assert sealed <= page.board.revealed_macros()
+        page.go_to_step(len(_DRAW_GAME))
+        assert sealed <= page.board.revealed_macros()
+
+        # a fresh/branched move and a new game clear them
+        page.go_to_step(1)
+        page.board._toggle_reveal(0)
+        assert page.board.revealed_macros()
+        page.apply_move((6, 8))  # O branches after X's recorded (0, 6)
+        assert page.board.revealed_macros() == set()
+        page.board._toggle_reveal(0)
+        page.new_game()
+        assert page.board.revealed_macros() == set()
+        assert page.reveal_all_btn.isHidden()
+    finally:
+        page.close()
+        page.deleteLater()
+        _qapp().processEvents()

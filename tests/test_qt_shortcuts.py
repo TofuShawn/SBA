@@ -136,11 +136,12 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
     page, s = _page(monkeypatch, moves=(0, 4))
     try:
         keys = {sc.key().toString() for sc in page._shortcuts}
-        assert {"B", "P", "[", "]", "Left", "Right", "Space", "W", "A", "S", "D"} <= keys
+        assert {"B", "P", "R", "[", "]", "Left", "Right", "Space", "W", "A", "S", "D"} <= keys
         assert {str(n) for n in range(1, 10)} <= keys
         assert "B" in page.revert_btn.toolTip() and "P" in page.pause_btn.toolTip()
         hint = page.keys_lbl.text()
         assert "↑↓←→ / WASD" in hint and "[ ]" in hint and "Space" in hint and "1-9" in hint
+        assert "reveal/mask all" in hint
 
         assert page.step_idx == 2
         _key(page, Qt.Key_BracketLeft)

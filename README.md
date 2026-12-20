@@ -50,7 +50,9 @@ analysis panel, and three play modes.
   yellow) — picked on the Settings page, applied to the open window at
   once and saved to `config.toml` (`[session] theme`)
 - **Draw masks**: a full drawn Ultimate chunk shows a grey mask with a hash
-  / 3×3 grid (`#`) badge, like the X/O win masks; click to reveal its cells
+  / 3×3 grid (`#`) badge, like the X/O win masks; any number of chunks can
+  stay revealed at once, with an `R` key / `Reveal all` button to open or
+  mask them all
 - **Settings page**: every engine switch graphical, saved back to `config.toml`
 - **Win-rate chart**: scrub by x column, turning-point value chips, largest-swing
   badge, a ✕/○ move-side band and three slope-colour modes
@@ -60,7 +62,8 @@ analysis panel, and three play modes.
   (CvC), `[`/`]` step through history, `1`-`9` flash a best move, the arrow
   keys / `WASD` move the board cursor over every grid cell (occupied cells
   are standable — only playing one is refused) and `Space` plays its cell
-  (after a rewind the cursor sits on the next recorded move); a legend under
+  (after a rewind the cursor sits on the next recorded move); `R` reveals or
+  masks every sealed chunk; a legend under
   the chart always lists the keys
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
   `pytest tests --collect-only -q`)

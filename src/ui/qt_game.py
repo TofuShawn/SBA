@@ -248,6 +248,7 @@ class GamePage(EndfieldPage):
         bindings = [
             ("B", self.on_revert_clicked),
             ("P", self.on_pause_shortcut),
+            ("R", self.on_reveal_all_clicked),
             ("[", lambda: self._hist_step(-1)),
             ("]", lambda: self._hist_step(1)),
             ("Space", self.on_play_cursor),
@@ -269,6 +270,7 @@ class GamePage(EndfieldPage):
         parts = (
             (key("B"), t("revert", "回退")),
             (key("P"), t("pause (CvC)", "暫停（電腦對戰）")),
+            (key("R"), t("reveal/mask all", "翻開／遮罩全部")),
             (key("[ ]"), t("history", "歷史")),
             (key("↑↓←→ / WASD"), t("cursor", "游標")),
             (key("Space"), t("play", "落子")),
@@ -294,6 +296,23 @@ class GamePage(EndfieldPage):
                 self.run_ai()
             return
         self.go_to_step(target)
+
+    def on_reveal_all_clicked(self):
+        """Reveal all sealed chunks, or mask them all when all are open."""
+        self.board.toggle_all_reveals()
+
+    def _sync_reveal_btn(self):
+        """The reveal-all button only exists while sealed chunks do; its
+        label flips between Reveal all and Mask all."""
+        btn = getattr(self, "reveal_all_btn", None)
+        if btn is None:
+            return
+        sealed = self.board.sealed_macros()
+        btn.setVisible(bool(sealed))
+        if sealed:
+            all_open = sealed.issubset(self.board.revealed_macros())
+            btn.setText((t("Mask all", "遮罩全部") if all_open else t("Reveal all", "翻開全部")))
+            btn.setToolTip(t("Reveal/mask every sealed chunk", "翻開／遮罩所有已封存小盤") + " (R)")
 
     def on_play_cursor(self):
         """Space: play the cell under the board's keyboard cursor."""
@@ -515,18 +534,27 @@ class GamePage(EndfieldPage):
         status_row.addWidget(self.status_text)
         status_row.addStretch(1)
         board_col.addLayout(status_row)
+        rate_row = QHBoxLayout()
+        rate_row.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
+        rate_row.addStretch(1)
+        self.reveal_all_btn = ChamferButton("", kind="ghost")
+        self.reveal_all_btn.setFixedHeight(24)
+        self.reveal_all_btn.setVisible(False)
+        self.reveal_all_btn.clicked.connect(self.on_reveal_all_clicked)
+        rate_row.addWidget(self.reveal_all_btn)
         self.board = BoardWidget()
         self.board.setToolTip(
             t(
                 "↑↓←→ / WASD: move cursor · Space: play · b: revert · p: pause (CvC)"
-                " · [ ]: history · 1-9: best move",
+                " · r: reveal/mask all chunks · [ ]: history · 1-9: best move",
                 "↑↓←→／WASD：移動游標 · Space：落子 · b：回退 · p：暫停（電腦對戰）"
-                " · [ ]：歷史 · 1-9：最佳步",
+                " · r：翻開／遮罩全部小盤 · [ ]：歷史 · 1-9：最佳步",
             )
         )
         self.board.cell_clicked.connect(self.on_cell_click)
+        self.board.reveal_changed.connect(self._sync_reveal_btn)
         board_col.addWidget(self.board, 2)
-        board_col.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
+        board_col.addLayout(rate_row)
         board_col.addWidget(self.hist_chart_view, 1)
         self.keys_lbl = qtui.deck_label("", size=10)
         self.keys_lbl.setTextFormat(Qt.RichText)
@@ -816,7 +844,6 @@ class GamePage(EndfieldPage):
         self.busy = False
         self.gen += 1
         self.board.set_game(self.game)
-        self.board.reset_reveal()
         if self.clock is not None:
             # rewinding leaves any timeout verdict behind: the rewound
             # position is live again, so resume the clock from now
@@ -1042,6 +1069,7 @@ class GamePage(EndfieldPage):
             f"GRID.UTTT │ MODE {mode_text} │ X: {str(x_type).upper()} ─ O: {str(o_type).upper()}"
         )
         self.board.update()
+        self._sync_reveal_btn()
         self.update_cvc_controls()
 
     # -- moves -------------------------------------------------------------
@@ -1095,6 +1123,10 @@ class GamePage(EndfieldPage):
             self.step_idx = len(moves)
         self.gen += 1
         self.board.set_game(self.game)
+        if not replay:
+            # a fresh/branched move clears any opened masks (review stepping
+            # and replaying the recorded line keep them open)
+            self.board.reset_reveal()
         self._reset_board_cursor()
         if self.clock is not None:
             # the mover made it in time: their byo-yomi counter resets and the

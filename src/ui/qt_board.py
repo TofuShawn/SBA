@@ -26,6 +26,7 @@ _MACRO_SEALED = (X, O, "D")
 
 class BoardWidget(QWidget):
     cell_clicked = Signal(object)
+    reveal_changed = Signal()
 
     MARGIN = 14.0
     GAP = 3.0
@@ -40,14 +41,12 @@ class BoardWidget(QWidget):
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._clear_flash)
-        # Reveal a won chunk by clicking it (more reliable than pointer
-        # tracking, which fought with event delivery on some setups).
-        self._revealed_macro = None
-        self._reveal_blend = 0.0
-        self._reveal_anim = QVariantAnimation(self)
-        self._reveal_anim.setDuration(180)
-        self._reveal_anim.setEasingCurve(QEasingCurve.OutCubic)
-        self._reveal_anim.valueChanged.connect(self._on_reveal_anim)
+        # Reveal a sealed chunk (X win / O win / drawn) by clicking it; any
+        # number can stay open at once. `_revealed` is the open set and
+        # `_reveal_mix` holds only in-flight fade blends.
+        self._revealed = set()
+        self._reveal_mix = {}
+        self._reveal_anims = {}
         # mask fade-in: a newly won chunk eases its mask in instead of
         # popping (history jumps / new games set every blend to 1.0)
         self._mask_blend = {}
@@ -145,7 +144,11 @@ class BoardWidget(QWidget):
         else:
             for m in list(self._mask_anims):
                 self._finish_mask(m)
-            self._reveal_anim.stop()
+            for anim in self._reveal_anims.values():
+                anim.stop()
+            self._reveal_anims.clear()
+            self._reveal_mix.clear()
+            self._revealed.clear()
             self._win_anim.stop()
             self._won_cache = set()
         self.update()
@@ -177,32 +180,85 @@ class BoardWidget(QWidget):
             anim.stop()
         self._mask_blend[m] = 1.0
 
+    def sealed_macros(self):
+        """Chunk indices currently sealed: X/O wins and full-board draws."""
+        if not isinstance(self.game, RustUltimateGame):
+            return set()
+        return {m for m in range(9) if self.game.macro[m] in _MACRO_SEALED}
+
+    def revealed_macros(self):
+        """Chunk indices whose cells are shown through their mask."""
+        return set(self._revealed)
+
     def reset_reveal(self):
-        """Clear the won-chunk reveal (used on new game / history jumps)."""
-        self._reveal_anim.stop()
-        self._revealed_macro = None
-        self._reveal_blend = 0.0
+        """Mask every revealed chunk again (new game / fresh move)."""
+        for anim in self._reveal_anims.values():
+            anim.stop()
+        self._reveal_anims.clear()
+        self._reveal_mix.clear()
+        self._revealed.clear()
+        self.reveal_changed.emit()
         self.update()
 
-    def _on_reveal_anim(self, value):
-        self._reveal_blend = float(value)
+    def _reveal_blend(self, m):
+        if m in self._reveal_mix:
+            return self._reveal_mix[m]
+        return 1.0 if m in self._revealed else 0.0
+
+    def _on_reveal_anim(self, m, value):
+        self._reveal_mix[m] = float(value)
         self.update()
 
-    def _toggle_reveal(self, m):
-        """Toggle a won chunk's reveal with one non-looping fade."""
-        self._revealed_macro = None if self._revealed_macro == m else m
-        end = 1.0 if self._revealed_macro is not None else 0.0
-        self._reveal_anim.stop()
-        if self._reveal_blend == end:
-            # Switching directly between two revealed chunks: the blend does
-            # not move, and QVariantAnimation emits nothing when start==end,
-            # so the repaint must happen here or the new chunk stays masked
-            # until the next toggle ("close the old mask first" bug).
+    def _finish_reveal_anim(self, m):
+        self._reveal_anims.pop(m, None)
+        self._reveal_mix.pop(m, None)
+        self.update()
+
+    def _animate_reveal(self, m):
+        target = 1.0 if m in self._revealed else 0.0
+        cur = self._reveal_blend(m)
+        old = self._reveal_anims.pop(m, None)
+        if old is not None:
+            old.stop()
+        if not qtui.anim_enabled() or abs(cur - target) < 1e-9:
+            self._reveal_mix.pop(m, None)
             self.update()
             return
-        self._reveal_anim.setStartValue(self._reveal_blend)
-        self._reveal_anim.setEndValue(end)
-        self._reveal_anim.start()
+        self._reveal_mix[m] = cur
+        anim = QVariantAnimation(self)
+        anim.setDuration(180)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.setStartValue(cur)
+        anim.setEndValue(target)
+        anim.valueChanged.connect(lambda v, mm=m: self._on_reveal_anim(mm, v))
+        anim.finished.connect(lambda mm=m: self._finish_reveal_anim(mm))
+        self._reveal_anims[m] = anim
+        anim.start()
+
+    def _toggle_reveal(self, m):
+        """Toggle one sealed chunk's mask; the others stay as they are."""
+        if m in self._revealed:
+            self._revealed.discard(m)
+        else:
+            self._revealed.add(m)
+        self._animate_reveal(m)
+        self.reveal_changed.emit()
+
+    def toggle_all_reveals(self):
+        """Open every sealed chunk at once, or mask them all when every
+        sealed chunk is already open. Returns True when it opened them."""
+        sealed = self.sealed_macros()
+        if not sealed:
+            return False
+        opening = not sealed.issubset(self._revealed)
+        if opening:
+            self._revealed.update(sealed)
+        else:
+            self._revealed.clear()
+        for m in sealed:
+            self._animate_reveal(m)
+        self.reveal_changed.emit()
+        return opening
 
     def _macro_at(self, px, py):
         if not isinstance(self.game, RustUltimateGame):
@@ -649,7 +705,7 @@ class BoardWidget(QWidget):
             if state not in _MACRO_SEALED:
                 continue
             rect = self._macro_rect(m, cell, ox, oy)
-            blend = self._reveal_blend if m == self._revealed_macro else 0.0
+            blend = self._reveal_blend(m)
             mb = self._mask_blend.get(m, 1.0)  # win/draw-moment fade-in
             connected = whole is not None and m in whole
             if blend < 1.0:
