@@ -457,6 +457,32 @@ def test_alphazero_report_names_torch_and_the_checkpoint(monkeypatch, tmp_path):
     assert "other engines are unaffected" in packaged
 
 
+def test_alphazero_report_surfaces_rust_vulkan_failure(monkeypatch, tmp_path):
+    """When sba_debug exists but cannot initialize Vulkan, the report carries
+    its stderr reason — not a misleading torch/missing-binary message."""
+    from az import rustinfer
+    from session import SBA
+
+    monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "az_ultimate.safetensors").write_bytes(b"x")
+    exe = tmp_path / "target" / "release" / "sba_debug"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
+    monkeypatch.setattr(
+        rustinfer,
+        "probe_runtime",
+        lambda path, exe=None, timeout=0: (False, "vulkan init failed: no Vulkan physical devices"),
+    )
+    report = SBA.alphazero_report("ultimate")
+    assert report is not None
+    assert "vulkan init failed: no Vulkan physical devices" in report["text"]
+    assert "torch" not in report["text"].lower()
+    assert report["summary"].startswith("AlphaZero unavailable")
+
+
 def test_alphazero_report_is_none_when_torch_and_the_model_are_present(monkeypatch, tmp_path):
     from session import SBA
 

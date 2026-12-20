@@ -8,7 +8,8 @@
 //! `search --weights W --moves "m,i;m,i" --sims N [--batch-size K]` prints one JSON
 //! line of counts and root value with dirichlet_eps 0.0 (deterministic).
 //! `--batch-size` mirrors python's `mcts_search(batch_size=...)`: 256 = wave, 1 = serial.
-//! Exit codes: 0 ok, 1 runtime failure (weights, moves, IO); clap exits 2 on bad usage.
+//! Exit codes: 0 ok, 1 runtime failure (moves, IO), 3 weights read/parse,
+//! 4 Vulkan init, clap exits 2 on bad usage.
 
 use clap::{Parser, Subcommand};
 use rand::{Rng, SeedableRng};
@@ -65,28 +66,56 @@ type Eval = worker::DirectEvaluator<DefaultBackend>;
 #[cfg(feature = "vulkan")]
 type Eval = sba_core::vulkan::VulkanEvaluator;
 
+/// Load failure split by stage: weights read/parse exit 3, Vulkan init exit 4
+/// (same convention as `sba_selfplay`), so `rustinfer.py` can surface the real
+/// cause instead of a misleading torch/weights message.
+struct LoadError {
+    code: i32,
+    message: String,
+}
+
+fn weights_failure(message: String) -> LoadError {
+    LoadError {
+        code: 3,
+        message: format!("weights load failed: {message}"),
+    }
+}
+
 /// Load the model into the single-caller direct evaluator (no 2 ms bucket
 /// wait, no 1->16 padding): native Vulkan by default, or the selected burn
 /// backend when built without `vulkan`.
-fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize), String> {
+fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize), LoadError> {
     let bytes = std::fs::read(weights)
-        .map_err(|e| format!("cannot read weights {}: {e}", weights.display()))?;
-    let (channels, blocks) = infer_arch(&bytes)?;
+        .map_err(|e| weights_failure(format!("cannot read weights {}: {e}", weights.display())))?;
+    let (channels, blocks) = infer_arch(&bytes).map_err(weights_failure)?;
     #[cfg(not(feature = "vulkan"))]
     let eval = {
         let device = default_device();
         let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
-        model.try_load_safetensors(&bytes, &device)?;
+        model
+            .try_load_safetensors(&bytes, &device)
+            .map_err(weights_failure)?;
         worker::DirectEvaluator::new(model, device)
     };
     #[cfg(feature = "vulkan")]
-    let eval = sba_core::vulkan::VulkanEvaluator::from_safetensors(&bytes)?;
+    let eval = {
+        let folded = sba_core::weights::load_folded(&bytes).map_err(weights_failure)?;
+        sba_core::vulkan::VulkanEvaluator::from_weights(&folded).map_err(|e| LoadError {
+            code: 4,
+            message: format!("vulkan init failed: {e}"),
+        })?
+    };
     Ok((eval, channels, blocks))
 }
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
     std::process::exit(1);
+}
+
+fn fail_load(err: LoadError) -> ! {
+    eprintln!("{}", err.message);
+    std::process::exit(err.code);
 }
 
 fn cmd_planes(games: usize, seed: u64, moves: usize, out: &std::path::Path) {
@@ -143,8 +172,7 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
         }
     }
 
-    let (mut eval, _channels, _blocks) =
-        load_eval(weights).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
+    let (mut eval, _channels, _blocks) = load_eval(weights).unwrap_or_else(|e| fail_load(e));
     let limits = search::SearchLimits {
         sims,
         c_puct: 1.5,
@@ -323,8 +351,7 @@ fn handle_serve_request(
 }
 
 fn cmd_serve(weights: &std::path::Path) {
-    let (mut eval, channels, blocks) =
-        load_eval(weights).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
+    let (mut eval, channels, blocks) = load_eval(weights).unwrap_or_else(|e| fail_load(e));
     let mut cache: Option<search::SearchCache> = None;
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());

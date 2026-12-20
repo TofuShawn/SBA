@@ -426,11 +426,44 @@ def native_report():
 _AZ_MODEL_NAME = {"normal": "az_normal.safetensors", "ultimate": "az_ultimate.safetensors"}
 
 
+def _rust_runtime_report(st_model, reason):
+    """AlphaZero report for an sba_debug binary that exists but cannot init
+    its inference backend (e.g. missing Vulkan loader/driver)."""
+    reason = reason or "sba_debug initialization failed"
+    lines = [
+        "AlphaZero is not available on this install.",
+        f"  sba_debug failed to initialize inference: {reason}",
+        "",
+        "Looked for:",
+        "  " + st_model,
+    ]
+    if _is_checkout():
+        lines += [
+            "",
+            "From this source tree:",
+            "  update your GPU driver / Vulkan runtime, or rebuild with",
+            "  cargo build --release -p sba-core --no-default-features --features cpu",
+        ]
+    else:
+        lines += [
+            "",
+            "This install cannot run AlphaZero as shipped.",
+            "The other engines are unaffected — pick one of those.",
+        ]
+    return {
+        "missing": ["vulkan"],
+        "text": "\n".join(lines),
+        "summary": "AlphaZero unavailable — " + reason.splitlines()[0],
+    }
+
+
 def alphazero_report(game_type):
     """Diagnose the AlphaZero engine for one board size. None when it can run.
 
     Ultimate can run torch-free on the Rust inference binary whenever
-    `models/az_ultimate.safetensors` exists (D72); otherwise torch +
+    `models/az_ultimate.safetensors` exists (D72); the binary is probed with
+    the model so a driverless machine surfaces the real stderr reason here
+    instead of failing on the first move. Otherwise torch +
     `models/az_<key>.safetensors` (or legacy `.pt`) are required. Uses
     `find_spec` so menus never pay torch's multi-second import cost.
     """
@@ -442,7 +475,13 @@ def alphazero_report(game_type):
     has_legacy = os.path.isfile(legacy_pt)
     has_rust_exe = key == "ultimate" and rustinfer.find_exe(root=ROOT) is not None
 
-    if (has_rust_exe and has_st) or (has_torch and (has_st or has_legacy)):
+    if has_rust_exe and has_st:
+        exe = rustinfer.find_exe(root=ROOT)
+        ok, reason = rustinfer.probe_runtime(st_model, exe=exe)
+        if ok or has_torch:
+            return None
+        return _rust_runtime_report(st_model, reason)
+    if has_torch and (has_st or has_legacy):
         return None
 
     missing, reasons = [], []

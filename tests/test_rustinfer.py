@@ -119,6 +119,49 @@ def test_rustinfer_client_search_and_priors(tmp_path):
         client.close()
 
 
+def test_probe_runtime_reports_vulkan_stderr_and_caches(monkeypatch, tmp_path):
+    """A driverless machine's sba_debug exits before the ready banner: the probe
+    keeps the real stderr reason and caches it per file signature."""
+    exe = tmp_path / "sba_debug.exe"
+    exe.write_bytes(b"")
+    w = tmp_path / "az_ultimate.safetensors"
+    w.write_bytes(b"x")
+    calls = []
+
+    class _Done:
+        returncode = 4
+        stdout = ""
+        stderr = "vulkan init failed: vulkan loader unavailable\n"
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return _Done()
+
+    monkeypatch.setattr(rustinfer.subprocess, "run", fake_run)
+    ok, reason = rustinfer.probe_runtime(str(w), exe=str(exe))
+    assert ok is False
+    assert reason == "vulkan init failed: vulkan loader unavailable"
+    # second call hits the cache (same exe/weights mtime + size)
+    assert rustinfer.probe_runtime(str(w), exe=str(exe)) == (False, reason)
+    assert len(calls) == 1
+
+
+def test_probe_runtime_accepts_clean_ready_banner(monkeypatch, tmp_path):
+    exe = tmp_path / "sba_debug.exe"
+    exe.write_bytes(b"")
+    w = tmp_path / "az_ultimate.safetensors"
+    w.write_bytes(b"x")
+
+    class _Done:
+        returncode = 0
+        stdout = '{"type":"ready","channels":128,"blocks":5}\n'
+        stderr = ""
+
+    monkeypatch.setattr(rustinfer.subprocess, "run", lambda cmd, **kw: _Done())
+    ok, reason = rustinfer.probe_runtime(str(w), exe=str(exe))
+    assert (ok, reason) == (True, None)
+
+
 def test_ai_routes_to_rustinfer_without_torch(monkeypatch, tmp_path):
     """When sba_debug + .safetensors exist, ai never touches torch/alphazero."""
     (tmp_path / "models").mkdir()

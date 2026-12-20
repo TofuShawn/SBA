@@ -1155,7 +1155,7 @@ class GameScreen(Screen):
             )
         except Exception as e:  # noqa: BLE001 - report engine failures to the UI
             log.error("AI move failed: %s", e)
-            self.app.call_from_thread(self._ai_failed, gen, gid, tok)
+            self.app.call_from_thread(self._ai_failed, gen, gid, tok, str(e))
             return
         elapsed = time.monotonic() - t0
         self.app.call_from_thread(self._ai_done, move, gen, gid, tok, trace, elapsed)
@@ -1184,15 +1184,14 @@ class GameScreen(Screen):
             self._ai_trace = trace
         self._apply_move(move)
 
-    def _ai_failed(self, gen, gid, tok):
+    def _ai_failed(self, gen, gid, tok, message=""):
         if self._closed or tok != self._ai_token:
             return
         self._ai_busy = False
         self._ai_progress = None
         self._render_status()
-        self.notify(
-            t("AI error — see the log", "AI 發生錯誤，請看日誌"), severity="error", timeout=4
-        )
+        text = message or t("AI error — see the log", "AI 發生錯誤，請看日誌")
+        self.notify(text, severity="error", timeout=8)
 
     # -- CvC --------------------------------------------------------------
 

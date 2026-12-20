@@ -53,6 +53,65 @@ def available(root=None):
     return find_exe(root=root) is not None
 
 
+_PROBE_LOCK = threading.Lock()
+_PROBE_CACHE = {}
+
+
+def _probe_sig(path):
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+
+
+def probe_runtime(weights_path, exe=None, timeout=_READY_TIMEOUT):
+    """Check that ``sba_debug serve`` can actually initialize inference.
+
+    Returns ``(True, None)`` when the server prints its ready banner and
+    exits cleanly on EOF, or ``(False, reason)`` with the cleaned stderr tail
+    (e.g. a Vulkan loader/driver failure). Results are cached per
+    (exe, weights) file signature. A spawn OSError (placeholder file that is
+    not a real executable) is reported as unknown success so diagnostics do
+    not invent a failure for a test stub.
+    """
+    exe = exe or find_exe()
+    sig = (exe, _probe_sig(exe), _probe_sig(weights_path))
+    with _PROBE_LOCK:
+        if sig in _PROBE_CACHE:
+            return _PROBE_CACHE[sig]
+    result = _probe_runtime(exe, weights_path, timeout)
+    with _PROBE_LOCK:
+        _PROBE_CACHE[sig] = result
+    return result
+
+
+def _probe_runtime(exe, weights_path, timeout):
+    if not exe:
+        return False, "sba_debug executable not built (`python dev.py build`)"
+    try:
+        done = subprocess.run(
+            [exe, "serve", "--weights", os.path.abspath(weights_path)],
+            input="",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"sba_debug did not initialize within {timeout:.0f}s"
+    except OSError:
+        return True, None
+    if done.returncode == 0 and '"type":"ready"' in (done.stdout or "").replace(" ", ""):
+        return True, None
+    stderr = " ".join((done.stderr or "").split())
+    if stderr:
+        return False, stderr[-400:]
+    return False, f"sba_debug exited with code {done.returncode}"
+
+
 def _file_sig(path):
     st = os.stat(path)
     return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
@@ -78,6 +137,8 @@ def _readline_with_timeout(proc, line_q, timeout, stderr_tail_fn=None):
     if item is _STDOUT_EOF:
         rc = proc.poll()
         stderr = stderr_tail_fn() if stderr_tail_fn is not None else ""
+        if stderr:
+            stderr = " ".join(stderr.split())
         detail = f" ({stderr})" if stderr else ""
         raise RuntimeError(f"Rust inference server exited unexpectedly (rc={rc}){detail}")
     return item

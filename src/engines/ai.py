@@ -129,7 +129,13 @@ def alphazero_move(game, budget=800):
     """Pick an AlphaZero move via Rust inference (Phase 1) or torch fallback."""
     weights = _rust_weights_for(game)
     if weights is not None:
-        return rustinfer.search_move(game, weights, sims=budget)
+        try:
+            return rustinfer.search_move(game, weights, sims=budget)
+        except RuntimeError:
+            # A driverless machine fails here with the real Rust/Vulkan stderr;
+            # fall back to torch only when that stack is actually installed.
+            if _az_module() is None:
+                raise
     az = _az_module()
     if az is None:
         raise RuntimeError(
@@ -152,7 +158,11 @@ def az_policy_priors(game):
         return None
     weights = _rust_weights_for(game)
     if weights is not None:
-        return rustinfer.policy_priors(game, weights)
+        try:
+            return rustinfer.policy_priors(game, weights)
+        except RuntimeError:
+            if _az_module() is None:
+                raise
     az = _az_module()
     if az is None:
         return None
