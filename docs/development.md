@@ -57,14 +57,20 @@ the default `wgpu` backend without needing a GPU, and `test-rust` already
 switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,
 `sba_selfplay`, `bench_burn`) for exe-dependent `pytest` tests, pass
-`--no-default-features --features cpu` (otherwise `wgpu` binaries built by
-`python dev.py build` need a GPU at runtime). For the opt-in native Vulkan
-compute inference backend (D76, embedded `.spv`, no build-time Vulkan SDK /
-`glslc` needed), build with:
+`--no-default-features --features cpu` (default builds enable native Vulkan
+and need a Vulkan driver at runtime). The native Vulkan compute inference
+backend (D76–D78, embedded `.spv`, no build-time Vulkan SDK / `glslc` needed)
+is enabled by default:
 
 ```bash
-cargo build --release -p sba-core --features vulkan --bin bench_burn --bin sba_debug
+cargo build --release -p sba-core --bin bench_burn --bin sba_debug --bin sba_selfplay
 ```
+
+With the default features, `sba_debug`, `bench_burn`, and `sba_selfplay`
+(via `worker::BatchNet`, D77) all run on the native Vulkan engine. Pass
+`--no-default-features --features cpu` for a CPU-only build (free of `ash` /
+Vulkan, used by headless CI), or `--no-default-features --features wgpu` for
+burn/wgpu-only.
 
 CI enforces the same gates across Linux and Windows.
 

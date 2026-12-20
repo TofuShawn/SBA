@@ -51,10 +51,10 @@ window.MathJax = {
 <!-- FIGLIST:START -->
 <h3>圖（Figures）</h3>
 <ol>
-  <li><a href="#fig1">圖 1</a>　訓練損失曲線（800 局與 6000 局；僅起訖端點，虛線為趨勢示意）。</li>
-  <li><a href="#fig2">圖 2</a>　評估勝率 vs 隨機（按對局數；各點來自不同記錄 run）。</li>
-  <li><a href="#fig3">圖 3</a>　Rollout 權重消融：對隨機勝率。</li>
-  <li><a href="#fig4">圖 4</a>　多進程自對弈加速比（以每局時間量測）。</li>
+  <li><a href="#fig1">圖 1</a>　訓練損失曲線（舊配方 800 局端點與 6000 局表 6 逐點）。</li>
+  <li><a href="#fig2">圖 2</a>　舊配方評估勝率 vs 隨機（歷史 run，2026-08）。</li>
+  <li><a href="#fig3">圖 3</a>　舊配方 Rollout 權重消融（2026-08，D75 前）。</li>
+  <li><a href="#fig4">圖 4</a>　多進程自對弈加速比（2026-08 本機 ROCm）。</li>
   <li><a href="#fig5">圖 5</a>　D75 配方修復後評估得分率（200v200 配對開局：s1v3 vs s1v4）。</li>
   <li><a href="#fig6">圖 6</a>　D75 配方修復後 10-bin 總損失收斂曲線（s1v3 vs s1v4）。</li>
 </ol>
@@ -1409,34 +1409,36 @@ p(a) \propto N(s,a)^{1/\tau}
   <li><strong>牆鐘確認</strong>：3731 s / 6000 局 = 0.62 s/局，與 D18 的 62 分鐘完全一致。</li>
 </ul>
 
+<h4>早期舊配方歷史紀錄（2026-08，D75 修復前對照）</h4>
+<p class="small">以下圖 1–4 保留 2026-08 修復前的原始量測作為對照；其中「純網路停滯」與「結構性落後 C MCTS」的早期判讀<b>已被 2026-12 的 D75 修復推翻</b>（見下方表 7–8 與圖 5–6）。</p>
 <div class="grid2">
   <div class="chart-wrap">
-    <h4>訓練損失曲線</h4>
-    <div class="cap" id="fig1"><b>圖 1　訓練損失曲線（800 局與 6000 局；僅起訖端點，虛線為趨勢示意）。</b> 800 局（3.37 → 1.29）與 6000 局（首點 500 局 2.846 → 6000 局 0.094；舊記錄的 2.46 對應 1000 局）。僅記錄起訖端點，虛線為趨勢示意；中間檢查點資料見表 6。</div>
+    <h4>舊配方訓練損失曲線（表 6 逐點）</h4>
+    <div class="cap" id="fig1"><b>圖 1　訓練損失曲線（舊配方 800 局端點與 6000 局表 6 逐點）。</b> 6000 局（實線）繪製表 6 全部 12 個檢查點，清楚呈現 3500 局反彈至 3.087 的非單調震盪；800 局（虛線）僅記錄起訖端點（3.37 → 1.29）。</div>
     <canvas id="chartLoss"></canvas>
   </div>
   <div class="chart-wrap">
-    <h4>評估勝率 vs 隨機（按對局數）</h4>
-    <div class="cap" id="fig2"><b>圖 2　評估勝率 vs 隨機（按對局數；各點來自不同記錄 run）。</b> 400 局（w=0.5）97.5%、800 局 90%（該點取自 800 局 run 的原始記錄）、6000 局 96.3%（38W/1D/1L，200 sims）。各點來自不同記錄 run，僅為趨勢參考。</div>
+    <h4>舊配方評估勝率 vs 隨機（2026-08）</h4>
+    <div class="cap" id="fig2"><b>圖 2　舊配方評估勝率 vs 隨機（歷史 run，2026-08）。</b> 400 局（w=0.5）97.5%、800 局 90%（取自 800 局 run 原始記錄）、6000 局 96.3%（38W/1D/1L，200 sims）。各點來自不同記錄 run，僅供歷史參考。</div>
     <canvas id="chartEval"></canvas>
   </div>
 </div>
 
 <ul>
-  <li><b>Rollout 權重消融</b>：純網路（w=0）在 400/800 局僅 70–76% 對隨機勝率；w=0.5 同 400 局即達 <b>97.5%</b>——啟發式 rollout 是 UTTT 這種戰術小遊戲上的強度主力（見下圖）。</li>
-  <li><b>網路容量與對局量</b>：32ch/3 塊 → 128ch/5 塊、800 → 6000 局，loss 由 1.88 降至 0.094、對隨機勝率 90% → 95%。</li>
-  <li><b>對普通 MCTS 的結構性差距</b>：同預算（800/800、30 盤）下為 <b>6 勝 2 平 22 負（得分率 23.3%）</b>（見上方基準表）；若給 AZ 雙倍預算（1600 sims vs 800 迭代）則為 2 勝 1 平 3 負。差距來源是搜尋哲學：AZ 的全展開 + 先驗引導能快速聚焦高價值分支，但每一葉子只做 80–200 次模擬級評估；而啟發式 rollout 的 MCTS 把同樣預算集中於深層戰術對弈（吃/擋直到終局）。此消彼長正是 6.4 節「搜尋退化」討論的實例。</li>
+  <li><b>舊配方 Rollout 權重消融（歷史，已於 D75 推翻）</b>：2026-08 在<b>修復前配方</b>下，純網路（w=0）在 400/800 局僅 70–76% 對隨機勝率，而 w=0.5 在 400 局達 <b>97.5%</b>，當時誤判為「必須依賴啟發式 rollout」。<b>D75 修復後</b>，純網路 w=0（<span class="kbd">s1v4</span>）在無搜尋下對隨機即達 <b>100.0%（40W/0D/0L）</b>（見表 7–8）。</li>
+  <li><b>舊配方容量與對局量</b>：32ch/3 塊 → 128ch/5 塊、800 → 6000 局時 loss 端點由 1.88 降至 0.094、對隨機勝率 90% → 95%（但伴隨表 6 的嚴重震盪與過擬合）。</li>
+  <li><b>舊配方對普通 MCTS 的差距（歷史，已於 D75 突破）</b>：同預算（800/800、30 盤）舊模型僅 <b>6 勝 2 平 22 負（得分率 23.3%）</b>，雙倍預算（1600 vs 800）為 2 勝 1 平 3 負。當時歸因於搜尋哲學；後續稽核證實主因實為 D4 錯位、無遮罩先驗/損失、誤用 Adam 與過淺 Stage-1 目標（§6.4）。修復後 <span class="kbd">s1v4</span> 已於三個對等預算全面超越 C MCTS（見表 8、圖 5）。</li>
 </ul>
 
 <div class="grid2">
   <div class="chart-wrap">
-    <h4>Rollout 權重消融（對隨機勝率）</h4>
-    <div class="cap" id="fig3"><b>圖 3　Rollout 權重消融：對隨機勝率。</b> 純網路（w=0）在 400 與 800 局皆為 70–76% 區間（圖取區間上界）；w=0.5 在 400 局即 97.5%。</div>
+    <h4>舊配方 Rollout 權重消融（2026-08）</h4>
+    <div class="cap" id="fig3"><b>圖 3　舊配方 Rollout 權重消融（2026-08，D75 前）。</b> 僅反映修復前舊配方：w=0 停滯於 70–76%（圖取區間上界），w=0.5 達 97.5%。修復後純網路 w=0 結果見表 7–8。</div>
     <canvas id="chartRollout"></canvas>
   </div>
   <div class="chart-wrap">
-    <h4>多進程自對弈加速比</h4>
-    <div class="cap" id="fig4"><b>圖 4　多進程自對弈加速比（以每局時間量測）。</b> 串行 3.17 s/局 → 2 / 4 / 8 workers 為 1.50× / 2.43× / 2.96×（每局時間量測）。</div>
+    <h4>多進程自對弈加速比（2026-08 ROCm）</h4>
+    <div class="cap" id="fig4"><b>圖 4　多進程自對弈加速比（2026-08 本機 ROCm）。</b> 串行 3.17 s/局 → 2 / 4 / 8 workers 為 1.50× / 2.43× / 2.96×（每局時間量測）。</div>
     <canvas id="chartSpeed"></canvas>
   </div>
 </div>
@@ -1636,7 +1638,7 @@ p(a) \propto N(s,a)^{1/\tau}
   <li><b>PUCT 分母（v1.2 更正）</b>：<span class="kbd">src/az/alphazero.py</span> 含經典 AZ 的 <span class="kbd">+1</span>（\(c\,P\sqrt{N+N_v}/(1+N+N_v)\)），僅 C 引擎傳統樹為 UCT（<span class="kbd">sba_mcts.c</span>、<span class="kbd">sba_rave.c</span>）。</li>
   <li><b>bitboard 開關（已退役）</b>：舊開關已隨純 Python 堆疊於 D65 移除；現行位板固定內建於 Rust 狀態層（D48，§2.4）。</li>
   <li><b>BATCH_SIZE 演進</b>：D13 記錄 16、D17 固定 256；現行程式碼為 256。</li>
-  <li><b>損失曲線與勝率圖基準</b>：早期 800 局（3.37→1.29）與 6000 局（2.846→0.094）為起訖端點，虛線僅示意；圖 1–4 保留歷史量測，圖 5–6 為 D75 修復後同量規（<span class="kbd">open=2, seed=2026</span>）之單次完整 run。</li>
+  <li><b>損失曲線與勝率圖基準</b>：圖 1 中 800 局（3.37→1.29）僅起訖端點以虛線示意，6000 局已改繪表 6 全部 12 個檢查點（呈現 3500 局 3.087 震盪）；圖 1–4 為 2026-08 舊配方歷史量測，圖 5–6 為 D75 修復後同量規（<span class="kbd">open=2, seed=2026</span>）之單次完整 run。</li>
   <li><b>加速比與牆鐘不互推</b>：「3.17 s/局 → 2.96×」與「7.1 h → 62 min」屬不同時期量測，不可直接相乘比較。</li>
   <li><b>硬體與樣本誤差棒</b>：本機量測於 Windows 原生 ROCm（RX 7900 XTX，WSL2 僅作備案見 <span class="kbd">docs/rocm-wsl2.md</span>）；D75 大規模戰役於 Google Colab Pro L4 GPU（CUDA 13.0，12 vCPU）執行。所有對戰分數保守誤差上界為 \(n=40\Rightarrow\pm 8\%\)、\(n=30\Rightarrow\pm 9\%\)。</li>
   <li><b>程式碼區塊逐字對齊</b>：v1.6 程式碼區塊已全數同步並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對。</li>
@@ -1775,12 +1777,16 @@ new Chart(document.getElementById('chartLoss'), {
         spanGaps: true
       },
       {
-        label: '6000 局訓練 (2.846 → 0.094)',
-        data: [{x: 0, y: 2.846}, {x: 6000, y: 0.094}],
+        label: '6000 局訓練 (表 6 逐點)',
+        data: [
+          {x: 500, y: 2.846}, {x: 1000, y: 2.461}, {x: 1500, y: 2.093},
+          {x: 2000, y: 2.724}, {x: 2500, y: 2.533}, {x: 3000, y: 2.392},
+          {x: 3500, y: 3.087}, {x: 4000, y: 2.164}, {x: 4500, y: 1.918},
+          {x: 5000, y: 1.132}, {x: 5500, y: 0.627}, {x: 6000, y: 0.094}
+        ],
         borderColor: '#14b8a6',
         backgroundColor: '#14b8a6',
-        pointRadius: 4,
-        borderDash: [7, 5],
+        pointRadius: 3.5,
         tension: 0,
         spanGaps: true
       }

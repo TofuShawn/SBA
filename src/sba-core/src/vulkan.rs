@@ -16,7 +16,7 @@
 //!   SPIR-V blobs are embedded with `include_bytes!` (regenerate with
 //!   `shaders/compile.sh` only when editing GLSL).
 
-use crate::weights::{load_folded, AzNetWeights, ConvWeights, LinearWeights};
+use crate::weights::{load_folded, AzNetWeights, ConvWeights};
 use ash::vk;
 use std::ffi::CStr;
 
@@ -30,11 +30,29 @@ const HEAD_SPV: &[u8] = include_bytes!("../shaders/head_conv1x1.spv");
 const HEAD_C128_SPV: &[u8] = include_bytes!("../shaders/head_conv1x1_c128.spv");
 const POL_FC_SPV: &[u8] = include_bytes!("../shaders/pol_fc.spv");
 const VAL_FC_SPV: &[u8] = include_bytes!("../shaders/val_fc.spv");
+const CONV_SPLIT_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_splitk.spv");
+const CONV_REDUCE_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_reduce.spv");
 
+// Batched path: 4x4 register tile per thread, 64x64 tile, 256 threads, K_TILE 16
+// (conv3x3_c128_large.spv). Small-tile fallback: 4x4 tile per thread, 32x32
+// tile, 64 threads, K_TILE 16 (conv3x3_c128_small.spv); for channels=128 at
+// n <= 16, the split-K path below takes over instead.
 const FAST_TILE_M_LARGE: u32 = 64;
 const FAST_TILE_N_LARGE: u32 = 64;
 const FAST_TILE_M_SMALL: u32 = 32;
 const FAST_TILE_N_SMALL: u32 = 32;
+
+// Split-K path for small batches (channels = 128 only): each of the 9 filter
+// taps is its own 32x32-tile dispatch into a slice of the partial buffer, then
+// the reduce pass sums the slices and applies bias / residual / ReLU. Slices
+// the single-wave serial k chain of the small kernel 9 ways (n = 1: 12 -> 108
+// workgroups). The partial buffer is fixed at SPLIT_MAX_BATCH samples.
+const SPLIT_TAPS: u32 = 9;
+const SPLIT_MAX_BATCH: usize = 16;
+const SPLIT_TILE_M: u32 = 32;
+const SPLIT_TILE_N: u32 = 32;
+const SPLIT_TAP_WEIGHT_FLOATS: u32 = 128 * 128; // one tap: 128 rows x 128 floats
+const SPLIT_TAP_STRIDE_VEC4: u32 = (SPLIT_MAX_BATCH * 81 * 32) as u32;
 
 fn ceil_div(a: u32, b: u32) -> u32 {
     a.div_ceil(b)
@@ -154,20 +172,6 @@ impl Packer {
         let b_off = self.push_aligned(&b);
         (w_off, b_off)
     }
-
-    /// Pack torch linear [out][in] into GEMM [in][out] + aligned bias.
-    fn linear_transposed(&mut self, lin: &LinearWeights) -> (u32, u32) {
-        let (out_f, in_f) = (lin.out_features, lin.in_features);
-        let mut w = vec![0.0f32; in_f * out_f];
-        for o in 0..out_f {
-            for k in 0..in_f {
-                w[k * out_f + o] = lin.weight[o * in_f + k];
-            }
-        }
-        let w_off = self.push_aligned(&w);
-        let b_off = self.push_aligned(&lin.bias);
-        (w_off, b_off)
-    }
 }
 
 impl PackedPlan {
@@ -265,7 +269,11 @@ impl PackedPlan {
             b_off: vb,
         });
 
-        let (fw, fb) = p.linear_transposed(&w.pol_fc);
+        // pol_fc uses torch's row-major [out][in] layout directly: each output
+        // row is 648 contiguous floats = 162 vec4 for the vec4 dot-product
+        // kernel (no transpose, no strided weight reads).
+        let fw = p.push_aligned(&w.pol_fc.weight);
+        let fb = p.push_aligned(&w.pol_fc.bias);
         ops.push(Op {
             kind: OpKind::PolFc,
             src: BufId::PolHead,
@@ -275,12 +283,15 @@ impl PackedPlan {
             b_off: fb,
         });
 
-        let w1_off = p.push_aligned(&transpose_linear(&w.val_fc1));
+        // val_fc1 keeps torch's [64][648] row-major layout (162 vec4 per row).
+        let w1_off = p.push_aligned(&w.val_fc1.weight);
         let w2_off = p.push_raw(&w.val_fc2.weight);
         debug_assert_eq!(w2_off as usize, w1_off as usize + 648 * 64);
         let b1_off = p.push_aligned(&w.val_fc1.bias);
         let b2_off = p.push_raw(&w.val_fc2.bias);
         debug_assert_eq!(b2_off as usize, b1_off as usize + 64);
+        // Trailing pad so the vec4 bias reads (4 floats at a time) stay in range.
+        p.push_raw(&[0.0f32; 4]);
         ops.push(Op {
             kind: OpKind::ValFc,
             src: BufId::ValHead,
@@ -299,22 +310,13 @@ impl PackedPlan {
     }
 }
 
-fn transpose_linear(lin: &LinearWeights) -> Vec<f32> {
-    let (out_f, in_f) = (lin.out_features, lin.in_features);
-    let mut w = vec![0.0f32; in_f * out_f];
-    for o in 0..out_f {
-        for k in 0..in_f {
-            w[k * out_f + o] = lin.weight[o * in_f + k];
-        }
-    }
-    w
-}
-
 struct GpuBuffer {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     size: vk::DeviceSize,
     coherent: bool,
+    /// Persistent host mapping for staging buffers (null when never mapped).
+    map_ptr: *mut u8,
 }
 
 struct RuntimeBuffers {
@@ -324,6 +326,8 @@ struct RuntimeBuffers {
     pol_head: GpuBuffer,
     val_head: GpuBuffer,
     out: GpuBuffer,
+    /// Split-K tap partials for the small-batch channels=128 conv path.
+    partial: GpuBuffer,
 }
 
 impl RuntimeBuffers {
@@ -337,6 +341,7 @@ impl RuntimeBuffers {
             &self.pol_head,
             &self.val_head,
             &self.out,
+            &self.partial,
         ]
         .into_iter()
     }
@@ -362,6 +367,8 @@ struct Pipelines {
     head_c128: Option<vk::Pipeline>,
     pol_fc: vk::Pipeline,
     val_fc: vk::Pipeline,
+    split: Option<vk::Pipeline>,
+    reduce: Option<vk::Pipeline>,
 }
 
 pub struct VulkanNet {
@@ -385,6 +392,14 @@ pub struct VulkanNet {
     runtime: RuntimeState,
     device_name: String,
 }
+
+// SAFETY: `VulkanNet` exclusively owns every Vulkan handle it stores (it is
+// neither `Clone` nor shared behind an `Arc`), and the only non-`Send` field
+// is `GpuBuffer::map_ptr`, a host-visible persistent mapping that is only
+// dereferenced through `&mut self`. Moving the whole net to the inference
+// worker thread before first use (the `worker::spawn_net` path) therefore
+// keeps every Vulkan call externally synchronized on one thread at a time.
+unsafe impl Send for VulkanNet {}
 
 impl VulkanNet {
     pub fn from_safetensors(bytes: &[u8]) -> Result<Self, String> {
@@ -571,6 +586,14 @@ impl VulkanNet {
         } else {
             None
         };
+        let (split, reduce) = if fast {
+            (
+                Some(create_pipeline(&device, layout, CONV_SPLIT_SPV)?),
+                Some(create_pipeline(&device, layout, CONV_REDUCE_SPV)?),
+            )
+        } else {
+            (None, None)
+        };
         let pol_fc = create_pipeline(&device, layout, POL_FC_SPV)?;
         let val_fc = create_pipeline(&device, layout, VAL_FC_SPV)?;
         let pipelines = Pipelines {
@@ -584,6 +607,8 @@ impl VulkanNet {
             head_c128,
             pol_fc,
             val_fc,
+            split,
+            reduce,
         };
 
         let weights_buf = create_buffer(
@@ -681,40 +706,24 @@ impl VulkanNet {
         }
         let in_len = n * 324;
         unsafe {
-            let ptr = self
-                .device
-                .map_memory(
-                    self.runtime.staging_in.memory,
-                    0,
-                    (self.runtime.staging_in.size) as vk::DeviceSize,
-                    vk::MemoryMapFlags::empty(),
-                )
-                .map_err(|e| format!("vkMapMemory(input) failed: {e:?}"))?
-                as *mut f32;
-            let dst =
-                std::slice::from_raw_parts_mut(ptr, self.runtime.staging_in.size as usize / 4);
-            fill(&mut dst[..in_len]);
-            self.device.unmap_memory(self.runtime.staging_in.memory);
+            let ptr = self.runtime.staging_in.map_ptr as *mut f32;
+            if ptr.is_null() {
+                return Err(String::from("input staging buffer is not mapped"));
+            }
+            let dst = std::slice::from_raw_parts_mut(ptr, in_len);
+            fill(dst);
         }
         self.record_and_submit(n)?;
-        let total_out = n * 82;
         let mut logits = vec![0.0f32; n * 81];
         let mut values = vec![0.0f32; n];
         unsafe {
-            let ptr = self
-                .device
-                .map_memory(
-                    self.runtime.staging_out.memory,
-                    0,
-                    self.runtime.staging_out.size,
-                    vk::MemoryMapFlags::empty(),
-                )
-                .map_err(|e| format!("vkMapMemory(output) failed: {e:?}"))?
-                as *const f32;
-            let src = std::slice::from_raw_parts(ptr, self.runtime.staging_out.size as usize / 4);
+            let ptr = self.runtime.staging_out.map_ptr as *const f32;
+            if ptr.is_null() {
+                return Err(String::from("output staging buffer is not mapped"));
+            }
+            let src = std::slice::from_raw_parts(ptr, n * 82);
             logits.copy_from_slice(&src[..n * 81]);
-            values.copy_from_slice(&src[n * 81..total_out]);
-            self.device.unmap_memory(self.runtime.staging_out.memory);
+            values.copy_from_slice(&src[n * 81..]);
         }
         Ok((logits, values))
     }
@@ -806,7 +815,117 @@ impl VulkanNet {
                     0,
                 );
             }
+            let n_ops = self.plan.ops.len();
+            let split_small = self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
             for (idx, op) in self.plan.ops.iter().enumerate() {
+                if split_small {
+                    if let OpKind::ConvFast { relu, residual } = op.kind {
+                        let sp = self.pipelines.split.unwrap();
+                        let rp = self.pipelines.reduce.unwrap();
+                        let gx = ceil_div(total_m, SPLIT_TILE_M);
+                        let gy = ceil_div(128, SPLIT_TILE_N);
+                        let flags = (relu as u32) | ((residual as u32) << 1);
+                        for tap in 0..SPLIT_TAPS {
+                            let pc = [
+                                op.w_off + tap * SPLIT_TAP_WEIGHT_FLOATS,
+                                tap * SPLIT_TAP_STRIDE_VEC4,
+                                total_m,
+                                0,
+                                tap,
+                                0,
+                                0,
+                                0,
+                            ];
+                            self.device
+                                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, sp);
+                            self.device.cmd_bind_descriptor_sets(
+                                cmd,
+                                vk::PipelineBindPoint::COMPUTE,
+                                self.pipelines.layout,
+                                0,
+                                &[self.runtime.desc_sets[n_ops + idx]],
+                                &[],
+                            );
+                            self.device.cmd_push_constants(
+                                cmd,
+                                self.pipelines.layout,
+                                vk::ShaderStageFlags::COMPUTE,
+                                0,
+                                push_bytes(&pc),
+                            );
+                            self.device.cmd_dispatch(cmd, gx, gy, 1);
+                        }
+                        // All 9 tap slices are in before the reduce reads them.
+                        self.device.cmd_pipeline_barrier(
+                            cmd,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::DependencyFlags::empty(),
+                            &[vk::MemoryBarrier {
+                                src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                                dst_access_mask: vk::AccessFlags::SHADER_READ,
+                                ..Default::default()
+                            }],
+                            &[],
+                            &[],
+                        );
+                        let total_vec4 = total_m * 32;
+                        let rpc = [
+                            SPLIT_TAP_STRIDE_VEC4,
+                            op.b_off,
+                            total_vec4,
+                            flags,
+                            SPLIT_TAPS,
+                            0,
+                            0,
+                            0,
+                        ];
+                        self.device
+                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, rp);
+                        self.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::COMPUTE,
+                            self.pipelines.layout,
+                            0,
+                            &[self.runtime.desc_sets[2 * n_ops + idx]],
+                            &[],
+                        );
+                        self.device.cmd_push_constants(
+                            cmd,
+                            self.pipelines.layout,
+                            vk::ShaderStageFlags::COMPUTE,
+                            0,
+                            push_bytes(&rpc),
+                        );
+                        self.device
+                            .cmd_dispatch(cmd, ceil_div(total_vec4, 64), 1, 1);
+                        if idx + 1 < n_ops {
+                            self.device.cmd_pipeline_barrier(
+                                cmd,
+                                vk::PipelineStageFlags::COMPUTE_SHADER,
+                                vk::PipelineStageFlags::COMPUTE_SHADER,
+                                vk::DependencyFlags::empty(),
+                                &[vk::MemoryBarrier {
+                                    src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                                    dst_access_mask: vk::AccessFlags::SHADER_READ
+                                        | vk::AccessFlags::SHADER_WRITE,
+                                    ..Default::default()
+                                }],
+                                &[],
+                                &[],
+                            );
+                        }
+                        if self.profile_enabled {
+                            self.device.cmd_write_timestamp(
+                                cmd,
+                                vk::PipelineStageFlags::COMPUTE_SHADER,
+                                self.query_pool,
+                                idx as u32 + 1,
+                            );
+                        }
+                        continue;
+                    }
+                }
                 let (pipeline, gx, gy, pc) = match op.kind {
                     OpKind::Pack => (
                         self.pipelines.pack,
@@ -901,20 +1020,24 @@ impl VulkanNet {
                     push_bytes(&pc),
                 );
                 self.device.cmd_dispatch(cmd, gx, gy, 1);
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier {
-                        src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                        dst_access_mask: vk::AccessFlags::SHADER_READ
-                            | vk::AccessFlags::SHADER_WRITE,
-                        ..Default::default()
-                    }],
-                    &[],
-                    &[],
-                );
+                // The final op is followed by the compute->transfer barrier
+                // below, so its own trailing barrier would be redundant.
+                if idx + 1 < self.plan.ops.len() {
+                    self.device.cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::DependencyFlags::empty(),
+                        &[vk::MemoryBarrier {
+                            src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                            dst_access_mask: vk::AccessFlags::SHADER_READ
+                                | vk::AccessFlags::SHADER_WRITE,
+                            ..Default::default()
+                        }],
+                        &[],
+                        &[],
+                    );
+                }
                 if self.profile_enabled {
                     self.device.cmd_write_timestamp(
                         cmd,
@@ -972,9 +1095,27 @@ impl VulkanNet {
             self.device
                 .queue_submit(self.queue, &[submit], self.fence)
                 .map_err(|e| format!("vkQueueSubmit failed: {e:?}"))?;
-            self.device
-                .wait_for_fences(&[self.fence], true, u64::MAX)
-                .map_err(|e| format!("vkWaitForFences failed: {e:?}"))?;
+            // Poll the fence for a short window before falling back to a
+            // blocking wait: on Windows the blocking wait can sleep far longer
+            // than the GPU takes (~0.5 ms wake latency), which dominates the
+            // small-batch / serve round trip where the kernels themselves are
+            // well under 0.5 ms.
+            let spin_deadline = std::time::Instant::now() + std::time::Duration::from_micros(1500);
+            loop {
+                match self.device.get_fence_status(self.fence) {
+                    Ok(true) => break,
+                    Ok(false) => {
+                        if std::time::Instant::now() >= spin_deadline {
+                            self.device
+                                .wait_for_fences(&[self.fence], true, u64::MAX)
+                                .map_err(|e| format!("vkWaitForFences failed: {e:?}"))?;
+                            break;
+                        }
+                        std::hint::spin_loop();
+                    }
+                    Err(e) => return Err(format!("vkGetFenceStatus failed: {e:?}")),
+                }
+            }
             self.device
                 .reset_fences(&[self.fence])
                 .map_err(|e| format!("vkResetFences failed: {e:?}"))?;
@@ -1029,6 +1170,8 @@ impl Drop for VulkanNet {
                 p.head_c128,
                 Some(p.pol_fc),
                 Some(p.val_fc),
+                p.split,
+                p.reduce,
             ]
             .into_iter()
             .flatten()
@@ -1063,6 +1206,9 @@ unsafe fn destroy_buffer(device: &ash::Device, b: &GpuBuffer) {
         device.destroy_buffer(b.buffer, None);
     }
     if b.memory != vk::DeviceMemory::null() {
+        if !b.map_ptr.is_null() {
+            device.unmap_memory(b.memory);
+        }
         device.free_memory(b.memory, None);
     }
 }
@@ -1169,7 +1315,18 @@ fn create_buffer(
         memory,
         size: req.size,
         coherent,
+        map_ptr: std::ptr::null_mut(),
     })
+}
+
+/// Map a host-visible staging buffer once for the runtime's lifetime so each
+/// forward skips the map/unmap round trip (coherent memory, no flush needed).
+unsafe fn map_persistent(device: &ash::Device, b: &mut GpuBuffer) -> Result<(), String> {
+    let ptr = device
+        .map_memory(b.memory, 0, b.size, vk::MemoryMapFlags::empty())
+        .map_err(|e| format!("vkMapMemory(staging) failed: {e:?}"))? as *mut u8;
+    b.map_ptr = ptr;
+    Ok(())
 }
 
 unsafe fn upload_weights(
@@ -1306,20 +1463,28 @@ unsafe fn build_runtime(
         pol_head: mk_dev(cap as usize * 648)?,
         val_head: mk_dev(cap as usize * 648)?,
         out: mk_dev(cap as usize * 82)?,
+        partial: mk_dev(SPLIT_TAPS as usize * SPLIT_MAX_BATCH * 81 * cpad)?,
     };
-    let staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
-    let staging_out = mk_host(
+    let mut staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
+    let mut staging_out = mk_host(
         cap as usize * 82,
         vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
     )?;
+    map_persistent(device, &mut staging_in)?;
+    map_persistent(device, &mut staging_out)?;
+    // Three descriptor sets per op: main (src/dst/res), split-slice
+    // (src/partial) and reduce (partial/dst/res). Only ConvFast ops use the
+    // latter two; filling every op keeps the indexing flat.
+    let n_ops = plan.ops.len();
+    let n_sets = n_ops * 3;
     let pool_sizes = [vk::DescriptorPoolSize {
         ty: vk::DescriptorType::STORAGE_BUFFER,
-        descriptor_count: plan.ops.len() as u32 * 4,
+        descriptor_count: n_sets as u32 * 4,
     }];
     let desc_pool = device
         .create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo {
-                max_sets: plan.ops.len() as u32,
+                max_sets: n_sets as u32,
                 pool_size_count: 1,
                 p_pool_sizes: pool_sizes.as_ptr(),
                 ..Default::default()
@@ -1327,7 +1492,7 @@ unsafe fn build_runtime(
             None,
         )
         .map_err(|e| format!("vkCreateDescriptorPool failed: {e:?}"))?;
-    let layouts = vec![dsl; plan.ops.len()];
+    let layouts = vec![dsl; n_sets];
     let desc_sets = device
         .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo {
             descriptor_pool: desc_pool,
@@ -1358,6 +1523,23 @@ unsafe fn build_runtime(
             write_desc(device, set, binding as u32, b.buffer, size);
         }
         write_desc(device, set, 3, weights_buf, weights_size);
+
+        // Split slice: src = activation in, dst = partial slice, res placeholder.
+        let sset = desc_sets[n_ops + idx];
+        let (sb, ssz) = get_buf(op.src);
+        write_desc(device, sset, 0, sb.buffer, ssz);
+        write_desc(device, sset, 1, bufs.partial.buffer, bufs.partial.size);
+        write_desc(device, sset, 2, sb.buffer, ssz);
+        write_desc(device, sset, 3, weights_buf, weights_size);
+
+        // Reduce: src = partial, dst = op.dst, res = op.res, w = bias source.
+        let rset = desc_sets[2 * n_ops + idx];
+        write_desc(device, rset, 0, bufs.partial.buffer, bufs.partial.size);
+        let (db, dsz) = get_buf(op.dst);
+        write_desc(device, rset, 1, db.buffer, dsz);
+        let (rb, rsz) = get_buf(op.res);
+        write_desc(device, rset, 2, rb.buffer, rsz);
+        write_desc(device, rset, 3, weights_buf, weights_size);
     }
     Ok(RuntimeState {
         capacity,
@@ -1426,6 +1608,22 @@ impl Evaluator for VulkanEvaluator {
         let (logits, vals) = self.net.forward_batch(&planes)?;
         Ok((0..n)
             .map(|i| (logits[i * 81..(i + 1) * 81].to_vec(), vals[i]))
+            .collect())
+    }
+}
+
+/// Worker-thread inference for `sba_selfplay --features vulkan`: the engine
+/// runs the exact row count it is handed (no bucket padding — Vulkan tiles
+/// over `n * 81` positions, and the split-K path already covers small n).
+impl crate::worker::BatchNet for VulkanNet {
+    fn forward(&mut self, planes: &[[f32; 324]]) -> Result<crate::worker::NetRows, String> {
+        let n = planes.len();
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let (logits, values) = self.forward_batch(planes)?;
+        Ok((0..n)
+            .map(|i| (logits[i * 81..(i + 1) * 81].to_vec(), values[i]))
             .collect())
     }
 }

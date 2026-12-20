@@ -7,7 +7,8 @@
 # building the crate itself never requires glslc / a Vulkan SDK.
 set -euo pipefail
 cd "$(dirname "$0")"
-for f in pack_input conv_generic head_conv1x1 head_conv1x1_c128 pol_fc val_fc; do
+for f in pack_input conv_generic head_conv1x1 head_conv1x1_c128 pol_fc val_fc \
+         conv3x3_c128_splitk conv3x3_c128_reduce; do
     glslc -fshader-stage=compute -O --target-env=vulkan1.1 "$f.comp" -o "$f.spv"
 done
 glslc -fshader-stage=compute -O --target-env=vulkan1.1 \

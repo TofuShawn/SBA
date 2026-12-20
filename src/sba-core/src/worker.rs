@@ -6,6 +6,11 @@
 //! and flushes when a bucket fills or the 2 ms deadline expires. Padded rows are
 //! split back to their requests over a reply channel. A request may carry many rows.
 //! CONTRACT: replies are RAW LOGITS; softmax happens in search, never here.
+//!
+//! The worker is backend-agnostic: it drives any [`BatchNet`] (the burn/wgpu
+//! model via [`BurnNet`], or the native Vulkan engine via `vulkan::VulkanNet`).
+//! Pooling and the bucket schedule live here so every backend gets the same
+//! cross-game batching; the backend itself decides whether to pad rows.
 
 use crate::net::AzNet;
 use crate::search;
@@ -32,13 +37,57 @@ pub struct WorkerStats {
     pub real_rows: AtomicU64,
 }
 
+/// One backend reply: a raw `(logits[81], value)` row per input plane.
+pub type NetRows = Vec<(Vec<f32>, f32)>;
+
+/// Inference backend owned by the worker thread. One call runs one forward
+/// over `planes` (in input order) and returns one raw `(logits[81], value)`
+/// row per plane. Implementations decide their own row padding: [`BurnNet`]
+/// pads to the {16, 64, 256} bucket schedule, while the Vulkan engine tiles
+/// over the real rows (`forward_batch` takes the exact count).
+pub trait BatchNet: Send + 'static {
+    fn forward(&mut self, planes: &[[f32; 324]]) -> Result<NetRows, String>;
+}
+
+/// burn-backed model (wgpu / cpu): pads `planes` to the next inference bucket
+/// before the forward, matching the original worker's fixed-shape batching.
+pub struct BurnNet<B: Backend> {
+    model: AzNet<B>,
+    device: B::Device,
+}
+
+impl<B: Backend> BurnNet<B> {
+    pub fn new(model: AzNet<B>, device: B::Device) -> Self {
+        Self { model, device }
+    }
+}
+
+impl<B: Backend> BatchNet for BurnNet<B>
+where
+    AzNet<B>: Send,
+    B::Device: Send,
+{
+    fn forward(&mut self, planes: &[[f32; 324]]) -> Result<NetRows, String> {
+        let n = planes.len();
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(forward_rows(
+            &self.model,
+            &self.device,
+            planes,
+            next_bucket(n),
+        ))
+    }
+}
+
 struct Request {
     /// k leaf rows riding ONE channel message: `evaluate` sends k = 1; the
     /// wave search's `evaluate_batch` submits a whole wave so the worker's
     /// bucket fills in a single send (mirrors python mcts_search's one
     /// batched forward per round).
     planes: Vec<[f32; 324]>,
-    reply: SyncSender<Vec<(Vec<f32>, f32)>>,
+    reply: SyncSender<Result<NetRows, String>>,
 }
 
 /// Cloneable per-game-thread handle: sends one request to the worker and
@@ -66,7 +115,7 @@ impl search::Evaluator for WorkerHandle {
     /// still answers within the 2 ms deadline), one padded forward, the
     /// reply split back per row in input order. RAW LOGITS contract as in
     /// evaluate — search applies softmax.
-    fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<Vec<(Vec<f32>, f32)>, String> {
+    fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<NetRows, String> {
         if planes.is_empty() {
             return Ok(Vec::new());
         }
@@ -74,14 +123,25 @@ impl search::Evaluator for WorkerHandle {
         self.tx
             .send(Request { planes, reply: rtx })
             .map_err(|_| "worker gone")?;
-        rrx.recv().map_err(|_| String::from("worker dropped reply"))
+        rrx.recv()
+            .map_err(|_| String::from("worker dropped reply"))?
     }
 }
 
-/// Spawn the worker thread owning `model`. Returns a cloneable handle for
-/// the game threads plus the shared batch counters. Dropping every handle
+/// Spawn the worker thread owning a burn `model`. Returns a cloneable handle
+/// for the game threads plus the shared batch counters. Dropping every handle
 /// shuts the worker down cleanly.
-pub fn spawn<B: Backend>(model: AzNet<B>, device: B::Device) -> (WorkerHandle, Arc<WorkerStats>) {
+pub fn spawn<B: Backend>(model: AzNet<B>, device: B::Device) -> (WorkerHandle, Arc<WorkerStats>)
+where
+    AzNet<B>: Send,
+    B::Device: Send,
+{
+    spawn_net(BurnNet::new(model, device))
+}
+
+/// Spawn the worker thread owning any [`BatchNet`] backend (the Vulkan engine
+/// uses this; `spawn` is the burn convenience wrapper).
+pub fn spawn_net<N: BatchNet>(net: N) -> (WorkerHandle, Arc<WorkerStats>) {
     let (tx, rx) = channel::<Request>();
     let stats = Arc::new(WorkerStats {
         batches: AtomicU64::new(0),
@@ -90,7 +150,7 @@ pub fn spawn<B: Backend>(model: AzNet<B>, device: B::Device) -> (WorkerHandle, A
     let st2 = Arc::clone(&stats);
     std::thread::Builder::new()
         .name("sba-inference".into())
-        .spawn(move || worker_loop(model, device, rx, st2))
+        .spawn(move || worker_loop(net, rx, st2))
         .expect("spawn inference worker");
     (WorkerHandle { tx }, stats)
 }
@@ -118,7 +178,7 @@ impl<B: Backend> search::Evaluator for DirectEvaluator<B> {
         Ok(rows.remove(0))
     }
 
-    fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<Vec<(Vec<f32>, f32)>, String> {
+    fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<NetRows, String> {
         let n = planes.len();
         if n == 0 {
             return Ok(Vec::new());
@@ -164,12 +224,7 @@ fn next_bucket(n: usize) -> usize {
     n.div_ceil(256) * 256
 }
 
-fn worker_loop<B: Backend>(
-    model: AzNet<B>,
-    device: B::Device,
-    rx: Receiver<Request>,
-    stats: Arc<WorkerStats>,
-) {
+fn worker_loop<N: BatchNet>(mut net: N, rx: Receiver<Request>, stats: Arc<WorkerStats>) {
     let mut pending: Vec<Request> = Vec::new();
     let mut held_rows = 0usize; // total REAL rows across pending (a bulk request carries many)
     loop {
@@ -203,38 +258,51 @@ fn worker_loop<B: Backend>(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        run_batch(&model, &device, &mut pending, &stats);
+        run_batch(&mut net, &mut pending, &stats);
         held_rows = 0; // run_batch drained every request it was handed
     }
 }
 
-/// Pad `pending` to its bucket, run one forward, reply per row, count stats.
-/// A request may carry many rows (the bulk wave path) — its reply carries
-/// the same rows back, in order.
-fn run_batch<B: Backend>(
-    model: &AzNet<B>,
-    device: &B::Device,
-    pending: &mut Vec<Request>,
-    stats: &WorkerStats,
-) {
+/// Run one forward over `pending`, reply per row, count stats. A request may
+/// carry many rows (the bulk wave path) — its reply carries the same rows
+/// back, in order. A backend error (or a row-count mismatch) is delivered to
+/// every request in this batch as `Err`; the worker stays alive for the next
+/// batch rather than leaving callers blocked on a dropped reply.
+fn run_batch<N: BatchNet>(net: &mut N, pending: &mut Vec<Request>, stats: &WorkerStats) {
     let n_real: usize = pending.iter().map(|r| r.planes.len()).sum(); // BEFORE the drain
-    let b = next_bucket(n_real);
     let mut planes = Vec::with_capacity(n_real);
     let mut counts = Vec::with_capacity(pending.len());
     for r in pending.iter() {
         counts.push(r.planes.len());
         planes.extend_from_slice(&r.planes);
     }
-    let mut all_rows = forward_rows(model, device, &planes, b).into_iter();
+    let result = match net.forward(&planes) {
+        Ok(rows) if rows.len() == n_real => Ok(rows),
+        Ok(rows) => Err(format!(
+            "inference backend returned {} rows for {n_real} real rows",
+            rows.len()
+        )),
+        Err(e) => Err(e),
+    };
     // Publish batch stats BEFORE waking callers via reply.send so callers
     // observing the reply always see the completed batch and row counts.
     stats.batches.fetch_add(1, Ordering::Release);
     stats.real_rows.fetch_add(n_real as u64, Ordering::Release);
-    for (r, count) in pending.drain(..).zip(counts) {
-        let rows: Vec<(Vec<f32>, f32)> = all_rows.by_ref().take(count).collect();
-        // A requester that died before recv makes this send fail — nothing to
-        // do; the worker must keep serving the rest regardless.
-        let _ = r.reply.send(rows);
+    match result {
+        Ok(rows) => {
+            let mut all_rows = rows.into_iter();
+            for (r, count) in pending.drain(..).zip(counts) {
+                let rows: NetRows = all_rows.by_ref().take(count).collect();
+                // A requester that died before recv makes this send fail — nothing to
+                // do; the worker must keep serving the rest regardless.
+                let _ = r.reply.send(Ok(rows));
+            }
+        }
+        Err(e) => {
+            for r in pending.drain(..) {
+                let _ = r.reply.send(Err(e.clone()));
+            }
+        }
     }
 }
 
@@ -400,6 +468,58 @@ mod tests {
             .fold(0.0f32, f32::max);
         assert!(err_single < 1e-5, "single vs batch[0] err {err_single}");
         assert!((sv - batch[0].1).abs() < 1e-5);
+    }
+
+    /// Scripted backend that echoes its input rows: the logits are the first
+    /// plane value repeated, the value is the second plane value. Lets the
+    /// tests observe exactly which rows reach the backend.
+    struct EchoNet;
+    impl BatchNet for EchoNet {
+        fn forward(&mut self, planes: &[[f32; 324]]) -> Result<NetRows, String> {
+            Ok(planes.iter().map(|p| (vec![p[0]; 81], p[1])).collect())
+        }
+    }
+
+    struct FailingNet;
+    impl BatchNet for FailingNet {
+        fn forward(&mut self, _planes: &[[f32; 324]]) -> Result<NetRows, String> {
+            Err(String::from("backend exploded"))
+        }
+    }
+
+    #[test]
+    fn spawn_net_delivers_exact_rows_to_any_backend() {
+        // No bucket padding is added before the backend sees the rows: a
+        // 3-row bulk arrives as exactly 3 rows, in order, and each reply row
+        // lands back on its own caller.
+        let (mut handle, stats) = spawn_net(EchoNet);
+        let planes: Vec<[f32; 324]> = (0..3u32)
+            .map(|i| {
+                let mut p = [0.0f32; 324];
+                p[0] = i as f32;
+                p[1] = 10.0 + i as f32;
+                p
+            })
+            .collect();
+        let rows = search::Evaluator::evaluate_batch(&mut handle, planes).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (i, (logits, value)) in rows.iter().enumerate() {
+            assert_eq!(logits.len(), 81);
+            assert!(logits.iter().all(|&x| x == i as f32));
+            assert_eq!(*value, 10.0 + i as f32);
+        }
+        assert_eq!(stats.real_rows.load(Ordering::Acquire), 3);
+    }
+
+    #[test]
+    fn backend_error_reaches_every_caller_and_worker_keeps_serving() {
+        let (mut handle, _stats) = spawn_net(FailingNet);
+        let planes = vec![[0.0f32; 324]; 2];
+        for _ in 0..2 {
+            let err = search::Evaluator::evaluate_batch(&mut handle, planes.clone())
+                .expect_err("backend failure must surface as Err, not a hang");
+            assert!(err.contains("backend exploded"), "unexpected error: {err}");
+        }
     }
 
     #[test]

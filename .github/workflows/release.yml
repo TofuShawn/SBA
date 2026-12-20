@@ -3,8 +3,8 @@ name: Release
 # Publish release packages: the tracked source tree (git archive; docs/ is
 # export-ignored via .gitattributes — the notes live on the release page,
 # the paper trail stays in the repo) plus the natively built engines
-# (sba_engine/sba_game) and a venv-bootstrapping launcher (start.bat on
-# Windows x64, start.sh on Linux x64) — users only need Python, not a
+# (sba_engine/sba_game/sba_debug) and a venv-bootstrapping launcher (start.bat
+# on Windows x64, start.sh on Linux x64) — users only need Python, not a
 # compiler or a Rust toolchain.
 #
 # Triggers: push a v* tag, or run manually from the Actions tab. The manual
@@ -62,18 +62,28 @@ jobs:
       - name: Build native engines (sba_engine.dll + sba_game.dll)
         run: python src/tools/build.py
 
+      - name: Build sba_debug (native Vulkan)
+        shell: bash
+        run: |
+          cargo build --release -p sba-core --bin sba_debug
+          cp target/release/sba_debug.exe bin/sba_debug.exe
+
       - name: Smoke-load the engines
         shell: bash
         run: |
-          # Both libraries are hard requirements of this package. build.py
+          # All three artifacts are hard requirements of this package. build.py
           # treats a missing cargo as "skip with a note", so assert the
           # artifacts here rather than let a silently degraded zip ship.
           test -f bin/sba_engine.dll || {
             echo "sba_engine.dll missing — no search backend"; exit 1; }
           test -f bin/sba_game.dll || {
             echo "sba_game.dll missing — Ultimate cannot run"; exit 1; }
+          test -f bin/sba_debug.exe || {
+            echo "sba_debug.exe missing — AlphaZero cannot run torch-free"; exit 1; }
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.dll'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.dll'); print('game layer ok')"
+          ./bin/sba_debug.exe --help > /dev/null
+          echo "sba_debug ok"
 
       - name: Resolve release tag
         id: tag
@@ -114,6 +124,7 @@ jobs:
               z.write('start.bat', 'start.bat')
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
+              z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
           print('packed: tracked start.bat + engines')
           PY
           else
@@ -139,10 +150,10 @@ jobs:
               z.writestr('start.bat', '\r\n'.join(lines) + '\r\n')
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
+              z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
           print('packed: generated start.bat + engines')
           PY
           fi
-          (cd dist && sha256sum "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
 
       # The report promises verbatim code quotes with file names and line
       # numbers. Both checks exit 1 on a mismatch, so a report that drifted
@@ -181,6 +192,7 @@ jobs:
           python embed-cjk-fonts.py ../share/AlphaZero_UTTT_Technical_Report.html ../share/report_embedded.html
           python make-pdf.py ../share/report_embedded.html
           cd ../..
+          python -c "s=open('docs/share/report_embedded.html',encoding='utf-8').read(); assert '<canvas' not in s, 'unrendered <canvas> found in static report'"
           cp docs/share/report_embedded.html "dist/SBA-${TAG}-report.html"
           cp docs/share/pdf/report_embedded.pdf "dist/SBA-${TAG}-report.pdf"
 
@@ -210,15 +222,24 @@ jobs:
       - name: Build native engines (sba_engine.so + sba_game.so)
         run: python src/tools/build.py
 
+      - name: Build sba_debug (native Vulkan)
+        run: |
+          cargo build --release -p sba-core --bin sba_debug
+          cp target/release/sba_debug bin/sba_debug
+
       - name: Smoke-load the engines
         run: |
           test -f bin/sba_engine.so || {
             echo "sba_engine.so missing — no search backend"; exit 1; }
           test -f bin/sba_game.so || {
             echo "sba_game.so missing — Ultimate cannot run"; exit 1; }
-          ldd -r bin/sba_engine.so bin/sba_game.so
+          test -f bin/sba_debug || {
+            echo "sba_debug missing — AlphaZero cannot run torch-free"; exit 1; }
+          ldd -r bin/sba_engine.so bin/sba_game.so bin/sba_debug
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.so'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.so'); print('game layer ok')"
+          ./bin/sba_debug --help > /dev/null
+          echo "sba_debug ok"
 
       - name: Resolve release tag
         id: tag
@@ -293,9 +314,9 @@ jobs:
                   print('packed: generated start.sh + engines')
               add_exec(tf, 'bin/sba_engine.so', 'bin/sba_engine.so')
               add_exec(tf, 'bin/sba_game.so', 'bin/sba_game.so')
+              add_exec(tf, 'bin/sba_debug', 'bin/sba_debug')
           PY
           gzip -9 -n "$TAR"
-          (cd dist && sha256sum "$(basename "$TGZ")" > "$(basename "$TGZ").sha256")
 
       - uses: actions/upload-artifact@v7
         with:

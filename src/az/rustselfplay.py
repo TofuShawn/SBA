@@ -30,8 +30,9 @@ from config import DEFAULT_C_PUCT, DEFAULT_DIRICHLET_EPS, MP_GAME_TIMEOUT, TEMP_
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-# Probe order: WSL mingw cross-build, then release, then debug; the extension-less
-# names are the Linux ELF spellings CI builds under the shared root target/.
+# Probe order: WSL mingw cross-build, then cargo release/debug (so local dev
+# builds always override a copied binary), then prebuilt bin/ shipped inside
+# release packages; extension-less names are the Linux ELF spellings.
 def _probe_paths(name):
     """The probe list for one sba-core binary name (see find_exe)."""
     return (
@@ -40,6 +41,8 @@ def _probe_paths(name):
         f"target/release/{name}",
         f"target/debug/{name}.exe",
         f"target/debug/{name}",
+        f"bin/{name}.exe",
+        f"bin/{name}",
     )
 
 

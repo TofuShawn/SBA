@@ -5,9 +5,15 @@
 // Implicit-GEMM over M = N*81 output positions, K = 9*128 = 1152 (tap-major,
 // ic inner), N = 128 output channels, with shared-memory A/B tiles and
 // register double-buffering. Bias + optional ReLU + optional residual add are
-// fused in the epilogue. Compile-time variant knobs:
-//   -DTILE_M=32  -DTILE_N=32 -DRTM=4 -DRTN=4  (small / low batch, 64 threads)
+// fused in the epilogue. 4x4 register tile per thread (1.0 FLOP per LDS byte).
+// Measured on the RX 7900 XTX, widening the register tile to 4x8 or 8x8 (fewer
+// LDS bytes per FMA) did not help: the extra VGPR pressure / lower wave
+// occupancy cost more than the LDS saving, and a K_TILE=32 variant of the
+// small kernel was ~0.08 ms slower at n=1 (more steps per iteration with a
+// single wave per workgroup). Both shapes stayed at 4x4 / K_TILE 16.
+// Compile-time variant knobs:
 //   -DTILE_M=64  -DTILE_N=64 -DRTM=4 -DRTN=4  (large / batched, 256 threads)
+//   -DTILE_M=32  -DTILE_N=32 -DRTM=4 -DRTN=4  (small / low batch, 64 threads)
 #version 460
 
 #ifndef TILE_M

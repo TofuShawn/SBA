@@ -1,19 +1,21 @@
 // Copyright (c) 2026 TofuShawn
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Fused value head: val_fc1 (648->64 + ReLU) then val_fc2 (64->1) + tanh.
-// One workgroup of 64 threads per sample. Value written at out[p3 + n].
+// Fused value head: val_fc1 (648->64 + ReLU, weights torch [64][648]
+// row-major) then val_fc2 (64->1) + tanh. One workgroup of 64 threads per
+// sample; each thread is one hidden unit and walks its weight row in vec4
+// steps (162 x 4-wide FMA). Value written at out[p3 + n].
 #version 460
 
 layout(local_size_x = 64) in;
 
-layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(std430, set = 0, binding = 0) readonly buffer Src { vec4 src4[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Res { float res[]; };
-layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { vec4 w4[]; };
 
 layout(push_constant) uniform Params {
-    uint p0; // val_fc1 weight float offset ([648][64]); fc2 follows at +648*64
+    uint p0; // val_fc1 weight float offset ([64][648]); fc2 follows at +648*64
     uint p1; // bias offset ([64] then fc2 bias at +64)
     uint p2; // N batch
     uint p3; // output float offset (N*81)
@@ -29,18 +31,21 @@ void main() {
     uint n = gl_WorkGroupID.x;
     if (n >= pc.p2) return;
     uint t = gl_LocalInvocationID.x;
-    uint base = n * 648u;
-    float acc = w[pc.p1 + t];
-    for (uint k = 0u; k < 648u; ++k) {
-        acc += src[base + k] * w[pc.p0 + k * 64u + t];
+    uint sb = n * 162u;
+    uint wb = (pc.p0 >> 2) + t * 162u;
+    vec4 acc = vec4(0.0);
+    for (uint k = 0u; k < 162u; ++k) {
+        acc = fma(src4[sb + k], w4[wb + k], acc);
     }
-    hidden[t] = max(acc, 0.0);
+    vec4 bv = w4[(pc.p1 >> 2) + (t >> 2)];
+    float h = acc.x + acc.y + acc.z + acc.w + bv[t & 3u];
+    hidden[t] = max(h, 0.0);
     barrier();
     if (t == 0u) {
-        float v = w[pc.p1 + 64u];
-        uint w2 = pc.p0 + 648u * 64u;
+        uint w2v = (pc.p0 + 648u * 64u) >> 2;
+        float v = w4[(pc.p1 + 64u) >> 2].x;
         for (uint i = 0u; i < 64u; ++i) {
-            v += hidden[i] * w[w2 + i];
+            v += hidden[i] * w4[w2v + (i >> 2)][i & 3u];
         }
         dst[pc.p3 + n] = tanh(v);
     }

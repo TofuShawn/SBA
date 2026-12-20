@@ -78,9 +78,13 @@ shared object. Without it only Random and Basic work: every other engine needs
 the native backend (since D65).
 
 **Optional — AlphaZero**: playing Ultimate AlphaZero and viewing UI policy
-priors can run **without `torch`** via the Rust `sba_debug serve` worker
-(`python dev.py build`) as long as `models/az_ultimate.safetensors` is present
-(training writes a single `.safetensors` file — D74). `torch` is only
+priors run **without `torch`** via the Rust `sba_debug serve` worker (native
+Vulkan enabled by default, D76–D78) as long as
+`models/az_ultimate.safetensors` is present (training writes a single
+`.safetensors` file — D74). Prebuilt Windows/Linux release packages already
+bundle `bin/sba_debug[.exe]` (requires a Vulkan-capable driver); when building
+from source, run `cargo build --release -p sba-core --bin sba_debug` (add
+`--no-default-features --features cpu` on GPU-less hosts). `torch` is only
 needed to **train or evaluate** (`--train-az` / `--eval-az`), or to fall back to
 Python inference when `sba_debug` is absent (`numpy` is already in
 `requirements.txt`):
@@ -357,7 +361,11 @@ caps at ≈1.4x on this hardware. Re-measure: `python dev.py bench-selfplay`
 and `python src/tools/parity_search.py`; details in docs/decisions.md D57.
 The Python wave-search reference is frozen as golden vectors
 (`tests/golden/`) — the parity anchor survives any future retirement of the
-Python implementation.
+Python implementation. On RX 7900 XTX the native Vulkan backend (default since
+D78; D76–D77) removes that `burn/wgpu` bottleneck: `batch-256` dropped to
+`4.48 ms`, `search sims=800` to `16.13 ms`, and `sba_selfplay` (`16` games ×
+`800` sims × `8` threads) improved from `106.25 s` to `14.61 s` (`7.27×`,
+`8`-game probe `7.5 → 46.2 pos/s`).
 
 AZ self-play runs ~7–9 s/game @80 sims (128ch/5blocks, 1 worker) — the loop
 is NN-forward-bound, so state-layer gains are bounded by Amdahl.
@@ -434,8 +442,8 @@ All three share one playout policy: the plain win/block heuristic kernel
 - [PyTorch](https://github.com/pytorch/pytorch) — neural networks for the AlphaZero trainer
 - [NumPy](https://github.com/numpy/numpy) — tensor utilities in the AlphaZero trainer
 - [safetensors](https://github.com/huggingface/safetensors) — the self-play record format, and the weight handoff to the Rust exe
-- [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind the self-play exe (wgpu/Vulkan backends)
-- and the Rust crates that keep the exe small: [ash](https://github.com/ash-rs/ash) (opt-in native Vulkan compute backend), [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
+- [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind burn/cpu/wgpu builds of the self-play exe (default builds use the native Vulkan engine below)
+- and the Rust crates that keep the exe small: [ash](https://github.com/ash-rs/ash) (default native Vulkan compute backend), [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### Algorithm sources
 

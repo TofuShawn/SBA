@@ -57,11 +57,14 @@ pip install -r requirements.txt
 `dlopen`／`LoadLibrary` 只認它是共享庫，不看副檔名。缺失時只剩 Random
 與 Basic 可用：其餘引擎都需要原生後端（D65 起）。
 
-**選用 — AlphaZero**：若已建置 Rust 原生程式（`python dev.py build`）並備有
-`models/az_ultimate.safetensors`（D74 起訓練僅輸出單一 `.safetensors` 權重），
-在終極模式對弈 AlphaZero 與顯示 UI 策略熱力圖皆可**免裝 `torch`** 直接透過
-`sba_debug serve` 執行。僅在需要**訓練／評估**（`--train-az`／`--eval-az`）或
-未建置 `sba_debug` 時使用 Python 後備，才需安裝
+**選用 — AlphaZero**：只要備有 `models/az_ultimate.safetensors`（D74 起訓練僅輸出
+單一 `.safetensors` 權重），在終極模式對弈 AlphaZero 與顯示 UI 策略熱力圖皆可
+**免裝 `torch`** 直接透過 `sba_debug serve` 執行（預設啟用原生 Vulkan，
+D76–D78）。GitHub Releases 預建置的 Windows／Linux 發行包已內附
+`bin/sba_debug[.exe]`（執行需具備 Vulkan 驅動）；從原始碼建置請跑
+`cargo build --release -p sba-core --bin sba_debug`（無 GPU 環境請改加
+`--no-default-features --features cpu`）。僅在需要**訓練／評估**
+（`--train-az`／`--eval-az`）或未建置 `sba_debug` 時使用 Python 後備，才需安裝
 `torch`（`numpy` 已列入 `requirements.txt`）：
 
 ```bash
@@ -314,7 +317,10 @@ parity 200/200 top-1（100%）/ KL 0.0000——200 局全部位元組級相等�
 （約 13 倍 kernel 差），多 queue 流水線在本機的天花板約 1.4x。重測：
 `python dev.py bench-selfplay` 與 `python src/tools/parity_search.py`；
 詳見 docs/decisions.md D57。Python wave 搜尋參考已凍結為 golden 向量
-（`tests/golden/`）——Python 實作未來退場後，對齊錨仍在。
+（`tests/golden/`）——Python 實作未來退場後，對齊錨仍在。改用預設的原生 Vulkan
+後端後（D76–D78），RX 7900 XTX 上 `batch-256` 降至 `4.48 ms`、
+`search sims=800` 降至 `16.13 ms`，`sba_selfplay`（16 局 × 800 sims × 8
+threads）由 `106.25 s` 降至 `14.61 s`（`7.27×`，8 局探針 `7.5 → 46.2 pos/s`）。
 
 AZ 自對弈約 7–9 秒一局（80 sims、單 worker）——瓶頸在神經網路前向，
 狀態層加速受 Amdahl 上限約束。
@@ -387,8 +393,8 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 - [PyTorch](https://github.com/pytorch/pytorch) — AlphaZero 的神經網路
 - [NumPy](https://github.com/numpy/numpy) — AlphaZero 訓練用的陣列工具
 - [safetensors](https://github.com/huggingface/safetensors) — 自對弈記錄格式，以及交給 Rust exe 的權重交接格式
-- [burn + cubecl](https://github.com/tracel-ai/burn) — 自對弈 exe 背後的純 Rust 推論引擎（wgpu/Vulkan 後端）
-- 以及讓 exe 保持精簡的 Rust crate：[ash](https://github.com/ash-rs/ash)（選用原生 Vulkan 推論後端）、[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
+- [burn + cubecl](https://github.com/tracel-ai/burn) — 自對弈 exe 在 burn/cpu/wgpu 建置下的純 Rust 推論引擎（預設建置改走下方的原生 Vulkan 引擎）
+- 以及讓 exe 保持精簡的 Rust crate：[ash](https://github.com/ash-rs/ash)（預設原生 Vulkan 推論後端）、[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### 算法出處
 

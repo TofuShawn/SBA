@@ -1,18 +1,24 @@
 // Copyright (c) 2026 TofuShawn
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! sba_selfplay — root-parallel self-play orchestration: clap args -> AzNet load ->
+//! sba_selfplay — root-parallel self-play orchestration: clap args -> model load ->
 //! batched inference worker -> N game threads -> one JSONL event per stdout line and
 //! one record per game (g%05d.safetensors); diagnostics go to stderr only.
 //! Stream: start -> (game_done|batch_stats)* -> (error -> nonzero exit | clean exit).
-//! Exit codes: 0 ok, 2 bad --game-type, 3 weights failure, 4 game/record failure.
+//! Exit codes: 0 ok, 2 bad --game-type, 3 weights failure, 4 game/record/runtime failure.
 //! RAW LOGITS contract: the worker replies with raw logits; softmax is in search.
+//! Backend: native Vulkan (`sba_core::vulkan::VulkanNet`, D77) is enabled by
+//! default inside the same batching worker; `--no-default-features --features
+//! cpu` (or `wgpu`) switches to burn — same events, same seeded determinism.
 
 use clap::{ArgAction, Parser, ValueEnum};
 use rand::SeedableRng;
 use sba_core::c_engines::CSearchOpts;
+#[cfg(not(feature = "vulkan"))]
 use sba_core::net::{infer_arch, AzNet};
-use sba_core::{default_device, search, worker, DefaultBackend};
+#[cfg(not(feature = "vulkan"))]
+use sba_core::{default_device, DefaultBackend};
+use sba_core::{search, worker};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -188,22 +194,44 @@ fn main() {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let device = default_device();
-    // capture the device string BEFORE worker::spawn moves the device into
-    // the worker thread — the start event reports the real device
-    let dev_name = format!("{device:?}");
-    let model = {
-        let (channels, blocks) = match infer_arch(&weights_bytes) {
-            Ok(dims) => dims,
+    // Backend selection: with the `vulkan` feature the model is the native
+    // Vulkan engine (weights folded by `weights::load_folded`); otherwise the
+    // burn/wgpu AzNet. Weight problems stay exit code 3; a Vulkan device/driver
+    // failure is a runtime failure (exit 4), still before any `start` event.
+    #[cfg(feature = "vulkan")]
+    let (handle, stats, dev_name) = {
+        let folded = match sba_core::weights::load_folded(&weights_bytes) {
+            Ok(f) => f,
             Err(e) => fail(3, &format!("weights load failed: {e}")),
         };
-        let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
-        if let Err(e) = model.try_load_safetensors(&weights_bytes, &device) {
-            fail(3, &format!("weights load failed: {e}"));
-        }
-        model
+        let net = match sba_core::vulkan::VulkanNet::from_weights(&folded) {
+            Ok(n) => n,
+            Err(e) => fail(4, &format!("vulkan inference init failed: {e}")),
+        };
+        let dev_name = format!("vulkan ({})", net.device_name());
+        let (h, st) = worker::spawn_net(net);
+        (h, st, dev_name)
     };
-    let (handle, stats) = worker::spawn(model, device);
+    #[cfg(not(feature = "vulkan"))]
+    let (handle, stats, dev_name) = {
+        let device = default_device();
+        // capture the device string BEFORE worker::spawn moves the device into
+        // the worker thread — the start event reports the real device
+        let dev_name = format!("{device:?}");
+        let model = {
+            let (channels, blocks) = match infer_arch(&weights_bytes) {
+                Ok(dims) => dims,
+                Err(e) => fail(3, &format!("weights load failed: {e}")),
+            };
+            let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
+            if let Err(e) = model.try_load_safetensors(&weights_bytes, &device) {
+                fail(3, &format!("weights load failed: {e}"));
+            }
+            model
+        };
+        let (h, st) = worker::spawn(model, device);
+        (h, st, dev_name)
+    };
     event(serde_json::json!({
         "type": "start", "games": args.games, "threads": args.threads,
         "sims": args.sims, "seed_base": args.seed_base,
