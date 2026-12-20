@@ -242,7 +242,7 @@ def test_c_minimax_pro_time_limit_stays_sane():
 
 
 def test_c_minimax_pro_pruning_switches_reach_the_backend(monkeypatch):
-    """The MINIMAX PRUNING group must reach the C Pro backend, not only the
+    """The MINIMAX PRO group must reach the C Pro backend, not only the
     Python fallback. cengine defaults all four switches to True, so a
     missing kwarg silently turns the whole settings group into a no-op
     whenever c_minimax is on (the same contract bug D53 fixed for

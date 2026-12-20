@@ -43,13 +43,16 @@ from ui.qt_widgets import EndfieldPage, NativeBanner, _deck_button
 _NN_MEASURED = None
 
 
-def _az_model_status_text():
-    """One-line readout of the active Ultimate AlphaZero weights + engine."""
+def _az_model_status_text(include_engine=True):
+    """One-line readout of the active Ultimate AlphaZero weights + engine.
+
+    `include_engine=False` drops the engine suffix when the caller already
+    prints it on its own line (the Settings inference card)."""
     label = t("AlphaZero model", "AlphaZero 模型")
     info = alphazero_model_label("ultimate")
     if info is None:
         return f"{label}: {t('none installed', '尚未安裝')}"
-    engine = alphazero_engine_label("ultimate")
+    engine = alphazero_engine_label("ultimate") if include_engine else None
     suffix = f" · {engine}" if engine else ""
     return f"{label}: {info}{suffix}"
 
@@ -327,66 +330,121 @@ class SettingsPage(EndfieldPage):
     IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
 
     KEY_LABELS = {
-        "c_mcts": ("MCTS tree search in C", "C 完整 MCTS 樹搜尋"),
-        "c_minimax": ("Minimax backends in C", "C Minimax 後端"),
-        "c_rollout_pattern": (
-            "Pattern rollout (research, slower)",
-            "Pattern rollout（研究用，較慢）",
-        ),
-        "rollout_heuristic": ("Heuristic rollout (win/block)", "啟發式 rollout（贏/擋）"),
-        "tree_reuse": ("Reuse search tree between moves", "跨手重用搜尋樹"),
-        "dynamic_uct": ("Dynamic UCT exploration", "動態 UCT 探索"),
+        "c_mcts": ("MCTS family", "MCTS 家族開關"),
+        "c_minimax": ("Minimax family", "Minimax 家族開關"),
+        "c_rollout_pattern": ("Pattern rollout", "Pattern 變體"),
+        "rollout_heuristic": ("Heuristic rollouts", "啟發式 rollout"),
+        "tree_reuse": ("Tree reuse", "跨手重用搜尋樹"),
+        "dynamic_uct": ("Dynamic UCT", "動態 UCT 探索"),
         "opening_book": ("Opening book", "開局書"),
-        "micro_tablebase": ("Micro endgame tablebase", "micro 殘局表"),
-        "multithreaded": (
-            "Multithreaded MCTS (C root parallelization)",
-            "多執行緒 MCTS（C 樹根並行）",
-        ),
-        "symmetry": ("Symmetry reduction", "對稱性歸約"),
-        "use_lmr": ("Late move reductions", "LMR 剪枝"),
-        "use_killers": ("Killer move heuristic", "殺手棋啟發"),
+        "micro_tablebase": ("Micro tablebase", "micro 殘局表"),
+        "multithreaded": ("Multithreaded MCTS", "多執行緒 MCTS"),
+        "symmetry": ("Symmetry dedup", "根節點對稱性歸約"),
+        "use_lmr": ("LMR", "LMR 剪枝"),
+        "use_killers": ("Killer heuristic", "殺手棋啟發"),
         "use_aspiration": ("Aspiration windows", "期望視窗"),
-        "use_eval_ordering": ("Eval-based root ordering", "根節點評估排序"),
+        "use_eval_ordering": ("Eval root ordering", "根節點評估排序"),
     }
 
-    # Functional grouping: (deck title, one-line explanation, [switch keys]).
-    # Everything here lives in the [engine] section of config.toml.
+    # Functional grouping: (deck title, zh subtitle, hint en, hint zh,
+    # [switch keys]). Every key lives in the [engine] section of config.toml;
+    # the numeric knobs are attached to their matching deck via GROUP_SPINS.
     GROUPS = [
         (
-            "C ENGINE BACKENDS",
-            "C 引擎後端",
-            "Which algorithms use the native C implementation. Turning off c_mcts "
-            "disables the MCTS family on Ultimate; turning off c_minimax disables "
-            "Minimax / Minimax Pro (no Python fallback).",
-            "哪些演算法走原生 C 實作。關閉 c_mcts 後 MCTS 家族在 Ultimate 停用；"
-            "關閉 c_minimax 後 Minimax／Minimax Pro 停用（無 Python 回退）。",
-            ["c_mcts", "c_minimax", "c_rollout_pattern"],
+            "ENGINE FAMILIES",
+            "引擎家族開關",
+            "Master switches for the two native families — the C engine is the "
+            "only backend (no Python fallback). Turning MCTS off also disables "
+            "Ultimate Solver and C analysis; turning Minimax off disables "
+            "Minimax, Minimax Pro and the Normal solve.",
+            "兩個原生引擎家族的主開關——C 引擎是唯一後端（沒有 Python 回退）。"
+            "關閉 MCTS 也會停用終極棋 Solver 與 C 分析；關閉 Minimax 則 Minimax、"
+            "Minimax Pro 與 Normal 求解都停用。",
+            ["c_mcts", "c_minimax"],
         ),
         (
             "MCTS SEARCH",
             "MCTS 搜尋行為",
-            "Affects the C tree-search strategy and playing strength — the C engine "
-            "is the only backend. Multithreaded = C root parallelization (thread count "
-            "capped by workers).",
-            "影響 C 樹搜尋策略與棋力——C 引擎是唯一後端。"
-            "多執行緒 = C 樹根節點並行（threads 上限由 workers 決定）。",
-            ["rollout_heuristic", "tree_reuse", "dynamic_uct", "multithreaded"],
+            "Tuning for the MCTS family (MCTS / RAVE / GRAVE / Flat MCTS). "
+            "Heuristic vs pattern rollouts (pattern is a research variant at "
+            "~4.4x cost); symmetry dedup is root-only on MCTS/RAVE; multithreaded "
+            "parallelizes MCTS roots only (RAVE/GRAVE and Flat MCTS stay "
+            "single-threaded) and workers caps the thread count.",
+            "MCTS 家族（MCTS／RAVE／GRAVE／Flat MCTS）的搜尋調整。"
+            "啟發式或 Pattern rollout（Pattern 為研究變體，約 4.4 倍成本）；"
+            "對稱性歸約只在 MCTS／RAVE 根節點；多執行緒只並行 MCTS 根節點"
+            "（RAVE／GRAVE 與 Flat MCTS 維持單執行緒），執行緒數上限由 workers 決定。",
+            [
+                "rollout_heuristic",
+                "c_rollout_pattern",
+                "tree_reuse",
+                "dynamic_uct",
+                "symmetry",
+                "multithreaded",
+            ],
         ),
         (
-            "SEARCH AIDS",
-            "搜尋輔助結構",
-            "Opening book, endgame tablebase and symmetry reduction.",
-            "開局書、殘局表與對稱性歸約。",
-            ["opening_book", "micro_tablebase", "symmetry"],
+            "MINIMAX PRO",
+            "Minimax Pro 設定",
+            "Minimax and Minimax Pro only: the micro tablebase feeds the static "
+            "evaluator; LMR, killers, aspiration and root ordering accelerate "
+            "Pro; the time cap bounds each Pro move.",
+            "僅影響 Minimax 與 Minimax Pro：micro 殘局表供靜態評估使用；"
+            "LMR、殺手棋、期望視窗與根節點排序加速 Pro；時間上限約束 Pro 每步。",
+            [
+                "micro_tablebase",
+                "use_lmr",
+                "use_killers",
+                "use_aspiration",
+                "use_eval_ordering",
+            ],
         ),
         (
-            "MINIMAX PRUNING",
-            "MINIMAX PRO 剪枝",
-            "Only affects search acceleration for the Minimax Pro engine.",
-            "僅影響 Minimax Pro 引擎的搜尋加速。",
-            ["use_lmr", "use_killers", "use_aspiration", "use_eval_ordering"],
+            "OPENING BOOK",
+            "開局書",
+            "Curated opening plies returned before searching: Basic, Minimax, "
+            "Minimax Pro and the MCTS family use it; Random, Flat MCTS, Solver "
+            "and AlphaZero ignore it.",
+            "搜尋前直接回傳的策展開局手：Basic、Minimax、Minimax Pro 與 MCTS 家族"
+            "會使用；Random、Flat MCTS、Solver 與 AlphaZero 不使用。",
+            ["opening_book"],
+        ),
+        (
+            "AI ASSISTANT",
+            "AI 助手",
+            "Simulation budget per position for the game page's Best Moves "
+            "analysis; re-read on every analysis trigger.",
+            "對局頁「最佳著法」分析每個局面的模擬數；每次觸發分析時重讀。",
+            [],
         ),
     ]
+
+    GROUP_SPINS = {
+        "MCTS SEARCH": ("workers",),
+        "MINIMAX PRO": ("pro_time_ms",),
+        "AI ASSISTANT": ("assistant_sims",),
+    }
+
+    # key -> (en label, zh label, widget attr, lo, hi, step)
+    SPIN_ROWS = {
+        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 1, 16, 1),
+        "pro_time_ms": (
+            "Minimax Pro time cap (ms)",
+            "Minimax Pro 每步時限（毫秒）",
+            "pro_time_spin",
+            100,
+            60000,
+            500,
+        ),
+        "assistant_sims": (
+            "Best Moves analysis sims",
+            "最佳著法分析模擬數",
+            "assistant_sims_spin",
+            200,
+            30000,
+            100,
+        ),
+    }
 
     def __init__(self):
         super().__init__()
@@ -415,17 +473,17 @@ class SettingsPage(EndfieldPage):
         root.addLayout(self._build_button_row())
 
     def _build_interface_card(self):
-        """Theme picker. One combo, applied the moment it changes:
-        qtui.set_theme repaints every open page, so no restart and no Save
-        are involved."""
+        """Interface & play pickers (theme, chart slope, rewind continuation).
+        Each combo applies the moment it changes: qtui.set_theme and friends
+        repaint the open pages and persist to config.toml — no restart."""
         card = QFrame()
         card.setObjectName("card")
         lay = QVBoxLayout(card)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(6)
         head = QHBoxLayout()
-        head.addWidget(qtui.deck_label("INTERFACE"))
-        sub = QLabel(t("Interface", "介面"))
+        head.addWidget(qtui.deck_label("INTERFACE & PLAY"))
+        sub = QLabel(t("Interface & play", "介面與對局"))
         sub.setObjectName("muted")
         head.addSpacing(8)
         head.addWidget(sub)
@@ -467,10 +525,6 @@ class SettingsPage(EndfieldPage):
             row.addWidget(combo, 1)
             row.addStretch(0)
             lay.addLayout(row)
-        self.az_model_label = QLabel(_az_model_status_text())
-        self.az_model_label.setObjectName("muted")
-        self.az_model_label.setWordWrap(True)
-        lay.addWidget(self.az_model_label)
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
         self.sync_rewind_combo()
@@ -497,6 +551,10 @@ class SettingsPage(EndfieldPage):
         self.nn_bench_btn.clicked.connect(self._on_measure_nn)
         head.addWidget(self.nn_bench_btn)
         lay.addLayout(head)
+        self.az_model_label = QLabel(_az_model_status_text(include_engine=False))
+        self.az_model_label.setObjectName("muted")
+        self.az_model_label.setWordWrap(True)
+        lay.addWidget(self.az_model_label)
         self.nn_engine_label = QLabel("")
         self.nn_engine_label.setObjectName("muted")
         self.nn_engine_label.setWordWrap(True)
@@ -511,6 +569,9 @@ class SettingsPage(EndfieldPage):
 
     def sync_inference_card(self):
         """Refresh the inference card from the probe + the last measurement."""
+        if hasattr(self, "az_model_label"):
+            # engine identity has its own line below — do not print it twice
+            self.az_model_label.setText(_az_model_status_text(include_engine=False))
         info = alphazero_runtime("ultimate")
         engine = alphazero_engine_label("ultimate")
         busy = self._nn_bench_worker is not None and self._nn_bench_worker.isRunning()
@@ -619,7 +680,7 @@ class SettingsPage(EndfieldPage):
 
     def _build_switch_panel(self):
         """Scrollable panel: one card per GROUPS deck. The numeric knobs
-        (workers / assistant_sims / pro_time_ms) ride inside their decks."""
+        (workers / pro_time_ms / assistant_sims) ride inside their matching deck."""
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -629,18 +690,33 @@ class SettingsPage(EndfieldPage):
         panel_lay.setSpacing(12)
 
         self._checks = {}
+        self._cards = {}
         for deck, zh, hint_en, hint_zh, keys in self.GROUPS:
-            panel_lay.addWidget(self._build_group_card(deck, zh, (hint_en, hint_zh), keys))
+            card = self._build_group_card(deck, zh, (hint_en, hint_zh), keys)
+            self._cards[deck] = card
+            panel_lay.addWidget(card)
 
         note = QLabel(
             t(
-                "Applies immediately; saved to config.toml. Takes full effect on the next game.",
-                "立即生效並保存到 config.toml，下一局完全套用。",
+                "Save writes these switches to config.toml; they are read live, so "
+                "they take effect from the next move or analysis — no restart or "
+                "new game needed.",
+                "按「保存設定」會寫入 config.toml；開關即時讀取，下一步落子或分析即"
+                "生效——不需重啟或開新局。",
             )
         )
         note.setObjectName("muted")
         note.setWordWrap(True)
         panel_lay.addWidget(note)
+        advanced = QLabel(
+            t(
+                "Advanced parameters (uct_c, rave_k, tt_max) stay hand-edited in config.toml.",
+                "進階參數（uct_c、rave_k、tt_max）仍直接在 config.toml 編輯。",
+            )
+        )
+        advanced.setObjectName("muted")
+        advanced.setWordWrap(True)
+        panel_lay.addWidget(advanced)
         panel_lay.addStretch(1)
         scroll.setWidget(panel)
         return scroll
@@ -669,40 +745,16 @@ class SettingsPage(EndfieldPage):
             cb.setChecked(bool(cfg_engine(key, False)))
             lay.addWidget(cb)
             self._checks[key] = cb
-        if keys[0] == "c_mcts":
+        for spin_key in self.GROUP_SPINS.get(deck, ()):
+            en, zh_label, attr, lo, hi, step = self.SPIN_ROWS[spin_key]
             lay.addLayout(
                 self._build_spin_row(
-                    t("C search threads", "C 搜尋執行緒數") + "  [workers]",
-                    "workers_spin",
-                    1,
-                    16,
-                    1,
-                    int(cfg_engine("workers", 8)),
-                )
-            )
-            lay.addLayout(
-                self._build_spin_row(
-                    t("AI Assistant sims (Best Moves analysis)", "AI 助手模擬數（最佳著法分析）")
-                    + "  [assistant_sims]",
-                    "assistant_sims_spin",
-                    200,
-                    30000,
-                    100,
-                    int(cfg_engine("assistant_sims", 2000)),
-                )
-            )
-        if keys[0] == "use_lmr":
-            # the C Pro backend caps each move at this wall-clock budget;
-            # without a control here it was hard-wired to 8 s in cengine
-            lay.addLayout(
-                self._build_spin_row(
-                    t("Minimax Pro time cap (ms)", "Minimax Pro 每步時限（毫秒）")
-                    + "  [pro_time_ms]",
-                    "pro_time_spin",
-                    100,
-                    60000,
-                    500,
-                    int(cfg_engine("pro_time_ms", 8000)),
+                    t(en, zh_label) + f"  [{spin_key}]",
+                    attr,
+                    lo,
+                    hi,
+                    step,
+                    int(cfg_engine(spin_key)),
                 )
             )
         return card

@@ -414,13 +414,69 @@ def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
 
         labels = [lab.text() for lab in page.findChildren(qt_pages.QLabel)]
         assert any(
-            "Which algorithms use the native C" in text and "哪些演算法走原生 C" in text
+            "Master switches for the two native families" in text
+            and "兩個原生引擎家族的主開關" in text
+            for text in labels
+        )
+        assert any("Curated opening plies" in text and "策展開局手" in text for text in labels)
+        assert any(
+            "take effect from the next move or analysis" in text
+            and "下一步落子或分析即生效" in text
             for text in labels
         )
         assert any(
-            "Opening book, endgame tablebase" in text and "開局書、殘局表" in text
-            for text in labels
+            "Advanced parameters" in text and "uct_c、rave_k、tt_max" in text for text in labels
         )
+        assert any("Interface & play" in text and "介面與對局" in text for text in labels)
+
+        # engine identity has one line only: the model line in the inference
+        # card drops the engine suffix that `nn_engine_label` already prints
+        assert "128ch×5 · b5289b4b" in page.az_model_label.text()
+        assert "Vulkan · RX 7900" not in page.az_model_label.text()
+
+        def _card(widget):
+            node = widget
+            while node is not None and node.objectName() != "card":
+                node = node.parentWidget()
+            return node
+
+        assert _card(page.az_model_label) is _card(page.nn_engine_label)
+        assert _card(page.az_model_label) is not _card(page.theme_combo)
+
+        # each switch/spin sits in the card whose behaviour it actually changes
+        groups = {
+            "ENGINE FAMILIES": ("c_mcts", "c_minimax"),
+            "MCTS SEARCH": (
+                "rollout_heuristic",
+                "c_rollout_pattern",
+                "tree_reuse",
+                "dynamic_uct",
+                "symmetry",
+                "multithreaded",
+            ),
+            "MINIMAX PRO": (
+                "micro_tablebase",
+                "use_lmr",
+                "use_killers",
+                "use_aspiration",
+                "use_eval_ordering",
+            ),
+            "OPENING BOOK": ("opening_book",),
+            "AI ASSISTANT": (),
+        }
+        assert tuple(page._cards) == tuple(groups)
+        for deck, keys in groups.items():
+            card = page._cards[deck]
+            for key in keys:
+                assert card.isAncestorOf(page._checks[key]), (deck, key)
+        assert page._cards["MCTS SEARCH"].isAncestorOf(page.workers_spin)
+        assert not page._cards["ENGINE FAMILIES"].isAncestorOf(page.workers_spin)
+        assert page._cards["MINIMAX PRO"].isAncestorOf(page.pro_time_spin)
+        assert page._cards["AI ASSISTANT"].isAncestorOf(page.assistant_sims_spin)
+        assert not page._cards["MCTS SEARCH"].isAncestorOf(page.assistant_sims_spin)
+        assert not page._cards["ENGINE FAMILIES"].isAncestorOf(page._checks["c_rollout_pattern"])
+        assert page._cards["MINIMAX PRO"].isAncestorOf(page._checks["micro_tablebase"])
+        assert not page._cards["MINIMAX PRO"].isAncestorOf(page._checks["symmetry"])
 
         combos = (page.theme_combo, page.chart_dir_combo, page.rewind_combo)
         xs = {c.mapTo(page, c.rect().topLeft()).x() for c in combos}

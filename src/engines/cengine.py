@@ -749,7 +749,7 @@ def _c_minimax_pro(game, depth):
 
     The four pruning switches are C-side capabilities too (sba_minimax_pro
     reads o->use_*), but minimax_pro defaults them all to True. Passing them
-    explicitly is what keeps the MINIMAX PRUNING group on the settings page
+    explicitly is what keeps the MINIMAX PRO group on the settings page
     from being a no-op whenever c_minimax is on.
     """
     if not available(engine=True):
