@@ -131,18 +131,18 @@ def find_bench(explicit=None):
 
 
 def resolve_engine(engine_arg, exe):
-    """Arbitrate python vs rust for one round: ('python'|'rust', exe|None).
+    """Resolve the self-play engine: always ('rust', exe|None).
 
-    'python' → python; 'rust' → rust with the given exe (found when None);
-    'auto' → rust when an exe exists, else python. Explicit exe wins over a
-    fresh find.
+    Self-play is native-only — the Python mp.Pool / alphazero.self_play_game
+    channel retired (D94). 'auto' or 'rust' both locate the exe when not
+    given; 'python' is rejected loudly instead of silently falling back.
     """
     if engine_arg == "python":
-        return "python", None
-    if engine_arg == "rust":
-        return "rust", exe or find_exe()
-    found = exe or find_exe()
-    return ("rust", found) if found else ("python", None)
+        raise ValueError(
+            "the Python self-play engine retired — self-play runs via native "
+            "sba_selfplay only (use --selfplay-engine auto or rust)"
+        )
+    return "rust", exe or find_exe()
 
 
 _STDOUT_EOF = object()  # sentinel: the stdout stream has been exhausted

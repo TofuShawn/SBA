@@ -97,7 +97,7 @@ def test_legal_mask_from_states_matches_games():
             if float(st[0, 3].sum()) == 0.0 and (float(st[0, 0].sum()) + float(st[0, 1].sum()) > 0):
                 saw_wildcard = True
             mask = alphazero.legal_mask_from_states(st)[0].tolist()
-            legal = {alphazero.move_index(g, mv) for mv in g.legal_moves()}
+            legal = {mv[0] * 9 + mv[1] for mv in g.legal_moves()}
             expected = [i in legal for i in range(81)]
             assert mask == expected
             # Check D4-augmented state + target preserve legal alignment
@@ -153,30 +153,6 @@ def test_optimize_step_masks_illegal_logits_and_keeps_finite_grads(policy_loss):
     assert float(net.logits.grad[0, 4]) == 0.0
 
 
-def test_mcts_search_renormalizes_legal_priors_before_dirichlet():
-    from core.game import NormalGame
-
-    g = NormalGame()
-    g.make_move(0)
-    g.make_move(4)
-
-    class SkewedNet(torch.nn.Module):
-        def forward(self, x):
-            b = x.shape[0]
-            logits = torch.zeros((b, 9), device=x.device)
-            logits[:, 0] = 30.0  # illegal
-            logits[:, 4] = 30.0  # illegal
-            return logits, torch.zeros((b, 1), device=x.device)
-
-    net = SkewedNet().to(alphazero.DEVICE).eval()
-    root_no_noise, _ = alphazero.mcts_search(g, net, budget=8, batch_size=4, dirichlet_alpha=None)
-    assert abs(sum(root_no_noise.priors.values()) - 1.0) < 1e-5
-    root_noise, _ = alphazero.mcts_search(
-        g, net, budget=8, batch_size=4, dirichlet_alpha="auto", dirichlet_eps=0.25
-    )
-    assert abs(sum(root_noise.priors.values()) - 1.0) < 1e-5
-
-
 def test_train_defaults_and_adamw():
     from pathlib import Path
 
@@ -184,45 +160,3 @@ def test_train_defaults_and_adamw():
     assert cfg.steps_per_game == 1
     assert cfg.replay_cap == 3000
     assert "torch.optim.AdamW" in Path(alphazero.__file__).read_text(encoding="utf-8")
-
-
-def test_root_value_weighted_mean():
-    class FakeChild:
-        def __init__(self, visits, wins):
-            self.visits = visits
-            self.wins = wins
-
-    class FakeRoot:
-        mover = None
-
-        def __init__(self):
-            # SearchNode.wins is stored in the child's (opponent's) frame
-            self.children = [FakeChild(10, -8.0), FakeChild(5, -2.0), FakeChild(0, 0.0)]
-
-    v = alphazero._root_value(FakeRoot())
-    expected = (10 * 0.8 + 5 * 0.4) / 15
-    assert abs(v - expected) < 1e-9
-    assert alphazero._root_value(type("R", (), {"children": []})()) == 0.0
-
-    # End-to-end sanity: a side with an immediate winning move must get a
-    # positive root value (not inverted to negative).
-    from core.game import EMPTY, X, O, NormalGame
-
-    g = NormalGame()
-    g.board = [X, X, EMPTY, O, O, EMPTY, EMPTY, EMPTY, EMPTY]
-    g.current = X
-    net = alphazero.AZNet(3, channels=8, blocks=1).to(alphazero.DEVICE)
-    root, _ = alphazero.mcts_search(g, net, budget=32, batch_size=8)
-    assert alphazero._root_value(root) > 0.5
-
-
-def test_self_play_target_is_unsharpened_at_low_temp():
-    """Sampling temp sharpens move choice only; stored policy target stays raw N / sum N."""
-    from core.game import NormalGame
-
-    net = alphazero.AZNet(3, channels=8, blocks=1).to(alphazero.DEVICE).eval()
-    _states, targets, _zs = alphazero.self_play_game(NormalGame, net, sims=32, temp=0.0)
-    assert targets
-    # With temp=0.0, a sharpened target would be exact one-hot (max == 1.0).
-    assert any(float(t.max()) < 0.99 for t in targets)
-    assert all(abs(float(t.sum()) - 1.0) < 1e-5 for t in targets)

@@ -218,13 +218,12 @@ def test_temp_schedule_matches_partition_and_rust_interpolation(games, procs):
 
 
 def test_min_visit_threshold_formula_matches_wave_rs():
-    # Ensure Python (alphazero.py, cengine.py) and Rust (wave.rs) all use the
-    # same floor.max(budget / div) visit-threshold formula (with zero-div guard).
+    # Ensure the Python wrapper (cengine.py) and Rust (wave.rs) use the same
+    # floor.max(budget / div) visit-threshold formula (with zero-div guard).
+    # (The Python alphazero search that used it too retired with D94.)
     assert "let div = min_visit_divisor.max(1);" in WAVE_RS
     assert "let threshold = (min_visit_floor.max(budget / div)) as f32;" in WAVE_RS
-    az_src = (ROOT / "src" / "az" / "alphazero.py").read_text(encoding="utf-8")
     ce_src = (ROOT / "src" / "engines" / "cengine.py").read_text(encoding="utf-8")
-    assert "max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)" in az_src
     assert "max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)" in ce_src
 
 

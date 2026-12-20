@@ -7,8 +7,9 @@
 answers — the numpy path; the battery was built on the pure-Python
 ``UltimateGame`` directly, so the ``isinstance(RustUltimateGame)`` branch
 inside ``encode`` could never hijack the reference — over a fixed seeded,
-MODEL-FREE battery produced by ``src/tools/freeze_encode_golden.py``
-(parity_search opening conventions + random-playout snapshots including
+MODEL-FREE battery produced by the retired freeze tooling (D94: the
+`freeze_encode_golden.py` script was archived; same opening conventions +
+random-playout snapshots including
 terminal positions; documented seeds in the JSON sidecar). At freeze time
 the Rust state layer already agreed with every row BITWISE, terminal rows
 included.
@@ -23,7 +24,7 @@ FROM the pure-Python encode — regenerating them needs
 archive/python-reference.)
 
 Regenerating the goldens is a deliberate encoder change, never a test fix:
-  python src/tools/freeze_encode_golden.py
+  (the freeze script retired with D94; restoring archive/python-reference is required)
 """
 
 import json

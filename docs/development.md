@@ -50,7 +50,6 @@ flags so you do not have to maintain separate command lines.
 | `cgate` | Check all five C files with `-std=c11 -Wall -Wextra -Werror` |
 | `complexity` | Print warn-only `C901` (`src/ui/`) and >50-line function report (`src/`) |
 | `coverage` | Run `pytest --cov` (minimum 65% configured in `pyproject.toml`) |
-| `bench-selfplay` | Compare Python self-play against `sba_selfplay` throughput |
 
 Before committing, run `python dev.py check` (which executes `lint`, `format`,
 `fmt`, `mypy`, `cgate`, `clippy`, `clippy-core`, `test-rust`, `test`, and
