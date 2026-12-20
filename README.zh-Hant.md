@@ -334,7 +334,15 @@ fp16×fp16→fp32（無此擴充的裝置退回 fp32）：`batch-256` 由 `4.48 
 `2.05 ms`（約 `35.6 TFLOP/s` fp16），自對弈由 `14.45 s` 降至 `8.52 s`
 （`1.70×`；對 wgpu 為 `12.5×`），seed 100 的步數與結果不變；對 torch 的
 policy/value 誤差由 ~`1e-6` 升至 ~`5e-4`/`1.7e-4`（softmax ~`3e-5`），
-可用 `SBA_VK_FP32_CONV=1` 強制走 fp32 核心。
+可用 `SBA_VK_FP32_CONV=1` 強制走 fp32 核心。UI 會回報實際在跑什麼（D85）：
+探針回報 Vulkan 時選單眉標顯示 `NATIVE VULKAN NN`，模型行顯示
+`Vulkan · <裝置> · fp16 CoopMat`，設定 → INFERENCE 列出來源並提供
+「量測 NN 速度」按鈕（priors 往返與全新 800 sims 搜索的即時中位數），
+落子後狀態行顯示 `AlphaZero · Vulkan · … · 800 sims · 0.02 s`。選單的 **Engine
+Lab** 頁（`ui/qt_lab.py`，D86）更進一步：即時跑一次 profile，畫出逐 dispatch 的
+GPU 時間戳拆解（batch 256 共 16 dispatches，10 層主幹 conv 約 91%）、端到端實測
+TFLOP/s、各批次延遲、sims/s、解析公式的參數與 FLOPs，以及卷積路徑
+（fp16×fp16→fp32 cooperative matrix 16×16×16、subgroup 64）。
 
 AZ 自對弈約 7–9 秒一局（80 sims、單 worker）——瓶頸在神經網路前向，
 狀態層加速受 Amdahl 上限約束。

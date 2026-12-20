@@ -292,5 +292,10 @@ def _get_ai_move_impl(
             raise RuntimeError("Solver requires the native engine (python dev.py build)")
         return _c_mcts_move(game, mcts_budget, on_progress, trace)
     if ai_type == "AlphaZero":
+        if on_progress is not None:
+            # the search is ONE synchronous request to the native worker (no
+            # per-step events): emit a leading tick so the UI shows which
+            # engine is thinking and its budget while the move is computed
+            on_progress({"it": 0, "iterations": mcts_budget})
         return alphazero_move(game, mcts_budget)
     raise ValueError(f"Unknown AI type: {ai_type}")

@@ -8,7 +8,7 @@ go through the live ``qtui`` module so the tests' direct module rebinds and
 live set_theme switches keep working (D47).
 """
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QSettings, QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -26,7 +26,10 @@ from session.SBA import (
     AI_OPTIONS,
     ai_options_annotated,
     ai_options_for,
+    alphazero_benchmark,
+    alphazero_engine_label,
     alphazero_model_label,
+    alphazero_runtime,
     new_session,
     t,
 )
@@ -34,17 +37,53 @@ from ui import qtui
 from ui.qt_widgets import EndfieldPage, NativeBanner, _deck_button
 
 
+# Last native measurement of this process (None until the user measures).
+# Kept per-process on purpose: a number measured on another GPU/session must
+# not be shown as if it were live.
+_NN_MEASURED = None
+
+
 def _az_model_status_text():
-    """One-line readout of the active Ultimate AlphaZero weights."""
+    """One-line readout of the active Ultimate AlphaZero weights + engine."""
     info = alphazero_model_label("ultimate")
     if info is None:
         return t("AlphaZero model: none installed", "AlphaZero 模型：尚未安裝")
-    return t(f"AlphaZero model: {info}", f"AlphaZero 模型：{info}")
+    engine = alphazero_engine_label("ultimate")
+    suffix = f" · {engine}" if engine else ""
+    return t(f"AlphaZero model: {info}{suffix}", f"AlphaZero 模型：{info}{suffix}")
+
+
+def _engine_eyebrow_text():
+    """Menu eyebrow: engine count + the native layers that really run here.
+
+    'NATIVE VULKAN NN' is claimed only when the native worker's ready banner
+    reports the Vulkan backend; otherwise the line stays as it was (probe is
+    cached per exe/weights signature, so this costs no extra spawn)."""
+    parts = [f"{len(AI_OPTIONS)} ENGINES", "NATIVE C ENGINE"]
+    info = alphazero_runtime("ultimate")
+    if info is not None and info.get("backend") == "vulkan":
+        parts.append("NATIVE VULKAN NN")
+    return " │ ".join(parts)
+
+
+class _NNBenchWorker(QThread):
+    """Run the live NN measurement off the UI thread (the first spawn of the
+    native worker takes ~0.2 s and would otherwise freeze the page)."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.done.emit(alphazero_benchmark())
+        except Exception as e:  # noqa: BLE001 - the page shows whatever went wrong
+            self.failed.emit(str(e))
 
 
 class MenuPage(EndfieldPage):
     start_requested = Signal(object)
     settings_requested = Signal()
+    lab_requested = Signal()
     GIANT_TEXT = "UTTT"
     BACKDROP = "static/backgrounds/survey-dark.svg"
     IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
@@ -62,8 +101,17 @@ class MenuPage(EndfieldPage):
         title = QLabel("終極井字棋")
         title.setObjectName("title")
         root.addWidget(title)
-        # real numbers only (endfield-ui rule): engines from AI_OPTIONS
-        root.addWidget(qtui.deck_label(f"{len(AI_OPTIONS)} ENGINES │ NATIVE C ENGINE", size=12))
+        # real numbers only (endfield-ui rule): engines from AI_OPTIONS, and
+        # the native NN layer only when the probe says it is what runs
+        self.engine_eyebrow = qtui.deck_label(_engine_eyebrow_text(), size=12)
+        eye_row = QHBoxLayout()
+        eye_row.addWidget(self.engine_eyebrow)
+        eye_row.addStretch(1)
+        self.lab_btn = _deck_button(t("Engine Lab", "引擎實驗室"))
+        self.lab_btn.setObjectName("ghost")
+        self.lab_btn.clicked.connect(self.lab_requested.emit)
+        eye_row.addWidget(self.lab_btn)
+        root.addLayout(eye_row)
         root.addSpacing(2)
         # Persistent diagnosis (not only the Start-time dialog): a package
         # missing a native binary looks perfectly healthy until the moment it
@@ -74,6 +122,12 @@ class MenuPage(EndfieldPage):
         root.addWidget(self._build_setup_card())
         root.addStretch(1)
         self._update_visibility()
+
+    def refresh_engine_status(self):
+        """Re-read the engine identity on page entry: a rebuilt `sba_debug`
+        finished in another window should show up without a restart."""
+        self.engine_eyebrow.setText(_engine_eyebrow_text())
+        self.az_model_label.setText(_az_model_status_text())
 
     def _field_row(self, label_text, widget):
         """One muted label (fixed width) + its control, endfield style."""
@@ -177,6 +231,7 @@ class MenuPage(EndfieldPage):
 
         self.az_model_label = QLabel(_az_model_status_text())
         self.az_model_label.setObjectName("muted")
+        self.az_model_label.setWordWrap(True)
         card_lay.addWidget(self.az_model_label)
 
         self.reduce_anim = QCheckBox(t("Reduce Motion (no animations)", "減少動態（停用動畫）"))
@@ -343,6 +398,7 @@ class SettingsPage(EndfieldPage):
         top.addWidget(back)
         root.addLayout(top)
         root.addWidget(self._build_interface_card())
+        root.addWidget(self._build_inference_card())
         root.addWidget(qtui.deck_label("ENGINE SWITCHES // config.toml"))
         root.addWidget(self._build_switch_panel(), 1)
         root.addLayout(self._build_button_row())
@@ -390,10 +446,104 @@ class SettingsPage(EndfieldPage):
         lay.addLayout(row2)
         self.az_model_label = QLabel(_az_model_status_text())
         self.az_model_label.setObjectName("muted")
+        self.az_model_label.setWordWrap(True)
         lay.addWidget(self.az_model_label)
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
         return card
+
+    def _build_inference_card(self):
+        """What really runs AlphaZero's network + a live measurement button.
+
+        Every value shown comes from the native worker's ready banner or a
+        timed round trip against it — no hard-coded performance claims."""
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(qtui.deck_label("INFERENCE"))
+        sub = QLabel(t("Inference engine", "推理引擎"))
+        sub.setObjectName("muted")
+        head.addSpacing(8)
+        head.addWidget(sub)
+        head.addStretch(1)
+        self.nn_bench_btn = _deck_button(t("Measure NN speed", "量測 NN 速度"))
+        self.nn_bench_btn.clicked.connect(self._on_measure_nn)
+        head.addWidget(self.nn_bench_btn)
+        lay.addLayout(head)
+        self.nn_engine_label = QLabel("")
+        self.nn_engine_label.setObjectName("muted")
+        self.nn_engine_label.setWordWrap(True)
+        lay.addWidget(self.nn_engine_label)
+        self.nn_measured_label = QLabel("")
+        self.nn_measured_label.setObjectName("muted")
+        self.nn_measured_label.setWordWrap(True)
+        lay.addWidget(self.nn_measured_label)
+        self._nn_bench_worker = None
+        self.sync_inference_card()
+        return card
+
+    def sync_inference_card(self):
+        """Refresh the inference card from the probe + the last measurement."""
+        info = alphazero_runtime("ultimate")
+        engine = alphazero_engine_label("ultimate")
+        busy = self._nn_bench_worker is not None and self._nn_bench_worker.isRunning()
+        if info is not None:
+            self.nn_engine_label.setText(t(f"Engine: {engine}", f"引擎：{engine}"))
+            self.nn_bench_btn.setEnabled(not busy)
+        elif engine is not None:
+            self.nn_engine_label.setText(
+                t(
+                    f"Engine: {engine} — native worker unavailable, torch fallback",
+                    f"引擎：{engine} — 原生 worker 不可用，退回 torch",
+                )
+            )
+            self.nn_bench_btn.setEnabled(False)
+        else:
+            self.nn_engine_label.setText(t("Engine: unavailable", "引擎：不可用"))
+            self.nn_bench_btn.setEnabled(False)
+        self._render_nn_measure()
+
+    def _render_nn_measure(self):
+        r = _NN_MEASURED
+        if r is None:
+            self.nn_measured_label.setText(
+                t("Measured: not yet — press Measure", "量測值：尚未量測 — 按「量測 NN 速度」")
+            )
+        else:
+            text = f"priors {r['priors_ms']:.2f} ms · {r['sims']} sims {r['search_ms']:.2f} ms"
+            self.nn_measured_label.setText(t(f"Measured: {text}", f"量測值：{text}"))
+
+    def _on_measure_nn(self):
+        if self._nn_bench_worker is not None and self._nn_bench_worker.isRunning():
+            return
+        self.nn_bench_btn.setEnabled(False)
+        self.nn_measured_label.setText(t("Measuring…", "量測中…"))
+        worker = _NNBenchWorker(self)
+        worker.done.connect(self._on_nn_bench_done)
+        worker.failed.connect(self._on_nn_bench_failed)
+        worker.finished.connect(self._reap_nn_bench)
+        self._nn_bench_worker = worker
+        worker.start()
+
+    def _on_nn_bench_done(self, result):
+        global _NN_MEASURED
+        _NN_MEASURED = result
+        self._render_nn_measure()
+        self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
+
+    def _on_nn_bench_failed(self, message):
+        self.nn_measured_label.setText(t("Measure failed: ", "量測失敗：") + message)
+        self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
+
+    def _reap_nn_bench(self):
+        worker = self.sender()
+        if worker is self._nn_bench_worker:
+            self._nn_bench_worker = None
+        if worker is not None:
+            worker.deleteLater()
 
     def sync_theme_combo(self):
         """List the switchable themes with the live one selected."""
@@ -552,6 +702,7 @@ class SettingsPage(EndfieldPage):
         self.workers_spin.setValue(int(cfg_engine("workers", 8)))
         self.assistant_sims_spin.setValue(int(cfg_engine("assistant_sims", 2000)))
         self.pro_time_spin.setValue(int(cfg_engine("pro_time_ms", 8000)))
+        self.sync_inference_card()
 
     def _on_save(self):
         save_engine_config({"engine": self._collect()})

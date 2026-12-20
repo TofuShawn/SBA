@@ -375,7 +375,17 @@ channels=128 3×3 convs run fp16×fp16→fp32 (fp32 fallback on devices without
 it): `batch-256` `4.48 → 2.05 ms` (~`35.6 TFLOP/s` fp16), self-play `14.45 →
 8.52 s` (`1.70×`; `12.5×` vs wgpu) with the seed-100 moves/results unchanged;
 policy/value error vs torch rises from ~`1e-6` to ~`5e-4`/`1.7e-4` (softmax
-~`3e-5`), and `SBA_VK_FP32_CONV=1` forces the fp32 kernels.
+~`3e-5`), and `SBA_VK_FP32_CONV=1` forces the fp32 kernels. The UI reports
+what actually runs (D85): the menu eyebrow shows `NATIVE VULKAN NN` when the
+probe says Vulkan, the model line reads `Vulkan · <device> · fp16 CoopMat`,
+Settings → INFERENCE names the engine and has a **Measure NN speed** button
+(live median priors round trip + fresh 800-sim search), and the post-move
+line shows `AlphaZero · Vulkan · … · 800 sims · 0.02 s`. The menu's **Engine
+Lab** page (`ui/qt_lab.py`, D86) goes further: it runs a live profile and draws
+the per-dispatch GPU-timestamp breakdown (16 dispatches at batch 256, 10 backbone
+convs ≈ 91%), achieved end-to-end TFLOP/s, per-batch latencies, sims/s, params /
+FLOPs from analytic formulas, and the conv path (fp16×fp16→fp32 cooperative
+matrix 16×16×16, subgroup 64).
 
 AZ self-play runs ~7–9 s/game @80 sims (128ch/5blocks, 1 worker) — the loop
 is NN-forward-bound, so state-layer gains are bounded by Amdahl.

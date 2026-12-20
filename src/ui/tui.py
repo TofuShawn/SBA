@@ -46,6 +46,9 @@ from session.SBA import (
     _az_engine_unavailable,
     ai_options_annotated,
     ai_options_for,
+    alphazero_engine_label,
+    alphazero_model_label,
+    alphazero_runtime,
     board_report,
     engine_dependency_report,
     history_point,
@@ -515,6 +518,12 @@ Static#native-banner {
     width: 1fr;
 }
 
+Static#nn-engine {
+    color: #8A8A96;
+    margin: 0 2 1 2;
+    width: 1fr;
+}
+
 Static#muted, Static#help {
     color: #8A8A96;
 }
@@ -684,6 +693,7 @@ class MenuScreen(Screen):
         # is broken for the whole session, and a user who dismissed the toast
         # (or never pressed Start) would otherwise see a normal-looking menu.
         yield Static("", id="native-banner")
+        yield Static("", id="nn-engine")
         with VerticalScroll(id="menu-form"):
             yield Static(t("Game Setup", "遊戲設定"), id="panel-title")
             with Vertical(classes="field"):
@@ -757,6 +767,26 @@ class MenuScreen(Screen):
         self._update_visibility()
         self.query_one("#btn-start", Button).label = t("Start Game", "開始遊戲")
         self._refresh_native_banner()
+        self._refresh_engine_note()
+
+    def _refresh_engine_note(self):
+        """One honest line naming what runs AlphaZero's network here.
+
+        Hidden when the native worker is not what serves AlphaZero (torch
+        fallback or no engine): the line is a capability claim, not decoration."""
+        note = self.query_one("#nn-engine", Static)
+        info = alphazero_runtime("ultimate")
+        if info is None:
+            note.update("")
+            note.display = False
+            return
+        text = t("AlphaZero network", "AlphaZero 神經網路") + ": "
+        text += alphazero_engine_label("ultimate")
+        model = alphazero_model_label("ultimate")
+        if model:
+            text += f" · {model}"
+        note.update(text)
+        note.display = True
 
     def _refresh_native_banner(self):
         """Show the one-line native diagnosis in the menu, or hide the strip."""

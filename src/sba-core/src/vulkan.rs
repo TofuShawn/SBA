@@ -515,6 +515,13 @@ impl VulkanNet {
         self.plan.blocks
     }
 
+    /// True when the channels=128 backbone convs run on cooperative
+    /// matrices (VK_KHR_cooperative_matrix); false when the device fell
+    /// back to the fp32 kernels (or SBA_VK_FP32_CONV forced them).
+    pub fn cooperative_matrix(&self) -> bool {
+        self.pipelines.conv_coop.is_some()
+    }
+
     /// Enable per-dispatch GPU timestamp capture (benchmark diagnostics).
     pub fn set_profile(&mut self, on: bool) {
         self.profile_enabled = on;
@@ -2049,6 +2056,16 @@ impl VulkanEvaluator {
 
     pub fn net_mut(&mut self) -> &mut VulkanNet {
         &mut self.net
+    }
+
+    /// GPU name the inference pipeline runs on (e.g. "AMD Radeon RX 7900 XTX").
+    pub fn device_name(&self) -> &str {
+        self.net.device_name()
+    }
+
+    /// Whether the fp16 cooperative-matrix conv path is active.
+    pub fn cooperative_matrix(&self) -> bool {
+        self.net.cooperative_matrix()
     }
 }
 

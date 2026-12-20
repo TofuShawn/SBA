@@ -40,6 +40,7 @@ from core.game import O, X, NormalGame, apply_move
 from engines.ai import analyze_position, az_policy_priors, cfg_engine, get_ai_move, move_text
 from session.SBA import (
     REASON_TEXT,
+    alphazero_engine_label,
     current_side_type,
     history_point,
     is_ai_turn,
@@ -53,6 +54,24 @@ from ui import qtui
 from ui.qt_board import BoardWidget
 from ui.qt_chart import Chart, ChartView, LineSeries, ScatterSeries, ValueAxis
 from ui.qt_widgets import ChamferButton, EndfieldPage
+
+
+def _thinking_done_text(trace, elapsed):
+    """Post-move status line. AlphaZero names the engine that actually ran
+    its network plus the measured wall time (the native worker's latency is
+    the point); every other engine keeps the short 'engine done · Xs' form."""
+    engine = trace.get("engine", "AI")
+    if engine == "AlphaZero":
+        parts = ["AlphaZero"]
+        backend = alphazero_engine_label("ultimate")
+        if backend:
+            parts.append(backend)
+        sims = trace.get("budget")
+        if sims:
+            parts.append(f"{sims} sims")
+        parts.append(f"{elapsed:.2f} s")
+        return " · ".join(parts)
+    return f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s"
 
 
 class AIWorker(QThread):
@@ -1069,10 +1088,11 @@ class GamePage(EndfieldPage):
 
     def _show_thinking_trace(self):
         """Completion status (simplified): engine + wall time — enough
-        to see the AI finished and how long it took."""
-        engine = (getattr(self, "_last_trace", None) or {}).get("engine", "AI")
+        to see the AI finished and how long it took; AlphaZero also names
+        the backend that ran it."""
+        trace = getattr(self, "_last_trace", None) or {}
         elapsed = time.monotonic() - getattr(self, "_ai_started", time.monotonic())
-        self.think_lbl.setText(f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s")
+        self.think_lbl.setText(_thinking_done_text(trace, elapsed))
         self.think_lbl.setVisible(True)
 
     def on_ai_done(self, move, gen=None):

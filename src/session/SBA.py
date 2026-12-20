@@ -560,6 +560,118 @@ def alphazero_model_label(game_type="ultimate"):
     return digest
 
 
+_BACKEND_LABELS = {"vulkan": "Vulkan", "burn/wgpu": "burn/wgpu", "burn/cpu": "burn/cpu"}
+
+
+def alphazero_runtime(game_type="ultimate"):
+    """What actually runs the AlphaZero network on this machine.
+
+    Returns the native worker's ready-banner facts ({'backend', 'device',
+    'coopmat', 'channels', 'blocks'}) when `sba_debug` + the Ultimate
+    checkpoint serve it torch-free, or None when AlphaZero would fall back to
+    torch (or is unavailable). Cached per exe/weights signature by the probe.
+    """
+    if game_type == "normal":
+        return None
+    weights = rustinfer.safetensors_path("ultimate", root=ROOT)
+    exe = rustinfer.find_exe(root=ROOT)
+    if exe is None or not os.path.isfile(weights):
+        return None
+    return rustinfer.runtime_info(weights, exe=exe)
+
+
+def alphazero_engine_label(game_type="ultimate"):
+    """One-line identity of the engine that runs AlphaZero's network, e.g.
+    'Vulkan · AMD Radeon RX 7900 XTX · fp16 CoopMat', 'burn/wgpu' or 'torch'.
+    None when AlphaZero is unavailable."""
+    info = alphazero_runtime(game_type)
+    if info is not None:
+        backend = _BACKEND_LABELS.get(info.get("backend"), info.get("backend") or "native")
+        parts = [backend]
+        if info.get("device"):
+            parts.append(info["device"])
+        if info.get("coopmat"):
+            parts.append("fp16 CoopMat")
+        return " · ".join(parts)
+    if importlib.util.find_spec("torch") is not None:
+        return "torch"
+    return None
+
+
+def alphazero_benchmark(sims=800):
+    """Measure the native AlphaZero worker on this GPU (median ms per priors
+    round trip and per fresh search at `sims`). See rustinfer.benchmark."""
+    weights = rustinfer.safetensors_path("ultimate", root=ROOT)
+    return rustinfer.benchmark(weights, sims=sims)
+
+
+def aznet_flops_per_sample(channels=128, blocks=5):
+    """Analytic FLOPs of one 9x9 AzNet forward (one multiply-add = 2 FLOPs):
+    4->ch conv_in, `blocks` x two ch->ch 3x3 convs, two ch->ch 1x1 heads, and
+    the three linear layers (648->81, 648->64, 64->1)."""
+    ch = int(channels)
+    flops = 81 * 2 * 4 * ch * 9  # conv_in (3x3, 4 -> ch)
+    flops += 2 * int(blocks) * 81 * 2 * ch * ch * 9  # backbone 3x3 convs
+    flops += 2 * 81 * 2 * ch * ch  # pol_conv + val_conv (1x1)
+    flops += 2 * 81 * 648  # pol_fc
+    flops += 2 * 64 * 648  # val_fc1
+    flops += 2 * 64  # val_fc2
+    return flops
+
+
+def aznet_param_count(channels=128, blocks=5):
+    """Parameter count (weights + biases; BatchNorm is folded away) of AzNet."""
+    ch = int(channels)
+    n = 4 * ch * 9 + ch  # conv_in
+    n += 2 * int(blocks) * (ch * ch * 9 + ch)  # two 3x3 convs per block
+    n += 2 * (ch * ch + ch)  # pol_conv + val_conv
+    n += (81 * 648 + 81) + (64 * 648 + 64) + (64 + 1)  # pol_fc, val_fc1, val_fc2
+    return n
+
+
+def alphazero_telemetry(sims=800, batches=(1, 16, 64, 256), profile_batch=256):
+    """Live profile of the native engine for the Engine Lab page.
+
+    Measures the forward (median ms per batch + GPU-timestamp per-op breakdown
+    at `profile_batch`), then times priors and a fresh `sims`-search. Returns
+    None when no native worker serves AlphaZero here.
+    """
+    info = alphazero_runtime("ultimate")
+    if info is None:
+        return None
+    weights = rustinfer.safetensors_path("ultimate", root=ROOT)
+    prof = rustinfer.profile(weights, batches=batches, profile_batch=profile_batch)
+    bench = rustinfer.benchmark(weights, sims=sims)
+    ch = info.get("channels") or 128
+    blk = info.get("blocks") or 5
+    flops = aznet_flops_per_sample(ch, blk)
+    rows = []
+    for item in prof:
+        ms = item["ms"]
+        rows.append(
+            {
+                "batch": item["batch"],
+                "ms": ms,
+                "tflops": (flops * item["batch"]) / (ms * 1e-3) / 1e12 if ms > 0 else 0.0,
+                "ops": item["ops"],
+            }
+        )
+    search_ms = bench["search_ms"]
+    return {
+        "engine": alphazero_engine_label("ultimate"),
+        "info": info,
+        "channels": int(ch),
+        "blocks": int(blk),
+        "params": aznet_param_count(ch, blk),
+        "flops_per_sample": flops,
+        "batches": rows,
+        "priors_ms": bench["priors_ms"],
+        "search_ms": search_ms,
+        "sims": bench["sims"],
+        "sims_per_sec": (bench["sims"] / (search_ms / 1e3)) if search_ms > 0 else 0.0,
+    }
+
+
 def side_label(kind):
     if kind == "Human":
         return t("Human (You)", "玩家 (你)")

@@ -655,6 +655,7 @@ _LAZY_EXPORTS = {
     "GamePage": ("ui.qt_game", "GamePage"),
     "MenuPage": ("ui.qt_pages", "MenuPage"),
     "SettingsPage": ("ui.qt_pages", "SettingsPage"),
+    "EnginePage": ("ui.qt_lab", "EnginePage"),
 }
 
 
@@ -695,18 +696,23 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         # local import: the page classes are lazy re-exports (H2 split)
         from ui.qt_game import GamePage
+        from ui.qt_lab import EnginePage
         from ui.qt_pages import MenuPage, SettingsPage
 
         self.menu_page = MenuPage()
         self.game_page = GamePage()
         self.settings_page = SettingsPage()
+        self.lab_page = EnginePage()
         self.menu_page.start_requested.connect(self.start_game)
         self.menu_page.settings_requested.connect(self.show_settings)
+        self.menu_page.lab_requested.connect(self.show_lab)
         self.game_page.back_requested.connect(self.show_menu)
         self.settings_page.back_requested.connect(self.show_menu)
+        self.lab_page.back_requested.connect(self.show_menu)
         self.stack.addWidget(self.menu_page)
         self.stack.addWidget(self.game_page)
         self.stack.addWidget(self.settings_page)
+        self.stack.addWidget(self.lab_page)
         self.setCentralWidget(self.stack)
         self.resize(1024, 740)
 
@@ -760,13 +766,20 @@ class MainWindow(QMainWindow):
         # strip without restarting the app.
         self.game_page.stop_timers()
         self.menu_page.native_banner.refresh()
+        self.menu_page.refresh_engine_status()
         self._switch_page(self.menu_page)
 
     def show_settings(self):
         self.settings_page.refresh_values()
         self._switch_page(self.settings_page)
 
+    def show_lab(self):
+        # first entry auto-profiles; later entries keep the last measurement
+        self.lab_page.ensure_profile()
+        self._switch_page(self.lab_page)
+
     def closeEvent(self, event):
+        self.lab_page.stop()
         self.game_page.stop_timers()
         for w in list(self.game_page.workers):
             if w.isRunning():
