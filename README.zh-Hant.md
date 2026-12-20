@@ -219,10 +219,9 @@ LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RA
   |   派發、AlphaZero 橋、快取重置                         |
   |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）：     |
   |   src/config.py            ROOT、config.toml、路徑防護 |
-  |   src/engines/cengine.py   ctypes 邊界（即 DLL）       |
-  |   src/analysis/books.py    Basic 啟發式 + 開局書       |
-  |   src/analysis/tablebase.py  Normal 求解 + Solver     |
-  |   src/analysis/analysis.py  助手 + 勝率               |
+  |   src/engines/native.py    JSON 邊界（即 DLL）         |
+  |   開局書／殘局表／分析都在 sba_engine 動態庫內（D97）    |
+  |   ——單一邊界、單一所有者                               |
   +---------+--------------------------------------------+
             |
             |  rustinfer（原生對弈／熱力圖，免 torch — D94）
@@ -244,11 +243,12 @@ LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RA
 
   側掛（不屬於任何層——從側面載入）
     config.toml -------------- > src/config.py  全部引擎開關 + session 預設（D11）
-    src/engines/*.c + dll --- > src/engines/cengine.py  C 後端（D25-D30, D37）：
-                                              完整 MCTS 樹、rollout、minimax 家族
-                                              都在 bin/sba_engine 原生庫（約 37 倍；由
-                                              src/tools/build.py 構建；缺失則只剩
-                                              Random/Basic 可用）
+    src/engines/*.c + dll --- > src/engines/native.py   原生引擎（D25-D30, D37, D97）：
+                                              完整 MCTS 樹、rollout、minimax 家族、
+                                              Basic／開局書與 Normal 殘局表都在
+                                              bin/sba_engine（Rust cdylib，靜態連結 C
+                                              內核；由 src/tools/build.py 構建；缺失則
+                                              只剩 Random 可用）
     src/sba-core (Rust) --- > src/az/rustselfplay.py  自對弈 exe（D55-D59）：含二階段 wave 搜尋／
                                               批次 burn 推論與一階段純 C MCTS（`--mode
                                               pure-mcts`）、safetensors 記錄；並靜態連結
@@ -270,10 +270,11 @@ LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RA
   （`RustUltimateGame`，由 `src/sba-game/` 承載；純 Python `UltimateGame` /
   `BitUltimateGame` 已於 D65 退役）。建議先從「落子位置決定對手下一步 macro」
   的強制路由規則讀起。
-- **[2] `src/engines/ai.py`（門面）**：引擎分居 `engines/cengine.py`
-  （C 邊界）/ `analysis/tablebase.py` / `analysis/analysis.py` /
-  `analysis/books.py`；按 `get_basic_move` → `minimax_*`（C 後端）→
-  `analyze_position` 的順序跳讀；MCTS 家族的 python 樹已隨移除專案退役。
+- **[2] `src/engines/ai.py`（門面）**：門面之下全在 `sba_engine` 動態庫，
+  經 `engines/native.py`（JSON 進／JSON 出）呼叫：落子分派、C 搜尋內核、
+  Basic／開局書與 Normal 殘局表都住在 `src/sba-engine/`（D97）。
+  建議依 `get_ai_move` → `native.move`（engine.rs 分派）→ `analyze_position`
+  的順序跳讀。
 - **[3] `src/az/alphazero.py`**：只讀一個函式就讀 `self_play_game()`；
   「為什麼同預算打不贏純 MCTS」的誠實結論在
   `docs/AlphaZero_UTTT_Technical_Report.html`。

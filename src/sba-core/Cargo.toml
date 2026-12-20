@@ -54,3 +54,5 @@ clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 sba_game = { path = "../sba-game" }
+# D95: the C search-engine bindings + build step moved to sba-engine.
+sba-engine = { path = "../sba-engine" }

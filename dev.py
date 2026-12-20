@@ -164,7 +164,7 @@ TASKS = {
                 "-m",
                 "mypy",
                 "--check-untyped-defs",
-                "src/engines/cengine.py",
+                "src/engines/native.py",
                 "src/az/rustbridge.py",
                 *a,
             ]

@@ -1,17 +1,18 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""ABI contract guards for the hand-written ctypes bindings.
+"""ABI contract guards for the hand-written mirrors (D97).
 
-The C/Rust structs and the exported signatures are mirrored by hand in
-cengine.py / rustbridge.py. sba_flat_mcts once lost a single c_int32 in
-that mirror: the whole Flat MCTS backend crashed at runtime while the
-full suite stayed green, because nothing compared the two sides.
+Two mirrors are still maintained by hand:
+- `sba-engine/src/capi.rs`'s `#[repr(C)]` structs vs `sba_ultt.h`'s
+  typedefs (the C search kernels are linked into the sba_engine cdylib);
+- `rustbridge.py`'s ctypes structs vs `sba-game`'s `lib.rs` exports.
 
-These tests rebuild the layouts from the authoritative declarations in
-sba_ultt.h / lib.rs and compare field order, widths, offsets and sizeof
-against the Python classes. They also check every exported function's
-arity against its declaration, which is what catches a dropped argument.
+sba_flat_mcts once lost a single c_int32 in a mirror: the whole Flat MCTS
+backend crashed at runtime while the full suite stayed green, because
+nothing compared the two sides. These tests rebuild both layouts from the
+authoritative declarations and compare field order, widths, offsets and
+sizeof; they also check every header export is declared on the Rust side.
 No ABI changes and no rebuild are needed to run them.
 """
 
@@ -22,11 +23,11 @@ from pathlib import Path
 import pytest
 
 from az import rustbridge
-from engines import cengine
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = (ROOT / "src" / "engines" / "sba_ultt.h").read_text(encoding="utf-8")
 RUST = (ROOT / "src" / "sba-game" / "src" / "lib.rs").read_text(encoding="utf-8")
+CAPI = (ROOT / "src" / "sba-engine" / "src" / "capi.rs").read_text(encoding="utf-8")
 
 C_TYPES = {
     "double": ctypes.c_double,
@@ -43,6 +44,7 @@ RUST_TYPES = {
     "u8": ctypes.c_uint8,
     "i32": ctypes.c_int32,
     "f32": ctypes.c_float,
+    "f64": ctypes.c_double,
 }
 
 
@@ -84,22 +86,38 @@ def _rust_fields(text, name):
     return fields
 
 
+def _as_struct(parsed, label):
+    return type("Auto" + label, (ctypes.Structure,), {"_fields_": parsed})
+
+
 def _assert_same_layout(parsed, handwritten, label):
     """Rebuild the struct from the declaration, then compare it to the
-    hand-written ctypes class field by field."""
-    auto = type("Auto" + label, (ctypes.Structure,), {"_fields_": parsed})
+    hand-written mirror field by field."""
+    auto = _as_struct(parsed, label)
     assert [n for n, _ in parsed] == [n for n, _ in handwritten._fields_], label
     assert ctypes.sizeof(auto) == ctypes.sizeof(handwritten), label
     for name, _ in parsed:
         assert getattr(auto, name).offset == getattr(handwritten, name).offset, (label, name)
 
 
+def _assert_c_matches_rust(label):
+    """The C typedef is authoritative; the Rust mirror must match it."""
+    c_fields = _c_fields(HEADER, label)
+    rust_fields = _rust_fields(CAPI, "C" + label.removeprefix("Sba"))
+    assert [n for n, _ in c_fields] == [n for n, _ in rust_fields], label
+    c_struct = _as_struct(c_fields, label + "_c")
+    rust_struct = _as_struct(rust_fields, label + "_rust")
+    assert ctypes.sizeof(c_struct) == ctypes.sizeof(rust_struct), label
+    for name, _ in c_fields:
+        assert getattr(c_struct, name).offset == getattr(rust_struct, name).offset, (label, name)
+
+
 def test_c_search_opts_layout():
-    _assert_same_layout(_c_fields(HEADER, "SbaSearchOpts"), cengine.SearchOpts, "SearchOpts")
+    _assert_c_matches_rust("SbaSearchOpts")
 
 
 def test_c_pro_opts_layout():
-    _assert_same_layout(_c_fields(HEADER, "SbaProOpts"), cengine.ProOpts, "ProOpts")
+    _assert_c_matches_rust("SbaProOpts")
 
 
 def test_rust_state_layout():
@@ -112,18 +130,18 @@ def test_rust_abi_constant_matches_source():
     assert m and int(m.group(1)) == rustbridge.ABI
 
 
-def test_c_export_arities_match_the_bindings():
-    lib = cengine._load()
-    if lib is None or not cengine._has_engine:
-        pytest.skip("full engine DLL not built")
+def test_header_exports_are_declared_in_the_rust_bindings():
+    """Every `sba_*` kernel the header promises must appear in capi.rs —
+    the layout mirrors above are worthless if a whole export is missing."""
     decls = re.findall(r"int32_t\s+__stdcall\s+(sba_\w+)\s*\((.*?)\)\s*;", HEADER, re.S)
     assert len(decls) >= 10, "header parser found too few exports"
     for name, args in decls:
-        fn = getattr(lib, name)  # raises if a declared export is gone
+        m = re.search(r"\bfn\s+" + re.escape(name) + r"\s*\((.*?)\)\s*(?:->|\{)", CAPI, re.S)
+        assert m, f"{name} is declared in sba_ultt.h but missing from capi.rs"
+        rust_args = [a for a in m.group(1).split(",") if a.strip()]
         params = [a for a in args.split(",") if a.strip()]
         expected = 0 if params == ["void"] else len(params)
-        assert fn.argtypes is not None, "%s has no argtypes" % name
-        assert len(fn.argtypes) == expected, (name, expected, len(fn.argtypes))
+        assert len(rust_args) == expected, (name, expected, len(rust_args))
 
 
 def test_rust_export_arities_match_the_bindings():

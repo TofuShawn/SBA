@@ -218,13 +218,18 @@ def test_temp_schedule_matches_partition_and_rust_interpolation(games, procs):
 
 
 def test_min_visit_threshold_formula_matches_wave_rs():
-    # Ensure the Python wrapper (cengine.py) and Rust (wave.rs) use the same
-    # floor.max(budget / div) visit-threshold formula (with zero-div guard).
-    # (The Python alphazero search that used it too retired with D94.)
+    # Ensure the two Rust users of the visit threshold — wave.rs (AlphaZero
+    # wave search) and sba-engine's engine.rs (merged root stats) — agree on
+    # the floor.max(budget / div) formula with a zero-div guard. The Python
+    # wrapper that shared it retired with D97.
     assert "let div = min_visit_divisor.max(1);" in WAVE_RS
     assert "let threshold = (min_visit_floor.max(budget / div)) as f32;" in WAVE_RS
-    ce_src = (ROOT / "src" / "engines" / "cengine.py").read_text(encoding="utf-8")
-    assert "max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)" in ce_src
+    engine_rs = (ROOT / "src" / "sba-engine" / "src" / "engine.rs").read_text(encoding="utf-8")
+    assert "let min_visits = (budget / MIN_VISIT_DIVISOR).max(MIN_VISIT_FLOOR) as f64;" in engine_rs
+    assert re.search(r"const MIN_VISIT_FLOOR:\s*u32\s*=\s*%d;" % config.MIN_VISIT_FLOOR, engine_rs)
+    assert re.search(
+        r"const MIN_VISIT_DIVISOR:\s*u32\s*=\s*%d;" % config.MIN_VISIT_DIVISOR, engine_rs
+    )
 
 
 def test_temp_moves_per_ply_contract():

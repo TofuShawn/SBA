@@ -2260,9 +2260,19 @@ dependencies = [
  "rand 0.8.8",
  "rand_distr 0.4.3",
  "safetensors 0.8.0",
+ "sba-engine",
  "sba_game",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "sba-engine"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "sba_game",
+ "serde_json",
 ]
 
 [[package]]

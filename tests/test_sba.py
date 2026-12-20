@@ -406,11 +406,11 @@ def test_native_report_names_the_missing_library_and_the_way_out(monkeypatch):
 
 def test_native_report_is_none_when_both_libraries_load(monkeypatch):
     from az import rustbridge
-    from engines import cengine
+    from engines import native
     from session import SBA
 
     monkeypatch.setattr(rustbridge, "available", lambda: True)
-    monkeypatch.setattr(cengine, "available", lambda engine=False: True)
+    monkeypatch.setattr(native, "available", lambda engine=False: True)
     assert SBA.native_report() is None
 
 
@@ -426,34 +426,36 @@ def test_bench_refuses_ultimate_without_the_native_layer(monkeypatch, capsys):
     assert "sba_game" in capsys.readouterr().err
 
 
-def test_alphazero_report_names_torch_and_the_checkpoint(monkeypatch, tmp_path):
-    """AlphaZero needs two things the default install does not have: torch
-    (deliberately absent from requirements.txt) and a trained checkpoint
-    (models/ is gitignored). Both must be named, and the way out has to be
+def test_alphazero_report_names_the_native_runtime_and_checkpoint(monkeypatch, tmp_path):
+    """AlphaZero runs solely on native sba_debug + a trained checkpoint (D92:
+    torch is training-only). Both must be named, and the way out has to be
     one this install can actually follow."""
     from session import SBA
 
     monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
-    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
     # tmp_path has no .git and no dev.py, so _is_checkout() would answer False
     # on its own; pin both branches explicitly rather than relying on cwd.
     monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
 
     report = SBA.alphazero_report("ultimate")
     assert report is not None
-    assert report["missing"] == ["torch", "az_ultimate.safetensors"]
+    assert report["missing"] == ["sba_debug", "az_ultimate.safetensors"]
     text = report["text"]
-    assert "torch" in text
+    assert "sba_debug" in text
     assert "az_ultimate.safetensors" in text
-    assert "pip install torch" in text  # checkout branch
+    assert "dev.py build" in text  # checkout branch
     assert "train-az" in text
+    assert "torch" not in text.lower()  # no Python runtime fallback exists
     assert report["summary"].startswith("AlphaZero unavailable")
+
+    # Normal boards have no native AlphaZero runtime at all
+    assert SBA.alphazero_report("normal")["missing"] == ["ultimate-only"]
 
     # a packaged install has no compiler and no trainer, so it must not be
     # told to run either — the honest advice is to pick another engine
     monkeypatch.setattr(SBA, "_is_checkout", lambda: False)
     packaged = SBA.alphazero_report("ultimate")["text"]
-    assert "pip install torch" not in packaged
+    assert "dev.py build" not in packaged
     assert "other engines are unaffected" in packaged
 
 
@@ -469,7 +471,6 @@ def test_alphazero_report_surfaces_rust_vulkan_failure(monkeypatch, tmp_path):
     exe = tmp_path / "target" / "release" / "sba_debug"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
-    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
     monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
     monkeypatch.setattr(
         rustinfer,
@@ -483,19 +484,7 @@ def test_alphazero_report_surfaces_rust_vulkan_failure(monkeypatch, tmp_path):
     assert report["summary"].startswith("AlphaZero unavailable")
 
 
-def test_alphazero_report_is_none_when_torch_and_the_model_are_present(monkeypatch, tmp_path):
-    from session import SBA
-
-    monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
-    (tmp_path / "models").mkdir()
-    (tmp_path / "models" / "az_ultimate.safetensors").write_bytes(b"x")
-    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: object())
-    assert SBA.alphazero_report("ultimate") is None
-
-
-def test_alphazero_report_is_none_with_rust_exe_and_safetensors_without_torch(
-    monkeypatch, tmp_path
-):
+def test_alphazero_report_is_none_with_rust_exe_and_safetensors(monkeypatch, tmp_path):
     from session import SBA
 
     monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
@@ -504,7 +493,6 @@ def test_alphazero_report_is_none_with_rust_exe_and_safetensors_without_torch(
     exe = tmp_path / "target" / "release" / "sba_debug"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
-    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
     assert SBA.alphazero_report("ultimate") is None
 
 
@@ -515,7 +503,7 @@ def test_ai_options_annotated_marks_only_the_engine_this_install_cannot_run(monk
     untouched because the session stores the key."""
     from session import SBA
 
-    monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: {"missing": ["torch"]})
+    monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: {"missing": ["sba_debug"]})
     marked = SBA.ai_options_annotated("ultimate")
     assert "unavailable" in marked["AlphaZero"]
     assert marked["Minimax"] == SBA.AI_OPTIONS["Minimax"]
