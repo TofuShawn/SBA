@@ -87,18 +87,21 @@ def test_settings_combo_and_game_toggle_stay_in_sync(_config_file):
         offered = [combo.itemData(i) for i in range(combo.count())]
         assert offered == ["replay", "research"]
         assert combo.currentData() == "replay"
-        assert page.rewind_btn.text() == t("Replay", "回放")
+        assert page.rewind_btn.text() == "" and not page.rewind_btn.icon().isNull()
+        assert page.rewind_btn.accessibleName() == t("Replay", "回放")
+        assert "replay" in page.rewind_btn.toolTip().lower()
 
         combo.activated.emit(combo.findData("research"))
         assert qtui.rewind_continue() == "research"
-        assert page.rewind_btn.text() == t("Re-move", "重下")
+        assert page.rewind_btn.accessibleName() == t("Re-move", "重下")
+        assert "re-search" in page.rewind_btn.toolTip() or "replay" in page.rewind_btn.toolTip()
         assert _read_session(_config_file)["rewind_continue"] == "research"
 
         # the game-page toggle flips the mode back and updates the combo live
         page.rewind_btn.click()
         assert qtui.rewind_continue() == "replay"
         assert combo.currentData() == "replay"
-        assert page.rewind_btn.text() == t("Replay", "回放")
+        assert page.rewind_btn.accessibleName() == t("Replay", "回放")
 
         # Restore Defaults resets the mode too
         combo.activated.emit(combo.findData("research"))

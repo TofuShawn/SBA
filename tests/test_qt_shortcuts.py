@@ -182,11 +182,14 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
         hint = page.keys_lbl.text()
         assert "↑↓←→ / WASD" in hint and "[ ]" in hint and "Space" in hint and "1-9" in hint
         assert "reveal/mask all" in hint and "Home / End" in hint and "Esc" in hint
-        # collapsible legend: collapsed by default; ? / button toggle it
+        # collapsible legend: collapsed by default; ? / icon button toggle it
         assert page.keys_lbl.isHidden()
-        assert "Keys" in page.keys_btn.text() and "?" in page.keys_btn.text()
+        assert page.keys_btn.text() == "" and not page.keys_btn.icon().isNull()
+        assert "keyboard" in page.keys_btn.accessibleName().lower()
+        assert "Show keyboard shortcuts" in page.keys_btn.toolTip()
         _key(page, Qt.Key_Question)
-        assert not page.keys_lbl.isHidden() and "▾" in page.keys_btn.text()
+        assert not page.keys_lbl.isHidden()
+        assert "Hide keyboard shortcuts" in page.keys_btn.toolTip()
         _key(page, Qt.Key_Question)
         assert page.keys_lbl.isHidden()
         page.keys_btn.click()
@@ -457,3 +460,36 @@ def test_dark_sheet_styles_settings_controls_and_icons_exist():
         assert selector in qss, selector
     urls = re.findall(r"url\(([^)]+)\)", qss)
     assert urls and all(os.path.isfile(url) for url in urls)
+
+
+def test_utility_icon_glyphs_paint_distinct_shapes():
+    """The icon-only utility buttons draw real glyphs, each kind differs:
+    eye / eye-off (reveal), keyboard (shortcuts), replay / search (rewind)."""
+    _qapp()
+    from PySide6.QtGui import QColor
+
+    from ui import qtui
+
+    def shape(kind):
+        img = qtui._media_icon(kind, "#FFFA00").pixmap(20, 20).toImage()
+        return [
+            img.pixelColor(x, y).alpha()
+            for y in range(img.height())
+            for x in range(img.width())
+            if img.pixelColor(x, y).alpha() > 24
+        ]
+
+    kinds = ("eye", "eye_off", "keys", "replay", "search")
+    shapes = {kind: shape(kind) for kind in kinds}
+    for kind, pixels in shapes.items():
+        assert len(pixels) > 15, kind  # a real glyph, not an empty pixmap
+    assert len({tuple(v) for v in shapes.values()}) == len(kinds)
+    img = qtui._media_icon("keys", qtui.PAL["icon_ink"]).pixmap(20, 20).toImage()
+    ink = QColor(qtui.PAL["icon_ink"])
+    assert any(
+        img.pixelColor(x, y).alpha() > 128
+        and img.pixelColor(x, y).red() == ink.red()
+        and img.pixelColor(x, y).green() == ink.green()
+        for y in range(20)
+        for x in range(20)
+    )

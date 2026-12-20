@@ -395,11 +395,14 @@ def test_game_page_reveal_all_button_shortcut_and_reset_rules(monkeypatch):
         sealed = page.board.sealed_macros()
         assert sealed
         assert not page.reveal_all_btn.isHidden()
-        assert "Reveal all" in page.reveal_all_btn.text()
+        assert page.reveal_all_btn.text() == ""
+        assert "Reveal all" in page.reveal_all_btn.toolTip()
+        assert not page.reveal_all_btn.icon().isNull()
         page.reveal_all_btn.click()
         _qapp().processEvents()
         assert sealed <= page.board.revealed_macros()
-        assert "Mask all" in page.reveal_all_btn.text()
+        assert "Mask all" in page.reveal_all_btn.toolTip()
+        assert "Mask all" in page.reveal_all_btn.accessibleName()
         QTest.keyClick(page, Qt.Key_R)
         _qapp().processEvents()
         assert not (sealed & page.board.revealed_macros())

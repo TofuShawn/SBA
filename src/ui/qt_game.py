@@ -21,7 +21,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -299,19 +299,29 @@ class GamePage(EndfieldPage):
         )
         return " · ".join(f"{k} {label}" for k, label in parts)
 
-    def _update_keys_btn_text(self):
+    def _update_keys_btn(self):
+        """Icon-only shortcut panel toggle: keyboard glyph, accent ink while
+        the panel is open."""
         btn = getattr(self, "keys_btn", None)
         if btn is None:
             return
-        chevron = "▾" if self.keys_expanded else "▸"
-        btn.setText(f"{chevron} {t('Keys', '快捷鍵')} ?")
-        btn.setToolTip(t("Show/hide every keyboard shortcut", "顯示／收起完整鍵盤快捷鍵") + " (?)")
+        accent = qtui.PAL["btn_signal"] if self.keys_expanded else qtui.PAL["btn_text_ghost"]
+        btn.setIcon(qtui._media_icon("keys", accent))
+        btn.setText("")
+        name = t("Keyboard shortcuts", "鍵盤快捷鍵")
+        action = (
+            t("Hide keyboard shortcuts", "收起鍵盤快捷鍵")
+            if self.keys_expanded
+            else t("Show keyboard shortcuts", "顯示鍵盤快捷鍵")
+        )
+        btn.setAccessibleName(name)
+        btn.setToolTip(action + " (?)")
 
     def toggle_keys_panel(self):
         """? or the button: expand/collapse the full shortcut legend."""
         self.keys_expanded = not self.keys_expanded
         self.keys_lbl.setVisible(self.keys_expanded)
-        self._update_keys_btn_text()
+        self._update_keys_btn()
 
     def _hist_home(self):
         """Home: jump to the opening position."""
@@ -348,7 +358,7 @@ class GamePage(EndfieldPage):
 
     def _sync_reveal_btn(self):
         """The reveal-all button only exists while sealed chunks do; its
-        label flips between Reveal all and Mask all."""
+        icon flips between an open eye (reveal) and a slashed eye (mask)."""
         btn = getattr(self, "reveal_all_btn", None)
         if btn is None:
             return
@@ -356,8 +366,19 @@ class GamePage(EndfieldPage):
         btn.setVisible(bool(sealed))
         if sealed:
             all_open = sealed.issubset(self.board.revealed_macros())
-            btn.setText((t("Mask all", "遮罩全部") if all_open else t("Reveal all", "翻開全部")))
-            btn.setToolTip(t("Reveal/mask every sealed chunk", "翻開／遮罩所有已封存小盤") + " (R)")
+            action = (
+                t("Mask all sealed chunks", "遮罩所有已封存小盤")
+                if all_open
+                else t("Reveal all sealed chunks", "翻開所有已封存小盤")
+            )
+            btn.setIcon(
+                qtui._media_icon(
+                    "eye_off" if all_open else "eye",
+                    qtui.PAL["btn_signal"] if all_open else qtui.PAL["btn_text_ghost"],
+                )
+            )
+            btn.setToolTip(action + " (R)")
+            btn.setAccessibleName(action)
 
     def _drop_status_flash(self):
         """Cancel any in-flight Space-refusal flash (position changed)."""
@@ -459,7 +480,9 @@ class GamePage(EndfieldPage):
         self._apply_chart_theme()
         self._update_transport_icons()
         self.keys_lbl.setText(self._keys_hint())
-        self._update_keys_btn_text()
+        self._update_keys_btn()
+        self.apply_rewind_continue()
+        self._sync_reveal_btn()
         if self.game is not None:
             self.refresh()  # re-colors the status mark
             self._update_clock_chips()
@@ -636,7 +659,7 @@ class GamePage(EndfieldPage):
         rate_row.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
         rate_row.addStretch(1)
         self.reveal_all_btn = ChamferButton("", kind="ghost")
-        self.reveal_all_btn.setFixedHeight(24)
+        self.reveal_all_btn.setFixedSize(30, 24)
         self.reveal_all_btn.setVisible(False)
         self.reveal_all_btn.clicked.connect(self.on_reveal_all_clicked)
         rate_row.addWidget(self.reveal_all_btn)
@@ -659,7 +682,7 @@ class GamePage(EndfieldPage):
         keys_row = QHBoxLayout()
         keys_row.setContentsMargins(0, 0, 0, 0)
         self.keys_btn = ChamferButton("", kind="ghost")
-        self.keys_btn.setFixedHeight(22)
+        self.keys_btn.setFixedSize(30, 24)
         self.keys_btn.clicked.connect(self.toggle_keys_panel)
         keys_row.addWidget(self.keys_btn)
         keys_row.addStretch(1)
@@ -669,7 +692,7 @@ class GamePage(EndfieldPage):
         self.keys_lbl.setWordWrap(True)
         self.keys_lbl.setVisible(False)
         board_col.addWidget(self.keys_lbl)
-        self._update_keys_btn_text()
+        self._update_keys_btn()
         body.addLayout(board_col, 1)
         body.addWidget(self._build_side_panel())
         return body
@@ -732,7 +755,7 @@ class GamePage(EndfieldPage):
         head.addWidget(hist_title)
         head.addStretch(1)
         self.rewind_btn = ChamferButton("", kind="ghost")
-        self.rewind_btn.setFixedHeight(26)
+        self.rewind_btn.setFixedSize(30, 26)
         self.rewind_btn.clicked.connect(self.on_rewind_mode_clicked)
         head.addWidget(self.rewind_btn)
         hist_lay.addLayout(head)
@@ -744,14 +767,16 @@ class GamePage(EndfieldPage):
         return hist_card
 
     def apply_rewind_continue(self):
-        """Reflect [session] rewind_continue on the history-card toggle."""
+        """Reflect [session] rewind_continue on the history-card icon:
+        circular arrow for Replay, magnifier for engine Re-move."""
         btn = getattr(self, "rewind_btn", None)
         if btn is None:
             return
         replay = qtui.rewind_continue() == "replay"
-        text = t("Replay", "回放") if replay else t("Re-move", "重下")
-        btn.setText(text)
-        btn.setFixedWidth(max(58, QFontMetrics(btn.font()).horizontalAdvance(text) + 24))
+        name = t("Replay", "回放") if replay else t("Re-move", "重下")
+        btn.setIcon(qtui._media_icon("replay" if replay else "search", qtui.PAL["btn_text_ghost"]))
+        btn.setText("")
+        btn.setAccessibleName(name)
         if replay:
             tip = t(
                 "Rewound AI turns replay the recorded moves; click to let the engine re-search instead.",
