@@ -28,9 +28,11 @@ BIN = os.path.join(ROOT, "bin")  # every compiled artifact lands here
 MANIFEST = os.path.join(ROOT, "Cargo.toml")
 
 # (cargo package, artifact stem) — both are cdylibs in the root workspace.
+# The sba-engine package name carries a hyphen (cargo convention); the
+# produced cdylib keeps the underscore so the loader paths stay put.
 CRATES = (
     ("sba_game", "sba_game"),
-    ("sba_engine", "sba_engine"),
+    ("sba-engine", "sba_engine"),
 )
 
 
