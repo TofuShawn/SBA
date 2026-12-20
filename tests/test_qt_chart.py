@@ -383,13 +383,17 @@ def test_chart_side_band_reserves_a_row_and_paints_movers():
         ]
 
     img = view.grab().toImage()
+    # 250, not 200: the band glyphs are font-provided (✕/○), and AA stroke
+    # peaks land lighter under DejaVu (Ubuntu runners measured 228) than
+    # under Segoe UI Symbol (Windows, ~150). An unpainted cell still scores
+    # 600+ (white vs ink), so the headroom stays diagnostic.
     for _k, side, x in steps[:2]:
         ink = QColor(qtui.PAL["x_ink"] if side == "X" else qtui.PAL["o_ink"])
-        assert min(_band_ink_distance(img, x, ink)) <= 200
+        assert min(_band_ink_distance(img, x, ink)) <= 250
     # the current-step glyph uses the accent tone
     view.set_current(2, "02 · ○")
     img2 = view.grab().toImage()
-    assert min(_band_ink_distance(img2, steps[1][2], QColor(qtui.PAL["hist_dot"]))) <= 200
+    assert min(_band_ink_distance(img2, steps[1][2], QColor(qtui.PAL["hist_dot"]))) <= 250
     # clearing the provider restores the old plot rect
     view.set_side_marks(None)
     assert view._layout()[0].bottom() > plot.bottom() + geom.side_h - 1e-6

@@ -499,7 +499,7 @@ fn handle_move(v: &Value) -> Result<Value, String> {
                     "the MCTS family applies to Ultimate boards only",
                 ));
             };
-            let (mv, stats) = mcts_move(&g, budget, &opts, reuse, multithreaded, workers);
+            let (mv, stats) = mcts_move(g, budget, &opts, reuse, multithreaded, workers);
             (mv, stats, true)
         }
         "MCTS+RAVE" | "MCTS+GRAVE" => {
@@ -514,7 +514,7 @@ fn handle_move(v: &Value) -> Result<Value, String> {
                 ));
             };
             let (mv, stats) =
-                rave_grave_move(&g, budget, ai_type == "MCTS+GRAVE", rave_k, &opts, reuse);
+                rave_grave_move(g, budget, ai_type == "MCTS+GRAVE", rave_k, &opts, reuse);
             (mv, stats, true)
         }
         "Flat MCTS" => {
