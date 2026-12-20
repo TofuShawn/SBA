@@ -57,6 +57,23 @@ def _key(page, key):
     _qapp().processEvents()
 
 
+def _ring_hits(image, rect, color, tol=110):
+    """Pixels in the outer 20% ring of `rect` close to `color` (sum |dRGB|)."""
+    r = rect.toRect()
+    band = max(2, r.width() // 5)
+    hits = 0
+    for y in range(r.top(), r.bottom()):
+        for x in range(r.left(), r.right()):
+            if r.left() + band < x < r.right() - band and r.top() + band < y < r.bottom() - band:
+                continue
+            p = image.pixelColor(x, y)
+            dist = abs(p.red() - color.red()) + abs(p.green() - color.green())
+            dist += abs(p.blue() - color.blue())
+            if dist <= tol:
+                hits += 1
+    return hits
+
+
 def test_board_cursor_moves_on_grid_and_paints():
     _qapp()
     from az.rustbridge import RustUltimateGame
@@ -101,6 +118,17 @@ def test_board_cursor_moves_on_grid_and_paints():
     assert w.move_cursor(1, 0) and w.cursor == (8, 8)
     w.set_cursor((0, 0))  # occupied cell can hold the cursor too
     assert w.cursor == (0, 0) and w.cursor_move() is None
+
+    # persistent best-move highlight: painted, then cleared by a new position
+    w.set_game(NormalGame())
+    w.set_cursor(None)
+    plain = w.grab().toImage()
+    w.set_highlight(4)
+    assert w.highlight == 4 and w.grab().toImage() != plain
+    w.set_highlight(99)  # off-board value ignored
+    assert w.highlight == 4
+    w.set_game(NormalGame())
+    assert w.highlight is None and w.grab().toImage() == plain
     w.deleteLater()
     _qapp().processEvents()
 
@@ -118,9 +146,20 @@ def test_cursor_crosses_occupied_cells_but_cannot_play_them():
     w.set_game(g)
     w.reset_cursor()
     assert w.cursor == 1 and w.cursor_move() == 1
+    from PySide6.QtGui import QColor
+
+    n, cell, ox, oy = w._grid()
+    signal = QColor(qtui.PAL["bar_signal"])
+    axis = QColor(qtui.PAL["chart_axis"])
+    legal_img = w.grab().toImage()
+    legal_rect = w._cell_rect(*w._grid_cell(1), cell, ox, oy)
+    assert _ring_hits(legal_img, legal_rect, signal) > 0  # solid signal frame
+    assert _ring_hits(legal_img, legal_rect, axis) == 0
     assert w.move_cursor(1, 0) and w.cursor == 4  # onto the occupied centre
     assert w.cursor_move() is None  # Space would refuse this cell
     lit_occupied = w.grab().toImage()
+    occ_rect = w._cell_rect(*w._grid_cell(4), cell, ox, oy)
+    assert _ring_hits(lit_occupied, occ_rect, axis) > 0  # dashed muted frame
     w.set_cursor(None)
     assert w.grab().toImage() != lit_occupied  # cursor still paints on it
     w.set_cursor(4)
@@ -136,14 +175,37 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
     page, s = _page(monkeypatch, moves=(0, 4))
     try:
         keys = {sc.key().toString() for sc in page._shortcuts}
-        assert {"B", "P", "R", "[", "]", "Left", "Right", "Space", "W", "A", "S", "D"} <= keys
+        keyset = {"B", "P", "R", "[", "]", "Home", "End", "Esc", "?", "Shift+/", "Space"}
+        assert (keyset | {"Left", "Right", "W", "A", "S", "D"}) <= keys
         assert {str(n) for n in range(1, 10)} <= keys
         assert "B" in page.revert_btn.toolTip() and "P" in page.pause_btn.toolTip()
         hint = page.keys_lbl.text()
         assert "↑↓←→ / WASD" in hint and "[ ]" in hint and "Space" in hint and "1-9" in hint
-        assert "reveal/mask all" in hint
+        assert "reveal/mask all" in hint and "Home / End" in hint and "Esc" in hint
+        # collapsible legend: collapsed by default; ? / button toggle it
+        assert page.keys_lbl.isHidden()
+        assert "Keys" in page.keys_btn.text() and "?" in page.keys_btn.text()
+        _key(page, Qt.Key_Question)
+        assert not page.keys_lbl.isHidden() and "▾" in page.keys_btn.text()
+        _key(page, Qt.Key_Question)
+        assert page.keys_lbl.isHidden()
+        page.keys_btn.click()
+        _qapp().processEvents()
+        assert not page.keys_lbl.isHidden()
+        page.keys_btn.click()
+        _qapp().processEvents()
+        assert page.keys_lbl.isHidden()
 
+        # Esc returns to the menu (back_requested), Home/End jump first/latest
+        backs = []
+        page.back_requested.connect(lambda: backs.append(True))
+        _key(page, Qt.Key_Escape)
+        assert backs == [True]
+        _key(page, Qt.Key_Home)
+        assert page.step_idx == 0
+        _key(page, Qt.Key_End)
         assert page.step_idx == 2
+        assert page.board.cursor == 1  # newest recorded position's first legal cell
         _key(page, Qt.Key_BracketLeft)
         assert page.step_idx == 1 and page.board.cursor == 4  # next recorded move
         _key(page, Qt.Key_BracketLeft)
@@ -192,21 +254,21 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
         assert page.board.cursor == 4 and page.step_idx == 2
         _key(page, Qt.Key_Space)
         assert page.step_idx == 2 and s["moves"] == [0, 4]
+        assert "此格已有棋子" in page.status_text.text()  # refusal reason flashes
         _key(page, Qt.Key_S)
         assert page.board.cursor == 7
         _key(page, Qt.Key_Space)
         assert page.step_idx == 3 and s["moves"] == [0, 4, 7]
+        assert "此格已有棋子" not in page.status_text.text()  # flash cleared by move
     finally:
         page.close()
         page.deleteLater()
         _qapp().processEvents()
 
 
-def test_digit_keys_flash_best_moves_and_p_only_pauses_cvc(monkeypatch):
+def test_digit_keys_move_cursor_and_persist_best_move_highlight(monkeypatch):
     page, s = _page(monkeypatch, moves=(0, 4))
     try:
-        flashed = []
-        monkeypatch.setattr(page.board, "flash", flashed.append)
         page.render_analysis(
             [
                 {"move": 1, "pct": 1.0, "reason": "win"},
@@ -215,11 +277,32 @@ def test_digit_keys_flash_best_moves_and_p_only_pauses_cvc(monkeypatch):
             (0.7, 0.1, 0.2),
         )
         _key(page, Qt.Key_1)
-        assert flashed == [1] and page.analysis_list.currentRow() == 0
+        assert page.board.cursor == 1 and page.board.highlight == 1
+        assert page.analysis_list.currentRow() == 0
         _key(page, Qt.Key_2)
-        assert flashed == [1, 2] and page.analysis_list.currentRow() == 1
-        _key(page, Qt.Key_9)
-        assert flashed == [1, 2]  # no 9th suggestion: no flash
+        assert page.board.cursor == 2 and page.board.highlight == 2
+        assert page.analysis_list.currentRow() == 1
+        _key(page, Qt.Key_9)  # no 9th suggestion: no cursor/highlight change
+        assert page.board.cursor == 2 and page.board.highlight == 2
+
+        # Space plays the highlighted best move directly, and the highlight
+        # lasts until that next move
+        _key(page, Qt.Key_Space)
+        assert page.step_idx == 3 and s["moves"] == [0, 4, 2]
+        assert page.board.highlight is None
+
+        # mouse click on a suggestion highlights persistently without moving
+        page.analysis_list.clear()
+        from PySide6.QtWidgets import QListWidgetItem
+
+        item = QListWidgetItem("B2 (1,3)")
+        item.setData(Qt.UserRole, 5)
+        page.analysis_list.addItem(item)
+        before = page.board.cursor
+        page.on_analysis_clicked(item)
+        assert page.board.highlight == 5 and page.board.cursor == before
+        page.go_to_step(2)  # a history step clears the highlight too
+        assert page.board.highlight is None
 
         # P is ignored outside CvC
         s["cvc_paused"] = False
@@ -232,6 +315,49 @@ def test_digit_keys_flash_best_moves_and_p_only_pauses_cvc(monkeypatch):
         _key(page, Qt.Key_P)
         assert s["cvc_paused"] is False
         page.cvc_timer.stop()
+    finally:
+        page.close()
+        page.deleteLater()
+        _qapp().processEvents()
+
+
+def test_space_refusal_reasons_for_chunk_routing_and_closed_chunks(monkeypatch):
+    """Ultimate cursor outside the routed chunk / inside a sealed chunk:
+    Space refuses with the specific reason in the status line."""
+    _qapp()
+    from session.SBA import new_session
+    from ui import qtui
+
+    monkeypatch.setattr(qtui, "rewind_continue", lambda: "replay")
+    page = qtui.GamePage()
+    page.resize(1000, 700)
+    page.show()
+    _qapp().processEvents()
+    s = new_session()
+    s["game_type"] = "ultimate"
+    s["mode"] = "pvp"
+    s["first_player"] = "human"
+    s["assistant_enabled"] = False
+    s["clock"] = None
+    page.start_session(s)
+    try:
+        # X wins macro B1 (cells 3,4,5) in five plies; O is routed to B6
+        for mv in ((0, 3), (3, 0), (0, 4), (4, 0), (0, 5)):
+            page.apply_move(mv)
+        assert page.game.macro[0] == "X" and page.game.active_macro == 5
+        page.board.set_cursor((1, 0))  # empty cell, but wrong chunk
+        _key(page, Qt.Key_Space)
+        assert page.step_idx == 5
+        assert "需下在 B6 小盤" in page.status_text.text()
+        assert page._status_flash_timer.isActive()
+        page.board.set_cursor((0, 0))  # empty cell inside the sealed B1 chunk
+        _key(page, Qt.Key_Space)
+        assert "B1 小盤已封存" in page.status_text.text()
+        # a legal cell in the routed chunk clears the flash and plays
+        page.board.set_cursor((5, 0))
+        _key(page, Qt.Key_Space)
+        assert page.step_idx == 6
+        assert "小盤" not in page.status_text.text()
     finally:
         page.close()
         page.deleteLater()

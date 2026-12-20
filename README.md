@@ -59,12 +59,14 @@ analysis panel, and three play modes.
 - **History card**: click any move to replay that position; the Replay / Re-move
   toggle decides whether a rewound AI turn replays the recorded move or re-searches
 - **Desktop keyboard shortcuts (TUI parity)**: `b` revert, `p` pause/resume
-  (CvC), `[`/`]` step through history, `1`-`9` flash a best move, the arrow
-  keys / `WASD` move the board cursor over every grid cell (occupied cells
-  are standable — only playing one is refused) and `Space` plays its cell
-  (after a rewind the cursor sits on the next recorded move); `R` reveals or
-  masks every sealed chunk; a legend under
-  the chart always lists the keys
+  (CvC), `[`/`]` step through history, `Home`/`End` jump to first/latest,
+  `1`-`9` move the cursor onto a best move and highlight it until the next
+  position change, the arrow keys / `WASD` move the board cursor over every
+  grid cell (legal cells get a solid yellow frame, refused cells a dashed
+  muted frame; `Space` explains a refusal in the status line), `Space` plays
+  the cursor cell (after a rewind it sits on the next recorded move), `R`
+  reveals or masks every sealed chunk, `?` (or the button under the chart)
+  toggles the full key panel, and `Esc` returns to the menu
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
   `pytest tests --collect-only -q`)
 

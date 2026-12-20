@@ -37,6 +37,7 @@ class BoardWidget(QWidget):
         self.legal = set()
         self.legal_order = []
         self.cursor = None  # keyboard cursor: a legal move (int or (m, i))
+        self.highlight = None  # persistent best-move highlight (set by 1-9 / list click)
         self.flash_cell = None
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
@@ -121,6 +122,7 @@ class BoardWidget(QWidget):
         self.legal = set(self.legal_order)
         if self.cursor is not None and not self._valid_cell(self.cursor):
             self.cursor = None
+        self.highlight = None
         self.flash_cell = None
         self._stamp_cell = None  # a new position invalidates a running stamp
         self._stamp_anim.stop()
@@ -275,6 +277,15 @@ class BoardWidget(QWidget):
         self.update()
         self._flash_timer.start(900)
 
+    def set_highlight(self, move):
+        """Persistent best-move highlight (None clears); cleared by the next
+        position change in set_game, so it lasts until the next move."""
+        if move is not None and not self._valid_cell(move):
+            return
+        if self.highlight != move:
+            self.highlight = move
+            self.update()
+
     def _clear_flash(self):
         self.flash_cell = None
         self.update()
@@ -413,19 +424,56 @@ class BoardWidget(QWidget):
         return True
 
     def _paint_cursor(self, painter, cell, ox, oy):
-        """Signal-yellow outline + wash over the keyboard cursor cell."""
+        """Keyboard cursor cell: solid signal-yellow frame for a legal cell,
+        dashed muted frame for an occupied / closed-chunk cell Space refuses."""
         row, col = self._grid_cell(self.cursor)
         rect = self._cell_rect(row, col, cell, ox, oy)
-        accent = QColor(qtui.PAL["bar_signal"])
-        wash = QColor(accent)
-        wash.setAlpha(60)
+        legal = self.cursor in self.legal
+        if legal:
+            color = QColor(qtui.PAL["bar_signal"])
+            wash = QColor(color)
+            wash.setAlpha(60)
+            pen = QPen(color, max(2.0, cell * 0.06))
+        else:
+            color = QColor(qtui.PAL["chart_axis"])
+            color.setAlpha(210)
+            wash = QColor(color)
+            wash.setAlpha(30)
+            pen = QPen(color, max(2.0, cell * 0.055))
+            pen.setStyle(Qt.DashLine)
+            pen.setDashPattern([3.0, 2.0])
         painter.fillRect(rect, wash)
-        pen = QPen(accent, max(2.0, cell * 0.06))
         pen.setJoinStyle(Qt.MiterJoin)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         inset = max(1.5, cell * 0.05)
         painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
+
+    def _paint_highlight(self, painter, rect):
+        """Persistent best-move highlight: light wash + four corner brackets
+        (distinct from the cursor frame, readable under it too)."""
+        color = QColor(qtui.PAL["flash"])
+        wash = QColor(color)
+        wash.setAlpha(34)
+        painter.fillRect(rect, wash)
+        pen = QPen(color, max(2.0, rect.width() * 0.055))
+        pen.setCapStyle(Qt.FlatCap)
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        inset = max(2.0, rect.width() * 0.05)
+        arm = rect.width() * 0.26
+        left, top = rect.left() + inset, rect.top() + inset
+        right, bottom = rect.right() - inset, rect.bottom() - inset
+        corners = (
+            (left, top, 1, 1),
+            (right, top, -1, 1),
+            (left, bottom, 1, -1),
+            (right, bottom, -1, -1),
+        )
+        for cx, cy, dx, dy in corners:
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm, cy))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
 
     def paintEvent(self, event):
         if self.game is None:
@@ -481,6 +529,8 @@ class BoardWidget(QWidget):
                 painter.restore()
             else:
                 self._paint_mark(painter, rect, mark)
+        if self.highlight is not None and cell_id == self.highlight:
+            self._paint_highlight(painter, rect)
         if is_flash:
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(qtui.PAL["flash"]), 3))

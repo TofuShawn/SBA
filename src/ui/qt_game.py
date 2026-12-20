@@ -205,6 +205,11 @@ class GamePage(EndfieldPage):
         self.pvc_timer.timeout.connect(self.run_ai)
         self._pause_icon = "pause"  # the glyph apply_theme bakes into pause_btn
         self._shortcuts = []
+        self._status_flash_text = None
+        self._status_flash_timer = QTimer(self)
+        self._status_flash_timer.setSingleShot(True)
+        self._status_flash_timer.timeout.connect(self._clear_status_flash)
+        self.keys_expanded = False
         self.setFocusPolicy(Qt.StrongFocus)  # keyboard shortcuts need page focus
         self._build_ui()
 
@@ -231,9 +236,11 @@ class GamePage(EndfieldPage):
 
     def _install_shortcuts(self):
         """Same keys as the TUI GameScreen/Board: b revert, p CvC pause,
-        [ ] history, 1-9 flash a best move, arrow keys / WASD move the board
-        cursor, Space plays it. WidgetWithChildrenShortcut fires wherever
-        focus sits inside this page, so lists/buttons cannot swallow them."""
+        [ ] step history, Home/End first/latest step, 1-9 move the cursor to a
+        best move and highlight it, arrow keys / WASD move the board cursor,
+        Space plays it, ? toggles the key panel, Esc returns to the menu.
+        WidgetWithChildrenShortcut fires wherever focus sits inside this page,
+        so lists/buttons cannot swallow them."""
         board = self.board
         cursor_keys = (
             ("W", lambda: board.move_cursor(-1, 0)),
@@ -251,17 +258,28 @@ class GamePage(EndfieldPage):
             ("R", self.on_reveal_all_clicked),
             ("[", lambda: self._hist_step(-1)),
             ("]", lambda: self._hist_step(1)),
+            ("Home", self._hist_home),
+            ("End", self._hist_end),
             ("Space", self.on_play_cursor),
+            ("?", self.toggle_keys_panel),
+            ("Shift+/", self.toggle_keys_panel),
+            ("Esc", self.back_requested.emit),
             *cursor_keys,
         ] + [(str(n), functools.partial(self.on_best_move_shortcut, n)) for n in range(1, 10)]
+        seen = set()
         for key, slot in bindings:
-            shortcut = QShortcut(QKeySequence(key), self)
+            seq = QKeySequence(key)
+            if seq.toString() in seen:
+                continue
+            seen.add(seq.toString())
+            shortcut = QShortcut(seq, self)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(slot)
             self._shortcuts.append(shortcut)
 
     def _keys_hint(self):
-        """Always-visible shortcut legend (rich text: keys in the accent)."""
+        """Full shortcut legend (rich text: keys in the accent); shown when
+        the collapsible keys panel is expanded."""
         accent = qtui.PAL["active_outline"]
 
         def key(label):
@@ -272,11 +290,38 @@ class GamePage(EndfieldPage):
             (key("P"), t("pause (CvC)", "暫停（電腦對戰）")),
             (key("R"), t("reveal/mask all", "翻開／遮罩全部")),
             (key("[ ]"), t("history", "歷史")),
+            (key("Home / End"), t("first / latest", "開局／最新")),
             (key("↑↓←→ / WASD"), t("cursor", "游標")),
             (key("Space"), t("play", "落子")),
-            (key("1-9"), t("best move", "最佳步")),
+            (key("1-9"), t("best move + cursor", "最佳步＋游標")),
+            (key("?"), t("this panel", "本面板")),
+            (key("Esc"), t("menu", "選單")),
         )
         return " · ".join(f"{k} {label}" for k, label in parts)
+
+    def _update_keys_btn_text(self):
+        btn = getattr(self, "keys_btn", None)
+        if btn is None:
+            return
+        chevron = "▾" if self.keys_expanded else "▸"
+        btn.setText(f"{chevron} {t('Keys', '快捷鍵')} ?")
+        btn.setToolTip(t("Show/hide every keyboard shortcut", "顯示／收起完整鍵盤快捷鍵") + " (?)")
+
+    def toggle_keys_panel(self):
+        """? or the button: expand/collapse the full shortcut legend."""
+        self.keys_expanded = not self.keys_expanded
+        self.keys_lbl.setVisible(self.keys_expanded)
+        self._update_keys_btn_text()
+
+    def _hist_home(self):
+        """Home: jump to the opening position."""
+        if self.session is not None and self.game is not None:
+            self.go_to_step(0)
+
+    def _hist_end(self):
+        """End: jump to the newest recorded step."""
+        if self.session is not None and self.game is not None:
+            self.go_to_step(len(self.session.get("moves", [])))
 
     def on_pause_shortcut(self):
         """P: pause/resume the CvC loop (ignored outside CvC, like the TUI)."""
@@ -314,14 +359,62 @@ class GamePage(EndfieldPage):
             btn.setText((t("Mask all", "遮罩全部") if all_open else t("Reveal all", "翻開全部")))
             btn.setToolTip(t("Reveal/mask every sealed chunk", "翻開／遮罩所有已封存小盤") + " (R)")
 
+    def _drop_status_flash(self):
+        """Cancel any in-flight Space-refusal flash (position changed)."""
+        self._status_flash_timer.stop()
+        self._status_flash_text = None
+        if getattr(self, "status_text", None) is not None:
+            self.status_text.setStyleSheet("")
+
+    def _clear_status_flash(self):
+        self._drop_status_flash()
+        if self.game is not None:
+            self.refresh()
+
+    def _flash_status(self, message):
+        """Show a refusal reason in the status line for ~1.6s (accent ink)."""
+        self._status_flash_text = message
+        self.status_text.setText(message)
+        self.status_text.setStyleSheet(f"color: {qtui.PAL['active_outline']}; font-weight: 700;")
+        self._status_flash_timer.start(1600)
+
+    def _play_refusal_reason(self):
+        """Why Space would be refused at the cursor cell (None when playable)."""
+        game = self.game
+        cursor = self.board.cursor
+        if self._time_loss or game.is_over():
+            return t("Game over", "對局已結束")
+        if self.busy or is_ai_turn(self.session):
+            return t("Wait for the AI", "輪到 AI 思考")
+        if cursor is None:
+            return t("No cursor", "沒有游標")
+        if isinstance(game, RustUltimateGame):
+            m, i = cursor
+            if not game.macro_open(m):
+                return t(f"Chunk B{m + 1} is closed", f"B{m + 1} 小盤已封存")
+            active = game.active_macro
+            if active is not None and m != active:
+                return t(f"Play in chunk B{active + 1}", f"需下在 B{active + 1} 小盤")
+            if game.micro[m][i] in (X, O):
+                return t("That cell is occupied", "此格已有棋子")
+        elif game.board[cursor] in (X, O):
+            return t("That cell is occupied", "此格已有棋子")
+        return t("That cell is not playable", "此格不可落子")
+
     def on_play_cursor(self):
-        """Space: play the cell under the board's keyboard cursor."""
+        """Space: play the cell under the board's keyboard cursor, or flash
+        why that cell is refused (occupied / wrong chunk / closed chunk)."""
         move = self.board.cursor_move()
         if move is not None:
             self.on_cell_click(move)
+            return
+        reason = self._play_refusal_reason()
+        if reason:
+            self._flash_status(reason)
 
     def on_best_move_shortcut(self, n):
-        """1-9: flash the nth assistant suggestion (TUI best_move parity)."""
+        """1-9: move the cursor onto the nth best move and highlight it
+        persistently until the next move (TUI reason_move parity)."""
         lst = self.analysis_list
         if not (1 <= n <= lst.count()):
             return
@@ -329,6 +422,9 @@ class GamePage(EndfieldPage):
         if item is None or item.data(Qt.UserRole) is None:
             return
         lst.setCurrentRow(n - 1)
+        move = item.data(Qt.UserRole)
+        if self.board._valid_cell(move):
+            self.board.set_cursor(move)
         self.on_analysis_clicked(item)
 
     def _reset_board_cursor(self):
@@ -363,6 +459,7 @@ class GamePage(EndfieldPage):
         self._apply_chart_theme()
         self._update_transport_icons()
         self.keys_lbl.setText(self._keys_hint())
+        self._update_keys_btn_text()
         if self.game is not None:
             self.refresh()  # re-colors the status mark
             self._update_clock_chips()
@@ -447,6 +544,7 @@ class GamePage(EndfieldPage):
         self.play_again_btn.setVisible(False)
         top.addWidget(self.play_again_btn)
         back_btn = ChamferButton("選單", kind="ghost")
+        back_btn.setToolTip(t("Menu", "選單") + " (Esc)")
         back_btn.clicked.connect(self.back_requested.emit)
         top.addWidget(back_btn)
         return bar
@@ -546,9 +644,11 @@ class GamePage(EndfieldPage):
         self.board.setToolTip(
             t(
                 "↑↓←→ / WASD: move cursor · Space: play · b: revert · p: pause (CvC)"
-                " · r: reveal/mask all chunks · [ ]: history · 1-9: best move",
+                " · r: reveal/mask all chunks · [ ]: history · Home/End: first/latest"
+                " · 1-9: best move + cursor · ?: keys · Esc: menu",
                 "↑↓←→／WASD：移動游標 · Space：落子 · b：回退 · p：暫停（電腦對戰）"
-                " · r：翻開／遮罩全部小盤 · [ ]：歷史 · 1-9：最佳步",
+                " · r：翻開／遮罩全部小盤 · [ ]：歷史 · Home/End：開局／最新"
+                " · 1-9：最佳步＋游標 · ?：快捷鍵 · Esc：選單",
             )
         )
         self.board.cell_clicked.connect(self.on_cell_click)
@@ -556,10 +656,20 @@ class GamePage(EndfieldPage):
         board_col.addWidget(self.board, 2)
         board_col.addLayout(rate_row)
         board_col.addWidget(self.hist_chart_view, 1)
+        keys_row = QHBoxLayout()
+        keys_row.setContentsMargins(0, 0, 0, 0)
+        self.keys_btn = ChamferButton("", kind="ghost")
+        self.keys_btn.setFixedHeight(22)
+        self.keys_btn.clicked.connect(self.toggle_keys_panel)
+        keys_row.addWidget(self.keys_btn)
+        keys_row.addStretch(1)
+        board_col.addLayout(keys_row)
         self.keys_lbl = qtui.deck_label("", size=10)
         self.keys_lbl.setTextFormat(Qt.RichText)
         self.keys_lbl.setWordWrap(True)
+        self.keys_lbl.setVisible(False)
         board_col.addWidget(self.keys_lbl)
+        self._update_keys_btn_text()
         body.addLayout(board_col, 1)
         body.addWidget(self._build_side_panel())
         return body
@@ -770,6 +880,7 @@ class GamePage(EndfieldPage):
         self.game_id += 1
         self.game = NormalGame() if s["game_type"] == "normal" else RustUltimateGame()
         s["game"] = self.game
+        self._drop_status_flash()
         self.play_again_btn.setVisible(False)
         self.new_btn.setVisible(True)
         # init Go-style clocks (X moves first — X's clock starts now)
@@ -834,6 +945,7 @@ class GamePage(EndfieldPage):
         k = max(0, min(k, len(moves)))
         if k == self.step_idx:
             return
+        self._drop_status_flash()
         self._chart_anim.stop()  # a rewind overrides the end-of-game fit sweep
         self.cvc_timer.stop()
         self.pvc_timer.stop()
@@ -1071,6 +1183,11 @@ class GamePage(EndfieldPage):
         self.board.update()
         self._sync_reveal_btn()
         self.update_cvc_controls()
+        if self._status_flash_text:
+            self.status_text.setText(self._status_flash_text)
+            self.status_text.setStyleSheet(
+                f"color: {qtui.PAL['active_outline']}; font-weight: 700;"
+            )
 
     # -- moves -------------------------------------------------------------
 
@@ -1092,6 +1209,7 @@ class GamePage(EndfieldPage):
         self.apply_move(move, replay=replaying)
 
     def apply_move(self, move, replay=False):
+        self._drop_status_flash()
         side = self.game.current
         apply_move(self.game, move)
         log.info(
@@ -1195,6 +1313,7 @@ class GamePage(EndfieldPage):
         """Halt active game timers and invalidate pending worker replies."""
         self.gen += 1
         self.busy = False
+        self._drop_status_flash()
         self._clock_timer.stop()
         self.cvc_timer.stop()
         self.pvc_timer.stop()
@@ -1202,6 +1321,7 @@ class GamePage(EndfieldPage):
     def _flag_timeout(self, side):
         """Timeout with no byo-yomi periods left: opponent wins on time."""
         winner = "O" if side == "X" else "X"
+        self._drop_status_flash()
         self._time_loss = side
         self.gen += 1
         self.busy = False
@@ -1445,6 +1565,7 @@ class GamePage(EndfieldPage):
             self.trigger_analysis()
         else:
             self.analysis_list.clear()
+            self.board.set_highlight(None)
             self.win_bar.setVisible(False)
             self.analysis_pct.setText("—")
             self.analysis_list.addItem(t("Assistant disabled", "助手已關閉"))
@@ -1586,7 +1707,8 @@ class GamePage(EndfieldPage):
         if not items:
             self.analysis_list.addItem(t("No moves to analyze", "沒有可分析的棋步"))
             return
-        for it in items[:5]:
+        highlighted_row = None
+        for idx, it in enumerate(items[:5]):
             pct = max(0.0, min(1.0, it["pct"]))
             if isinstance(self.game, NormalGame):
                 verdict = "Win" if pct == 1.0 else ("Draw" if pct == 0.5 else "Loss")
@@ -1597,11 +1719,15 @@ class GamePage(EndfieldPage):
             item = QListWidgetItem(f"{move_text(it['move'])}  {verdict}  {t(reason_en, reason_zh)}")
             item.setData(Qt.UserRole, it["move"])
             self.analysis_list.addItem(item)
+            if it["move"] == self.board.highlight:
+                highlighted_row = idx
+        if highlighted_row is not None:
+            self.analysis_list.setCurrentRow(highlighted_row)
 
     def on_analysis_clicked(self, item):
         move = item.data(Qt.UserRole)
         if move is not None:
-            self.board.flash(move)
+            self.board.set_highlight(move)
 
     # -- result ------------------------------------------------------------
 
