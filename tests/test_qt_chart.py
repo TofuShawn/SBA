@@ -56,6 +56,56 @@ def _mouse(event_type, pos, button=Qt.NoButton, buttons=Qt.NoButton):
     return QMouseEvent(event_type, pos, pos, button, buttons, Qt.NoModifier)
 
 
+def test_chart_mutations_request_repaints():
+    """Series/axis edits must schedule a view repaint like QChartView did."""
+    _qapp()
+    view, line, dot = _view()
+    x_axis = view._x_axis()
+    y_axis = view._y_axis()
+    calls = []
+    view.update = lambda *a, **k: calls.append(1)  # instance shadow of QWidget.update
+
+    chart = view._chart
+    before = chart._revision
+    line.append(1, 51)
+    dot.append(1, 51)
+    x_axis.setRange(0, 40)
+    y_axis.setTickCount(6)
+    assert chart._revision > before
+    assert len(calls) >= 4
+
+    calls.clear()
+    x_axis.setRange(0, 40)  # unchanged range is a no-op
+    assert calls == []
+    line.clear()
+    assert len(calls) == 1
+
+
+def test_chart_layout_reserves_rows_for_titles_and_labels():
+    """Axis titles and tick labels get separate rows — no overlap at the
+    sizes the game page actually gives the chart."""
+    _qapp()
+    chart = Chart()
+    xs = ValueAxis()
+    xs.setRange(0, 30)
+    xs.setTickCount(11)
+    xs.setTitleText("Step")
+    ys = ValueAxis()
+    ys.setRange(0, 100)
+    ys.setTitleText("%")
+    chart.addAxis(xs, Qt.AlignBottom)
+    chart.addAxis(ys, Qt.AlignLeft)
+    view = ChartView(chart)
+    view.resize(340, 200)
+    plot, geom = view._layout()
+    # bottom: tick-label row + title row + gaps stay below the plot
+    assert 200 - plot.bottom() >= 5 + 2 * geom.label_h + 3
+    # left: rotated y title strip + widest y label stay left of the plot
+    assert plot.left() >= 4 + geom.label_h + 4 + geom.metrics.horizontalAdvance("100") + 6
+    # top: half a tick label fits above the plot so "100" is never clipped
+    assert plot.top() >= geom.label_h / 2
+
+
 def test_chart_paints_series_and_axes():
     _qapp()
     view, _line, _dot = _view()

@@ -7,7 +7,15 @@ QtCharts ships only in ``pyside6-addons``, which drags in QtWebEngine and
 friends (~650 MB on disk) for one small line plot. These classes preserve
 the small ``QChart`` / ``QLineSeries`` / ``QScatterSeries`` / ``QValueAxis``
 surface that ``ui.qt_game`` uses and paint the chart directly with QPainter.
+
+Like the QtCharts classes they replace, mutating a series or axis notifies
+every attached view so the chart repaints on its own after data or range
+changes (including the end-of-game range animation).
 """
+
+import contextlib
+import weakref
+from collections import namedtuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
@@ -15,8 +23,23 @@ from PySide6.QtWidgets import QWidget
 
 from ui import qtui
 
+# Layout snapshot shared by paintEvent / hit testing:
+# plot rect, label font, its metrics, axis titles and one label row height.
+_Geom = namedtuple("_Geom", "font metrics label_h x_title y_title")
 
-class LineSeries:
+
+class _Notifier:
+    """Lets a series/axis tell its chart that it changed."""
+
+    _on_change = None
+
+    def _notify(self):
+        cb = self._on_change
+        if cb is not None:
+            cb()
+
+
+class LineSeries(_Notifier):
     """Polyline series: name, pen, points, append/clear."""
 
     def __init__(self, name=""):
@@ -34,24 +57,29 @@ class LineSeries:
 
     def clear(self):
         self._points.clear()
+        self._notify()
 
     def append(self, x, y):
         self._points.append((float(x), float(y)))
+        self._notify()
 
     def points(self):
         return list(self._points)
 
     def setPen(self, pen):
         self._pen = QPen(pen)
+        self._notify()
 
     def pen(self):
         return QPen(self._pen)
 
     def setColor(self, color):
         self._pen.setColor(QColor(color))
+        self._notify()
 
     def setPointsVisible(self, visible):
         self._points_visible = bool(visible)
+        self._notify()
 
     def pointsVisible(self):
         return self._points_visible
@@ -63,7 +91,7 @@ class LineSeries:
         return self._interactive
 
 
-class ScatterSeries:
+class ScatterSeries(_Notifier):
     """Point-marker series: colour, border colour and marker size/shape."""
 
     MarkerShapeRectangle = "rectangle"
@@ -86,33 +114,39 @@ class ScatterSeries:
 
     def clear(self):
         self._points.clear()
+        self._notify()
 
     def append(self, x, y):
         self._points.append((float(x), float(y)))
+        self._notify()
 
     def points(self):
         return list(self._points)
 
     def setColor(self, color):
         self._color = QColor(color)
+        self._notify()
 
     def color(self):
         return self._color
 
     def setBorderColor(self, color):
         self._border_color = QColor(color)
+        self._notify()
 
     def borderColor(self):
         return self._border_color
 
     def setMarkerSize(self, size):
         self._marker_size = float(size)
+        self._notify()
 
     def markerSize(self):
         return self._marker_size
 
     def setMarkerShape(self, shape):
         self._shape = shape
+        self._notify()
 
     def markerShape(self):
         return self._shape
@@ -124,7 +158,7 @@ class ScatterSeries:
         return self._interactive
 
 
-class ValueAxis:
+class ValueAxis(_Notifier):
     """Numeric axis: range, tick count, title, label format and pens."""
 
     def __init__(self):
@@ -139,8 +173,11 @@ class ValueAxis:
         self._grid_pen = QPen(QColor("#888888"))
 
     def setRange(self, lo, hi):
-        self._min = float(lo)
-        self._max = float(hi)
+        lo, hi = float(lo), float(hi)
+        if lo == self._min and hi == self._max:
+            return
+        self._min, self._max = lo, hi
+        self._notify()
 
     def min(self):
         return self._min
@@ -149,43 +186,53 @@ class ValueAxis:
         return self._max
 
     def setTickCount(self, count):
-        self._tick_count = int(count)
+        count = int(count)
+        if count == self._tick_count:
+            return
+        self._tick_count = count
+        self._notify()
 
     def tickCount(self):
         return self._tick_count
 
     def setTitleText(self, title):
         self._title = title
+        self._notify()
 
     def titleText(self):
         return self._title
 
     def setLabelFormat(self, fmt):
         self._label_format = fmt
+        self._notify()
 
     def labelFormat(self):
         return self._label_format
 
     def setLabelsColor(self, color):
         self._labels_color = QColor(color)
+        self._notify()
 
     def labelsColor(self):
         return QColor(self._labels_color)
 
     def setTitleBrush(self, brush):
         self._title_brush = QBrush(brush)
+        self._notify()
 
     def titleBrush(self):
         return QBrush(self._title_brush)
 
     def setLinePen(self, pen):
         self._line_pen = QPen(pen)
+        self._notify()
 
     def linePen(self):
         return QPen(self._line_pen)
 
     def setGridLinePen(self, pen):
         self._grid_pen = QPen(pen)
+        self._notify()
 
     def gridLinePen(self):
         return QPen(self._grid_pen)
@@ -213,6 +260,24 @@ class Chart:
         self._axes = []
         self._background_visible = True
         self._animation = self.NoAnimation
+        self._views = []  # weakrefs to attached ChartView widgets
+        self._revision = 0
+
+    def _attach(self, widget):
+        self._views.append(weakref.ref(widget))
+
+    def _changed(self):
+        """Invalidate every attached view (called by series/axis mutations)."""
+        self._revision += 1
+        live = []
+        for ref in self._views:
+            view = ref()
+            if view is None:
+                continue
+            live.append(ref)
+            with contextlib.suppress(RuntimeError):  # C++ object already deleted
+                view.update()
+        self._views = live
 
     def setAnimationOptions(self, options):
         self._animation = options
@@ -222,15 +287,22 @@ class Chart:
 
     def setBackgroundVisible(self, visible):
         self._background_visible = bool(visible)
+        self._changed()
 
     def addSeries(self, series):
+        if series in self._series:
+            return
+        series._on_change = self._changed
         self._series.append(series)
+        self._changed()
 
     def series(self):
         return list(self._series)
 
     def addAxis(self, axis, alignment):
+        axis._on_change = self._changed
         self._axes.append((axis, alignment))
+        self._changed()
 
     def axis_at(self, edge):
         for axis, alignment in self._axes:
@@ -251,8 +323,15 @@ class ChartView(QWidget):
         self._background_brush = None
         self._hover = None
         self._tooltip_formatter = None
+        self._font_key = None
+        self._label_font = QFont(self.font())
+        self._fm = QFontMetrics(self._label_font)
+        # every paint fills the whole widget (opaque background + frame), so
+        # hover repaints never need the parent page to repaint underneath
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setMouseTracking(True)
         self.setMinimumHeight(120)
+        chart._attach(self)
 
     def setRenderHint(self, hint, on=True):
         self._antialias = bool(on)
@@ -268,17 +347,56 @@ class ChartView(QWidget):
         return self
 
     def drawBackground(self, painter, rect):
-        if self._background_brush is not None:
-            painter.fillRect(self.rect(), self._background_brush)
+        brush = self._background_brush
+        if brush is None or brush == Qt.NoBrush:
+            return
+        painter.fillRect(self.rect(), brush)
 
     # ------------------------------------------------------------ geometry
 
-    def _plot_rect(self):
+    def _label_font_and_metrics(self):
+        base = self.font()
+        key = (base.key(), base.pixelSize(), base.pointSizeF())
+        if key != self._font_key:
+            font = QFont(base)
+            if font.pointSizeF() > 0:
+                font.setPointSizeF(max(7.5, font.pointSizeF() - 1.5))
+            elif font.pixelSize() > 0:
+                font.setPixelSize(max(10, int(round(font.pixelSize() * 0.8))))
+            self._label_font = font
+            self._fm = QFontMetrics(font)
+            self._font_key = key
+        return self._label_font, self._fm
+
+    def _layout(self):
+        """Compute the plot rect from the font metrics so tick labels and
+        axis titles each get their own row and never overlap."""
+        font, fm = self._label_font_and_metrics()
+        lab_h = fm.height()
+        x_axis, y_axis = self._x_axis(), self._y_axis()
+        x_title = x_axis.titleText() if x_axis is not None else ""
+        y_title = y_axis.titleText() if y_axis is not None else ""
+        y_lab_w = 0.0
+        if y_axis is not None:
+            for v in self._tick_values(y_axis):
+                y_lab_w = max(y_lab_w, fm.horizontalAdvance(self._format_tick(y_axis, v)))
+        last_w = 0.0
+        if x_axis is not None:
+            vals = self._tick_values(x_axis)
+            if vals:
+                last_w = fm.horizontalAdvance(self._format_tick(x_axis, vals[-1]))
+        left = 4.0 + ((lab_h + 4.0) if y_title else 0.0) + y_lab_w + 6.0
+        top = max(6.0, lab_h / 2.0 + 4.0)
+        right = max(10.0, last_w / 2.0 + 6.0)
+        bottom = 5.0 + lab_h + ((3.0 + lab_h) if x_title else 0.0) + 4.0
         w, h = max(1, self.width()), max(1, self.height())
-        left = 48 if w >= 220 else 34
-        top = 14
-        bottom = 30 if h >= 140 else 20
-        return QRectF(left, top, max(1.0, w - left - 12), max(1.0, h - top - bottom))
+        left = min(left, max(0.0, w - right - 8.0))
+        bottom = min(bottom, max(0.0, h - top - 8.0))
+        plot = QRectF(left, top, max(1.0, w - left - right), max(1.0, h - top - bottom))
+        return plot, _Geom(font, fm, lab_h, x_title, y_title)
+
+    def _plot_rect(self):
+        return self._layout()[0]
 
     def _x_axis(self):
         return self._chart.axis_at(Qt.AlignBottom)
@@ -315,24 +433,21 @@ class ChartView(QWidget):
         except (TypeError, ValueError):
             return str(round(value, 2))
 
-    def _label_font(self):
-        font = QFont(self.font())
-        if font.pointSizeF() > 0:
-            font.setPointSizeF(max(7.0, font.pointSizeF() - 1.5))
-        return font
-
     # -------------------------------------------------------------- paint
 
     def paintEvent(self, event):
         p = QPainter(self)
+        # opaque base under everything so transparent brushes/subclasses
+        # still cover the full widget rect
+        p.fillRect(self.rect(), QColor(qtui.PAL["chart_base"]))
         self.drawBackground(p, self.rect())
         if self._antialias:
             p.setRenderHint(QPainter.Antialiasing, True)
-        plot = self._plot_rect()
+        plot, geom = self._layout()
         self._paint_grid(p, plot)
-        self._paint_axes(p, plot)
+        self._paint_axes(p, plot, geom)
         self._paint_series(p, plot)
-        self._paint_hover(p, plot)
+        self._paint_hover(p, plot, geom)
         p.end()
 
     def _paint_grid(self, p, plot):
@@ -357,58 +472,59 @@ class ChartView(QWidget):
                 p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
         p.restore()
 
-    def _paint_axes(self, p, plot):
-        p.setFont(self._label_font())
-        metrics = QFontMetrics(p.font())
+    def _paint_axes(self, p, plot, geom):
+        p.setFont(geom.font)
         x_axis, y_axis = self._x_axis(), self._y_axis()
         if x_axis is not None:
             p.setPen(QPen(x_axis.linePen()))
             p.drawLine(plot.bottomLeft(), plot.bottomRight())
-            self._paint_x_labels(p, plot, x_axis, metrics)
+            self._paint_x_labels(p, plot, x_axis, geom)
         if y_axis is not None:
             p.setPen(QPen(y_axis.linePen()))
             p.drawLine(plot.bottomLeft(), plot.topLeft())
-            self._paint_y_labels(p, plot, y_axis, metrics)
+            self._paint_y_labels(p, plot, y_axis, geom)
 
-    def _paint_x_labels(self, p, plot, axis, metrics):
+    def _paint_x_labels(self, p, plot, axis, geom):
+        fm = geom.metrics
         p.setPen(QPen(axis.labelsColor()))
+        top = plot.bottom() + 5.0
         for v in self._tick_values(axis):
             text = self._format_tick(axis, v)
             x = self._map_point(v, 0.0, plot).x()
-            w = metrics.horizontalAdvance(text)
-            p.drawText(
-                QPointF(x - w / 2.0, plot.bottom() + 4 + metrics.ascent()),
-                text,
-            )
-        title = axis.titleText()
-        if title:
+            w = fm.horizontalAdvance(text)
+            rect = QRectF(x - w / 2.0, top, w, geom.label_h)
+            p.drawText(rect, Qt.AlignHCenter | Qt.AlignVCenter, text)
+        if geom.x_title:
             p.setPen(QPen(axis.titleBrush().color()))
-            self._paint_axis_title(p, plot, axis, metrics, title)
+            rect = QRectF(plot.left(), top + geom.label_h + 2.0, plot.width(), geom.label_h)
+            p.drawText(rect, Qt.AlignHCenter | Qt.AlignVCenter, geom.x_title)
 
-    def _paint_axis_title(self, p, plot, axis, metrics, title):
-        w = metrics.horizontalAdvance(title)
-        x = plot.center().x() - w / 2.0
-        y = self.height() - 3
-        p.drawText(QPointF(x, y), title)
-
-    def _paint_y_labels(self, p, plot, axis, metrics):
+    def _paint_y_labels(self, p, plot, axis, geom):
+        fm = geom.metrics
         p.setPen(QPen(axis.labelsColor()))
         for v in self._tick_values(axis):
             text = self._format_tick(axis, v)
             y = self._map_point(0.0, v, plot).y()
-            w = metrics.horizontalAdvance(text)
-            p.drawText(
-                QPointF(plot.left() - 6 - w, y + metrics.ascent() / 2.0 - 1),
-                text,
-            )
-        title = axis.titleText()
-        if title:
+            w = fm.horizontalAdvance(text)
+            rect = QRectF(plot.left() - 6.0 - w, y - geom.label_h / 2.0, w, geom.label_h)
+            p.drawText(rect, Qt.AlignRight | Qt.AlignVCenter, text)
+        if geom.y_title:
+            # rotated along the left edge, centred on the plot (QtCharts style)
             p.setPen(QPen(axis.titleBrush().color()))
-            p.drawText(QPointF(4, plot.top() + metrics.ascent()), title)
+            p.save()
+            p.translate(4.0 + geom.label_h / 2.0, plot.center().y())
+            p.rotate(-90.0)
+            p.drawText(
+                QRectF(-plot.height() / 2.0, -geom.label_h / 2.0, plot.height(), geom.label_h),
+                Qt.AlignCenter,
+                geom.y_title,
+            )
+            p.restore()
 
     def _paint_series(self, p, plot):
         p.save()
-        p.setClipRect(plot)
+        # 1px slack keeps a centred pen on y=0 / y=max from being half-clipped
+        p.setClipRect(plot.adjusted(-1.0, -1.0, 1.0, 1.0))
         for series in self._chart.series():
             if isinstance(series, LineSeries):
                 self._paint_line(p, plot, series)
@@ -465,7 +581,7 @@ class ChartView(QWidget):
             return self._tooltip_formatter(x, y)
         return f"#{int(round(x))}  {y:.1f}%"
 
-    def _paint_hover(self, p, plot):
+    def _paint_hover(self, p, plot, geom):
         if self._hover is None:
             return
         _, x, y, wp = self._hover
@@ -479,21 +595,23 @@ class ChartView(QWidget):
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QColor(qtui.PAL["hist_dot"]), 2))
         p.drawEllipse(wp, 5.0, 5.0)
-        self._paint_tooltip(p, wp, self._hover_text(x, y))
+        self._paint_tooltip(p, wp, self._hover_text(x, y), geom)
 
-    def _paint_tooltip(self, p, anchor, text):
+    def _paint_tooltip(self, p, anchor, text, geom):
         if not text:
             return
-        metrics = QFontMetrics(self.font())
-        w = metrics.horizontalAdvance(text) + 12
-        h = metrics.height() + 6
+        p.setFont(geom.font)
+        fm = geom.metrics
+        w = fm.horizontalAdvance(text) + 12
+        h = geom.label_h + 6
         x = anchor.x() + 10
         if x + w > self.width() - 4:
             x = anchor.x() - 10 - w
-        x = max(4.0, x)
+        x = max(4.0, min(x, max(4.0, self.width() - 4.0 - w)))
         y = anchor.y() - h - 8
         if y < 4:
             y = anchor.y() + 8
+        y = min(y, max(4.0, self.height() - 4.0 - h))
         rect = QRectF(x, y, w, h)
         p.setPen(QPen(QColor(qtui.PAL["chart_grid"]), 1))
         p.setBrush(QBrush(QColor(qtui.PAL["chart_base"])))
