@@ -195,10 +195,6 @@ TASKS = {
         lambda a: crate_task("sba-core", ["clippy", "--release", "--", "-D", "warnings"]),
     ),
     "cgate": ("C warnings gate (-Wall -Wextra -Werror, mirrors CI)", lambda a: wsl_gcc_check()),
-    "bench-selfplay": (
-        "self-play A/B: mp.Pool path vs rust exe (pos/s, speedup)",
-        lambda a: venv(["src/tools/bench_selfplay.py", *a]),
-    ),
     "coverage": (
         "pytest with coverage; the floor lives in pyproject [tool.coverage.report]",
         lambda a: venv(["-m", "pytest", "tests", "-q", "--cov", *a]),

@@ -73,8 +73,8 @@ D76–D79）。GitHub Releases 預建置的 Windows／Linux 發行包已內附
 `bin/sba_debug[.exe]`（執行需具備 Vulkan 驅動）；從原始碼建置請跑
 `cargo build --release -p sba-core --bin sba_debug`（無 GPU 環境請改加
 `--no-default-features --features cpu`）。僅在需要**訓練／評估**
-（`--train-az`／`--eval-az`）或未建置 `sba_debug` 時使用 Python 後備，才需安裝
-`torch`；這兩條路徑同時需要 `requirements-train.txt` 的訓練附加套件
+（`--train-az`／`--eval-az`）時才需安裝 `torch`（D94 起 Python 推論後備已退役，
+對弈與熱力圖永不匯入 torch）；訓練同時需要 `requirements-train.txt` 的訓練附加套件
 （`numpy`／`safetensors`）：
 
 ```bash
@@ -92,7 +92,7 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md)（繁體）。
 
 `python dev.py` 是任務入口（build / test / test-rust /
-lint / format / clippy / clippy-core / cgate / bench-selfplay / self-test）；
+lint / format / clippy / clippy-core / cgate / self-test）；
 分支模型與環境需求見 [`docs/development.md`](docs/development.md)，貢獻與 PR
 規範見 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
@@ -177,9 +177,8 @@ python sba.py --eval-az --games 30 --sims 200
 
 訓練選項：`--ckpt-every 25`（每 N 局存一次 checkpoint）、
 `--dirichlet-eps 0.25`（根節點探索噪聲，0 停用）、`--lr 1e-3`（線性退火到 1/5）、
-`--workers 8`（多進程自對弈，每個 worker 一份 GPU 模型副本）、
-`--selfplay-engine auto|rust|python`（自對弈來源：Rust exe／Python mp.Pool；
-Stage 1 強制走原生 `sba_selfplay --mode pure-mcts` — D74）、`--selfplay-procs N`（K 個 exe 進程分攤對局）、
+`--workers 8`（`sba_selfplay` 內的自對弈遊戲執行緒數）、
+`--selfplay-engine auto|rust`（僅走原生 `sba_selfplay` — D74/D94：Python mp.Pool 自對弈路徑已退役）、`--selfplay-procs N`（K 個 exe 進程分攤對局）、
 `--csv`（訓練曲線 CSV——每局一行：loss / LR / temp / eval 勝敗和 / checkpoint，
 預設 `<model>.csv`；新 run 覆寫、resume 續寫）、
 `--channels 128`、`--blocks 5`。自對弈前段 temp 從 1.0 線性退到 0.05，
@@ -226,8 +225,7 @@ LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RA
   |   src/analysis/analysis.py  助手 + 勝率               |
   +---------+--------------------------------------------+
             |
-            |  優先走 rustinfer（具 .safetensors + sba_debug 時免 torch），
-            |  其餘情境（訓練／後備）才 lazy import torch
+            |  rustinfer（原生對弈／熱力圖，免 torch — D94）
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
@@ -325,10 +323,10 @@ Phase A 對齊紀錄（D57）：Python wave 搜尋 1:1 移植進 `search.rs`；l
 parity 200/200 top-1（100%）/ KL 0.0000——200 局全部位元組級相等訪問向量；
 批次填充 0.894（每派發約 229 行）。剩餘吞吐差距為後端限制：burn/cubecl 前向
 在 RDNA3 Vulkan 上每 229 行批約 37 ms，torch/ROCm-HIP 每 256 行批 2.84 ms
-（約 13 倍 kernel 差），多 queue 流水線在本機的天花板約 1.4x。重測：
-`python dev.py bench-selfplay` 與 `python src/tools/parity_search.py`；
-詳見 docs/decisions.md D57。Python wave 搜尋參考已凍結為 golden 向量
-（`tests/golden/`）——Python 實作未來退場後，對齊錨仍在。改用預設的原生 Vulkan
+（約 13 倍 kernel 差），多 queue 流水線在本機的天花板約 1.4x（詳見
+docs/decisions.md D57）。一次性 A/B 量測腳本（`bench_selfplay.py`、
+`parity_search.py`）已隨 D94 退役；Python wave 搜尋參考以 golden 向量凍存於
+`tests/golden/`——Python 實作退場後對齊錨仍在。改用預設的原生 Vulkan
 後端後（D76–D78），RX 7900 XTX 上 `batch-256` 降至 `4.48 ms`、
 `search sims=800` 降至 `16.13 ms`，`sba_selfplay`（16 局 × 800 sims × 8
 threads）由 `106.25 s` 降至 `14.61 s`（`7.27×`，8 局探針 `7.5 → 46.2 pos/s`）。

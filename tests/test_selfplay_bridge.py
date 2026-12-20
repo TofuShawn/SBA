@@ -296,8 +296,8 @@ def test_run_round_spawns_argv_list(tmp_path):
         "--temp-end": "1.000000",
         "--temp-min": "0.050000",
     }
-    # the argv IS the shared builder's output (bench_selfplay's probe spawns
-    # the exact same list — one flag contract, no mirror to drift)
+    # the argv IS the shared builder's output (the retired bench_selfplay
+    # probe spawned the exact same list — one flag contract, no mirror to drift)
     assert cmd == ["fake-exe", *rustselfplay.build_round_cmd(rargs)]
     assert proc.kwargs["stdout"] is subprocess.PIPE
     assert proc.kwargs["stderr"] is subprocess.PIPE
@@ -371,15 +371,22 @@ def test_rustselfplay_never_imports_alphazero():
 # -----------------------------------------------------------------------
 
 
-def test_resolve_engine_auto(monkeypatch):
+def test_resolve_engine_is_native_only(monkeypatch):
+    """D94: self-play is native-only — auto/rust resolve the exe (None when
+    missing) and 'python' is rejected loudly instead of falling back."""
     monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: "/x/sba_selfplay.exe")
     assert rustselfplay.resolve_engine("auto", None) == ("rust", "/x/sba_selfplay.exe")
     assert rustselfplay.resolve_engine("auto", "/given") == ("rust", "/given")
     assert rustselfplay.resolve_engine("rust", None) == ("rust", "/x/sba_selfplay.exe")
     monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: None)
-    assert rustselfplay.resolve_engine("auto", None) == ("python", None)
-    assert rustselfplay.resolve_engine("python", None) == ("python", None)
+    assert rustselfplay.resolve_engine("auto", None) == ("rust", None)
     assert rustselfplay.resolve_engine("rust", "/explicit") == ("rust", "/explicit")
+    try:
+        rustselfplay.resolve_engine("python", None)
+    except ValueError as exc:
+        assert "retired" in str(exc)
+    else:  # pragma: no cover - the old fallback must not silently return
+        raise AssertionError("python self-play engine must be rejected")
 
 
 def test_find_exe_explicit_and_env(tmp_path, monkeypatch):

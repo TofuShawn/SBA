@@ -105,9 +105,10 @@ Vulkan enabled by default, D76–D79) as long as
 bundle `bin/sba_debug[.exe]` (requires a Vulkan-capable driver); when building
 from source, run `cargo build --release -p sba-core --bin sba_debug` (add
 `--no-default-features --features cpu` on GPU-less hosts). `torch` is only
-needed to **train or evaluate** (`--train-az` / `--eval-az`), or to fall back to
-Python inference when `sba_debug` is absent; both paths also need the training
-extras (`numpy`, `safetensors`) from `requirements-train.txt`:
+needed to **train or evaluate** (`--train-az` / `--eval-az`) — runtime play and
+priors never import it (D94: the Python inference fallback retired); training
+also needs the training extras (`numpy`, `safetensors`) from
+`requirements-train.txt`:
 
 ```bash
 pip install -r requirements-train.txt
@@ -125,8 +126,7 @@ below; a from-zero tutorial lives at
 [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) (Traditional).
 
 Working on the repo? `python dev.py` is the task runner (build / test /
-test-rust / lint / format / clippy / clippy-core / cgate / bench-selfplay /
-self-test); the branch model and prerequisites live in
+test-rust / lint / format / clippy / clippy-core / cgate / self-test); the branch model and prerequisites live in
 [`docs/development.md`](docs/development.md), and PR/licensing guidelines are
 in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
@@ -215,10 +215,10 @@ python sba.py --eval-az --games 30 --sims 200
 
 Training extras: `--ckpt-every 25` (checkpoint every N games),
 `--dirichlet-eps 0.25` (root exploration noise, 0 disables), `--lr 1e-3`
-(linear annealing to 1/5), `--workers 8` (multiprocess self-play, one GPU
-model copy per worker), `--selfplay-engine auto|rust|python`
-(self-play source: Rust exe / Python mp.Pool; Stage 1 requires native
-`sba_selfplay --mode pure-mcts` — D74), `--selfplay-procs N` (K exe processes splitting the
+(linear annealing to 1/5), `--workers 8` (self-play game threads inside
+`selfplay`), `--selfplay-engine auto|rust` (native `sba_selfplay` only —
+D74/D94: the Python mp.Pool self-play path retired), `--selfplay-procs N`
+(K exe processes splitting the
 games), `--csv` (training-curve CSV — one row per game: loss / LR / temp /
 eval result / checkpoint; defaults to `<model>.csv`; new runs overwrite,
 resume appends), `--channels 128`, `--blocks 5`. Self-play temp anneals
@@ -269,8 +269,7 @@ temp directory** (the same path guard covers config saves).
   |   src/analysis/analysis.py  assistant + win rates    |
   +---------+--------------------------------------------+
             |
-            |  rustinfer (torch-free when .safetensors + sba_debug exist),
-            |  or lazy torch import (training & fallback)
+            |  rustinfer (native play/priors; torch-free, D94)
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
@@ -378,11 +377,10 @@ visit vectors on all 200 positions; batch fill 0.894 (~229 rows per
 dispatch). The remaining throughput gap is backend-bound: the burn/cubecl
 forward costs ~37 ms per 229-row batch on RDNA3 Vulkan vs torch/ROCm-HIP's
 2.84 ms per 256-row batch (≈13x kernel gap), so even a multi-queue pipeline
-caps at ≈1.4x on this hardware. Re-measure: `python dev.py bench-selfplay`
-and `python src/tools/parity_search.py`; details in docs/decisions.md D57.
-The Python wave-search reference is frozen as golden vectors
-(`tests/golden/`) — the parity anchor survives any future retirement of the
-Python implementation. On RX 7900 XTX the native Vulkan backend (default since
+caps at ≈1.4x on this hardware (details in docs/decisions.md D57). The one-off
+A/B harnesses (`bench_selfplay.py`, `parity_search.py`) retired with D94; the
+Python wave-search reference lives on as frozen golden vectors (`tests/golden/`)
+— the parity anchor survives the retirement of the Python implementation. On RX 7900 XTX the native Vulkan backend (default since
 D78; D76–D77) removes that `burn/wgpu` bottleneck: `batch-256` dropped to
 `4.48 ms`, `search sims=800` to `16.13 ms`, and `sba_selfplay` (`16` games ×
 `800` sims × `8` threads) improved from `106.25 s` to `14.61 s` (`7.27×`,

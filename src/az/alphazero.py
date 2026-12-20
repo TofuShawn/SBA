@@ -1,35 +1,27 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""AlphaZero-style neural-guided MCTS for Tic Tac Toe.
+"""AlphaZero training (PyTorch) for Tic Tac Toe — Ultimate only at runtime.
 
-Self-contained: works with any game object exposing the SBA.py interface
-(NormalGame / UltimateGame): board/micro+macro, legal_moves(), is_over(),
-result(), clone(), make_move(...), current.
+Training-only module: self-play data comes from the native `sba_selfplay` exe
+(D74/D94); the Python mp.Pool self-play loop and the Python neural search
+retired with the removal project. Runtime inference for play/priors lives in
+`engines.ai` -> `az.rustinfer` (native sba_debug serve); torch is never needed
+to play. What remains here is the network definition (AZNet), the replay /
+optimizer loop, D4 augmentation, the eval gauge and the safetensors checkpoint
+I/O shared with the Rust runtime.
 
-The CLI trains/evaluates the Ultimate model (recommended — Normal Tic Tac
-Toe is a solved game); the train()/load_model() functions also accept
-'normal' and will use models/az_normal.safetensors:
-
-    python alphazero.py train --games 400 --sims 80
-
-Evaluation vs random:
-    python alphazero.py eval --games 30 --sims 200
+CLI:
+    python src/az/alphazero.py train --games 400 --sims 80
+    python src/az/alphazero.py eval --games 30 --sims 200
 
 Models are saved to ./models/az_<game>.safetensors
-
-Maintenance notes:
-- The CLI targets Ultimate (decision D4); Normal support is kept in the
-  library functions only, for experimentation on a solved game.
-- Without a trained model in models/, the engine falls back to MCTS.
 """
 
 import argparse
 from collections import deque
 import csv
-import math
 import os
-import queue
 import random
 import shutil
 import sys
@@ -63,19 +55,15 @@ from dataclasses import dataclass, replace
 
 import config
 from config import (
-    DEFAULT_BATCH_SIZE,
     DEFAULT_C_PUCT,
     DEFAULT_DIRICHLET_EPS,
     DEFAULT_EVAL_AZ_SIMS,
     DEFAULT_EVAL_OPENING_PLIES,
     DEFAULT_EVAL_SIMS,
     DEFAULT_TEMP_MOVES,
-    MIN_VISIT_DIVISOR,
-    MIN_VISIT_FLOOR,
     TEMP_MIN,
     VALUE_TARGETS,
     normalize_value_target,
-    sampling_temp,
     temp_at_game,
     writable_path,
 )
@@ -107,13 +95,6 @@ def size_of(game):
     return 3 if is_normal(game) else 9
 
 
-def move_index(game, move):
-    if is_normal(game):
-        return move
-    m, i = move
-    return m * 9 + i
-
-
 def encode(game):
     """Return tensor [4, size, size]:
     plane 0 = X marks, plane 1 = O marks, plane 2 = turn (1.0 if X to move),
@@ -140,15 +121,6 @@ def apply_move(game, move):
         game.make_move(move)
     else:
         game.make_move(*move)
-
-
-def terminal_value(game):
-    # Value from the perspective of the player who would move next: at a
-    # game-over state that player is always the loser, so a win is -1.0 and a
-    # draw is 0.0 (matches the network's current-player value convention).
-    if game.result() == "D":
-        return 0.0
-    return -1.0
 
 
 # ---------------------------------------------------------------
@@ -197,84 +169,7 @@ class AZNet(nn.Module):
         return p, torch.tanh(self.val_fc2(v))
 
 
-# ---------------------------------------------------------------
-# Neural-guided MCTS
-# ---------------------------------------------------------------
-
-VIRTUAL_LOSS = 2.0  # applied during batched selection so parallel workers diverge
-BATCH_SIZE = DEFAULT_BATCH_SIZE  # default leaf-parallel batch size for network inference
 DIRICHLET_EPS = DEFAULT_DIRICHLET_EPS  # root-prior noise weight in self-play (standard AZ value)
-
-
-class SearchNode:
-    """Node with plain-MCTS style incremental expansion and UCB exploration.
-
-    Children are created one at a time (untried list) and unvisited children
-    always win selection, which gives much stronger exploration than expanding
-    every child at once -- important for Ultimate's wide branching factor.
-    q is stored from the perspective of the player to move at this state.
-    """
-
-    __slots__ = (
-        "state",
-        "move",
-        "children",
-        "visits",
-        "wins",
-        "q",
-        "untried",
-        "priors",
-        "v_visits",
-        "v_wins",
-    )
-
-    def __init__(self, state, move):
-        self.state = state
-        self.move = move
-        self.children = []
-        self.visits = 0
-        self.wins = 0.0
-        self.q = 0.0
-        # Order never matters here: children are chosen via best_child(), and
-        # expansion iterates untried in place, so no shuffle is needed.
-        self.untried = state.legal_moves() if not state.is_over() else []
-        self.priors = None  # {move: prior} filled once by the policy head
-        self.v_visits = 0  # virtual statistics for batched (leaf-parallel) search
-        self.v_wins = 0.0
-
-    def best_child(self, c_puct):
-        # AlphaZero PUCT: Q(s,a) + c_puct * P(s,a) * sqrt(sum_b N(s,b)) / (1 + N(s,a)).
-        # The numerator sqrt(sum of sibling visits) equals sqrt(visits to this node).
-        sqrt_parent = math.sqrt(self.visits + self.v_visits)
-        best, best_val = None, -math.inf
-        for child in self.children:
-            visits = child.visits + child.v_visits
-            if visits == 0:
-                uct = math.inf
-            else:
-                prior = self.priors.get(child.move, 1.0) if self.priors else 1.0
-                q = (child.wins + child.v_wins) / visits
-                uct = -q + c_puct * prior * sqrt_parent / (1.0 + visits)
-            if uct > best_val:
-                best, best_val = child, uct
-        return best
-
-
-def _legal_priors(probs, state, moves):
-    """Slice ``probs`` to ``moves`` and renormalize over legal moves.
-
-    Falls back to uniform 1/len(moves) when the legal probability sum is
-    non-positive or non-finite, matching ``tree.rs::expand_with_priors``.
-    """
-    n = len(moves)
-    if n == 0:
-        return []
-    raw = [float(probs[move_index(state, m)]) for m in moves]
-    total = sum(raw)
-    if total > 0.0 and math.isfinite(total):
-        inv = 1.0 / total
-        return [p * inv for p in raw]
-    return [1.0 / n] * n
 
 
 def _macro_won_mask(blk):
@@ -290,8 +185,9 @@ def _macro_won_mask(blk):
 def legal_mask_from_states(states):
     """Derive exact legal-move bool mask [B, size*size] from [B, 4, size, size].
 
-    Output indices match ``move_index(game, move)``: cell index ``0..8`` for
-    Normal (3x3) and macro-major ``m * 9 + i`` for Ultimate (9x9).
+    Output indices match the macro-major move index (m * 9 + i) for Ultimate
+    (9x9) and cell index 0..8 for Normal (3x3). Used by the masked policy loss
+    in _optimize_step (the Rust search owns its own legal mask).
     """
     bsz, _ch, h, _w = states.shape
     if h == 3:
@@ -309,198 +205,6 @@ def legal_mask_from_states(states):
         has_active, active_blk, open_macro.view(bsz, 9, 1, 1).expand_as(x_blk)
     )
     return (empty_blk & allowed_blk).reshape(bsz, 81)
-
-
-@torch.no_grad()
-def mcts_search(
-    game,
-    model,
-    budget,
-    c_puct=1.5,
-    batch_size=BATCH_SIZE,
-    dirichlet_alpha=None,
-    dirichlet_eps=DIRICHLET_EPS,
-):
-    """Neural-guided MCTS with leaf-parallel batched inference (standard AZ).
-
-    Every node is expanded in full (all children created with priors) on its
-    first visit, so selection always descends to an unexpanded leaf. Up to
-    ``batch_size`` leaves are selected per round (virtual loss keeps parallel
-    workers on different branches) and evaluated with one batched network call,
-    cutting per-iteration kernel-launch overhead on ROCm/CUDA.
-
-    Returns (root SearchNode, {move: visit_count}).
-
-    ``dirichlet_alpha`` adds exploration noise to the root's priors on its
-    first expansion: pass ``'auto'`` for 10/len(moves) (standard AZ scaling)
-    or a float for a fixed concentration; None (default) means no noise.
-
-    The leaf value is the pure network's (D58, the recipe the exe trains
-    on) — the heuristic-rollout blend retired with the Python MCTS stack.
-    """
-    model.eval()  # inference: BatchNorm must use running stats, not batch stats
-    root_state = game.clone()
-    root = SearchNode(root_state, None)
-
-    def backprop(path, value):
-        for n in path:
-            n.v_visits -= 1
-            n.v_wins -= VIRTUAL_LOSS
-        for n in reversed(path):
-            n.visits += 1
-            n.wins += value
-            n.q = n.wins / n.visits
-            value = -value
-
-    iterations = 0
-    while iterations < budget:
-        leaves = []  # (path, node) unexpanded leaves -> value batch
-        queued = set()  # node ids already collected this round
-        while iterations < budget and len(leaves) < batch_size:
-            node = root
-            path = [root]
-            while node.children:
-                node = node.best_child(c_puct)
-                path.append(node)
-            if node.untried and id(node) in queued:
-                break  # every reachable leaf is already queued: evaluate now
-            queued.add(id(node))
-            for n in path:
-                n.v_visits += 1
-                n.v_wins += VIRTUAL_LOSS
-            iterations += 1
-            if node.untried == []:
-                backprop(path, terminal_value(node.state))
-            else:
-                leaves.append((path, node))
-
-        # One batched forward, padded to a fixed shape so MIOpen keeps one kernel.
-        if leaves:
-            n_real = len(leaves)
-            pad = batch_size - n_real
-            states = torch.stack([encode(node.state) for _, node in leaves]).to(DEVICE)
-            if pad:
-                # Tile to exactly batch_size rows: odd shapes hit a slow MIOpen kernel.
-                reps = -(-batch_size // n_real)  # ceil
-                states = states.repeat((reps,) + (1,) * (states.dim() - 1))
-                states = states[:batch_size]
-            policies, values = model(states)
-            joined = (
-                torch.cat((F.softmax(policies[:n_real], dim=1), values[:n_real]), dim=1)
-                .cpu()
-                .numpy()
-            )
-            probs_batch = joined[:, :-1]
-            values_batch = joined[:, -1]
-            for (path, node), probs, value in zip(leaves, probs_batch, values_batch, strict=False):
-                backprop(path, float(value))
-                if node.untried:
-                    # expand in full (idempotent: duplicate leaves skip)
-                    moves = node.untried
-                    legal_p = _legal_priors(probs, node.state, moves)
-                    if dirichlet_alpha is not None and node is root:
-                        alpha = 10.0 / len(moves) if dirichlet_alpha == "auto" else dirichlet_alpha
-                        eta = np.random.dirichlet([alpha] * len(moves))
-                        node.priors = {
-                            m: (1.0 - dirichlet_eps) * p + dirichlet_eps * float(e)
-                            for m, p, e in zip(moves, legal_p, eta, strict=False)
-                        }
-                    else:
-                        node.priors = dict(zip(moves, legal_p, strict=False))
-                    for m in moves:
-                        if isinstance(node.state, rustbridge.RustUltimateGame):
-                            # clone + apply in one FFI round trip
-                            child_state = node.state.clone_apply(*m)
-                        else:
-                            child_state = node.state.clone()
-                            apply_move(child_state, m)
-                        node.children.append(SearchNode(child_state, m))
-                    node.untried = []
-    counts = {child.move: child.visits for child in root.children}
-    return root, counts
-
-
-def mcts_visit_counts(
-    game,
-    model,
-    budget,
-    c_puct=1.5,
-    batch_size=BATCH_SIZE,
-    dirichlet_alpha=None,
-    dirichlet_eps=DIRICHLET_EPS,
-):
-    _, counts = mcts_search(
-        game,
-        model,
-        budget,
-        c_puct,
-        batch_size=batch_size,
-        dirichlet_alpha=dirichlet_alpha,
-        dirichlet_eps=dirichlet_eps,
-    )
-    return counts
-
-
-# ---------------------------------------------------------------
-# Policy inspection: the raw priors, no search
-# ---------------------------------------------------------------
-
-
-@torch.no_grad()
-def policy_vector(game, model):
-    """Raw policy head for `game`: an 81-dim vector masked to the legal
-    moves and renormalised (mover's view — the net is state-only). Returns
-    None when no usable model output lands on a legal move (e.g. an
-    untrained net that prefers only illegal moves). One forward pass, no
-    search — this is what the assistant's board heat shows, distinct from
-    the visit-share ranking the MCTS analysis lists."""
-    model.eval()  # BatchNorm running stats, same as the search path
-    state = encode(game).unsqueeze(0).to(DEVICE)
-    policies, _values = model(state)
-    probs = F.softmax(policies, dim=1)[0].cpu().numpy()
-    mask = np.zeros(81, dtype=np.float32)
-    for m, i in game.legal_moves():
-        mask[m * 9 + i] = 1.0
-    probs = probs * mask
-    total = probs.sum()
-    if total <= 0:
-        return None
-    return probs / total
-
-
-def select_move(game, model, budget=800, temp=0.0, c_puct=1.5, batch_size=BATCH_SIZE):
-    model = model.to(DEVICE)  # callers may pass a CPU model
-    root, counts = mcts_search(game, model, budget, c_puct, batch_size=batch_size)
-    if not counts:
-        legal = game.legal_moves()
-        return random.choice(legal) if legal else None
-    moves = list(counts.keys())
-    n = np.array([counts[m] for m in moves], dtype=np.float64)
-    if temp <= 0.01:
-        # Robust pick: among sufficiently visited children choose the move with
-        # the best value for the side to move; fall back to the most visited.
-        pool = [m for m in moves if counts[m] >= max(MIN_VISIT_FLOOR, budget // MIN_VISIT_DIVISOR)]
-        if not pool:
-            pool = moves
-        if len(pool) > 1:
-            child_by_move = {c.move: c for c in root.children}
-            best_m, best_q = pool[0], -float("inf")
-            for move in pool:
-                q = -child_by_move[move].q
-                if q > best_q:
-                    best_q, best_m = q, move
-            return best_m
-        return pool[0]
-    p = n ** (1.0 / temp)
-    total = p.sum()
-    if total <= 0:
-        return random.choice(moves)
-    p /= total
-    return moves[int(np.random.choice(len(moves), p=p))]
-
-
-def alphazero_move(game, model, budget=800, batch_size=BATCH_SIZE):
-    return select_move(game, model, budget, temp=0.0, batch_size=batch_size)
 
 
 # ---------------------------------------------------------------
@@ -780,136 +484,12 @@ def _augment_sample(state, target, t, size):
     return _aug_state(state, t), moved
 
 
-def _root_value(root):
-    """Mean value for the side to move, weighted by root children visits.
-
-    Each child's wins are recorded in the child's own side-to-move frame
-    (backprop flips sign per ply), so the root side-to-move's value for a
-    child is -child.wins / child.visits (same sign as SearchNode.best_child).
-    """
-    tot_v = tot = 0.0
-    for child in root.children:
-        if child.visits:
-            tot_v += child.visits * (-child.wins / child.visits)
-            tot += child.visits
-    return tot_v / tot if tot else 0.0
-
-
-def self_play_game(
-    make_game_fn,
-    model,
-    sims,
-    temp,
-    dirichlet_eps=DIRICHLET_EPS,
-    value_target="root_mean",
-    temp_moves=0,
-):
-    game = make_game_fn()
-    states, targets, players, values = [], [], [], []
-    ply = 0
-    while not game.is_over():
-        legal = game.legal_moves()
-        root, counts = mcts_search(
-            game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
-        )
-        value = _root_value(root)
-        n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
-        n = n + 1e-8
-        # Standard AlphaZero: train on raw visit proportions (temp=1.0); apply
-        # sampling temperature ONLY when selecting the move to play.
-        target_p = n / n.sum()
-        eff_temp = sampling_temp(ply, temp, temp_moves, TEMP_MIN)
-        if eff_temp > 0.01:
-            sample_p = n ** (1.0 / eff_temp)
-            sample_p = sample_p / sample_p.sum()
-        else:
-            sample_p = np.zeros_like(n)
-            sample_p[int(np.argmax(n))] = 1.0
-        states.append(encode(game))
-        target = np.zeros(size_of(game) ** 2, dtype=np.float32)
-        for mv, pr in zip(legal, target_p, strict=False):
-            target[move_index(game, mv)] = pr
-        targets.append(target)
-        players.append(game.current)
-        values.append(value)
-        idx = int(np.random.choice(len(legal), p=sample_p))
-        apply_move(game, legal[idx])
-        ply += 1
-    result = game.result()
-    if value_target == "root_mean":
-        zs = list(values)
-    else:
-        zs = []
-        for p in players:
-            zs.append(0.0 if result == "D" else (1.0 if p == result else -1.0))
-    return states, targets, zs
-
-
-# Multi-process self-play (spawn-safe): each worker owns a GIL and a model copy,
-# takes the latest weights per task and stays stateless; only the parent optimizes.
-
-_MP_RESULTS_Q = None
-
-
-def _mp_worker_init(results_q):
-    global _MP_RESULTS_Q
-    _MP_RESULTS_Q = results_q
-    # spawn children inherit the parent's console; 8 of them spamming
-    # MIOpen/torch warnings tears apart a fullscreen TUI - divert to a file
-    try:
-        log_path = os.path.join(MODEL_DIR, "..", "logs", "mp-worker-%d.log" % os.getpid())
-        os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
-        safe_log = writable_path(os.path.abspath(log_path))
-        # stdout/stderr stay redirected for the worker's lifetime; atexit
-        # closes it — a `with` block would restore the streams at once.
-        sink = open(safe_log, "w", buffering=1)  # noqa: SIM115
-        sys.stdout = sink
-        sys.stderr = sink
-    except OSError as exc:
-        # the sink is the only thing that keeps 8 workers from tearing
-        # apart a fullscreen TUI; when it cannot be created say so on the
-        # console we failed to redirect, instead of failing silently
-        print("[worker %d] log redirect failed: %s" % (os.getpid(), exc), file=sys.stderr)
-
-
-def _mp_play_game(
-    idx,
-    weights,
-    size,
-    channels,
-    blocks,
-    sims,
-    dirichlet_eps,
-    games,
-    game_type,
-    value_target,
-    temp_moves=0,
-):
-    model = AZNet(size, channels, blocks).to(DEVICE)
-    model.load_state_dict(weights)
-    model.eval()
-    temp = temp_at_game(idx - 1, games)
-    try:
-        states, targets, zs = self_play_game(
-            lambda: make_game(game_type),
-            model,
-            sims,
-            temp,
-            dirichlet_eps,
-            value_target=value_target,
-            temp_moves=temp_moves,
-        )
-        _MP_RESULTS_Q.put((idx, (states, targets, zs)))
-    except Exception as e:  # noqa: BLE001 - keep the run alive
-        _MP_RESULTS_Q.put((idx, e))
-
-
 def _save_ckpt(
     model, size, channels, blocks, save_path, at, games, on_event, quiet, progress, game_type
 ):
     """Write the numbered checkpoint and announce it.
 
-    Both trainers call this; the event used to report `save_path` while the
+    train() calls this; the event used to report `save_path` while the
     file actually written was `ckpt_at`, so the UI listed the same path for
     every checkpoint.
     """
@@ -1007,9 +587,8 @@ def _absorb_records(replay, records, *, replay_cap):
     """Append self-play records (replay-ready tuples) to the replay buffer,
     trimming to the cap. Returns total positions absorbed.
 
-    Shared by the single-process and rust self-play paths: the rust bridge
-    hands back one tuple per record file, the python path one per game —
-    the replay semantics are identical."""
+    The rust bridge hands back one tuple per record file (D94: native
+    self-play only)."""
     total = 0
     for states, targets, zs in records:
         replay.append((states, targets, zs))
@@ -1040,55 +619,75 @@ def _make_eval_openings(cfg, make_game_fn):
     return openings
 
 
+def _eval_az_move(game, weights_path, budget):
+    """One AZ move for the in-training gauge through the native runtime."""
+    from az import rustinfer
+
+    return rustinfer.search_move(game, weights_path, sims=budget)
+
+
 def _make_evaluate(cfg, model, eval_openings, make_game_fn):
-    """Return the in-training gauge: paired openings, same-budget AZ vs eval_ai."""
+    """Return the in-training gauge: paired openings, same-budget AZ vs eval_ai.
+
+    The AZ seat runs on the native runtime (the same engine that plays in the
+    product): the live weights are exported to a temp safetensors before each
+    gauge pass so the engine measures the CURRENT model, not the last
+    checkpoint on disk.
+    """
 
     def evaluate():
         from engines.ai import get_ai_move
+        from az import rustinfer
 
+        tmp_dir = tempfile.mkdtemp(prefix="sba-eval-")
+        weights_path = os.path.join(tmp_dir, "eval.safetensors")
+        export_safetensors(
+            model,
+            weights_path,
+            size=model.size,
+            channels=model.conv_in.out_channels,
+            blocks=len(model.blocks),
+        )
         wins = draws = losses = 0
-        for opening in eval_openings:
-            for az_first in (True, False):
-                game = make_game_fn()
-                for mv in opening:
-                    if game.is_over():
-                        break
-                    apply_move(game, mv)
-                while not game.is_over():
-                    az_turn = game.current == X if az_first else game.current == O
-                    if az_turn:
-                        apply_move(game, alphazero_move(game, model, cfg.eval_az_sims))
+        try:
+            for opening in eval_openings:
+                for az_first in (True, False):
+                    game = make_game_fn()
+                    for mv in opening:
+                        if game.is_over():
+                            break
+                        apply_move(game, mv)
+                    while not game.is_over():
+                        az_turn = game.current == X if az_first else game.current == O
+                        if az_turn:
+                            apply_move(game, _eval_az_move(game, weights_path, cfg.eval_az_sims))
+                        else:
+                            apply_move(game, get_ai_move(game, cfg.eval_ai, cfg.eval_sims))
+                    r = game.result()
+                    az_won = (r == X and az_first) or (r == O and not az_first)
+                    if az_won:
+                        wins += 1
+                    elif r == "D":
+                        draws += 1
                     else:
-                        apply_move(game, get_ai_move(game, cfg.eval_ai, cfg.eval_sims))
-                r = game.result()
-                az_won = (r == X and az_first) or (r == O and not az_first)
-                if az_won:
-                    wins += 1
-                elif r == "D":
-                    draws += 1
-                else:
-                    losses += 1
+                        losses += 1
+        finally:
+            rustinfer.reset()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
         return wins, draws, losses
 
     return evaluate
 
 
-def train(cfg, ctx=None, hooks=None):
+def train(cfg, hooks=None):
     """One training run on the shared config shape.
 
-    `cfg` is a TrainCfg (the one config BOTH trainer paths consume — this
-    signature and _train_multiprocess(cfg, ctx, hooks) below are the same
-    shape); `ctx`, when given, receives the live objects train() builds
-    (model/optimizer/evaluate/replay/start — construction stays here, the
-    caller only opts into observing them); `hooks` carries the optional
-    observers (on_event today, csv_log/progress/task filled in here).
-
-    The body is unchanged from the keyword-signature era: the unpack below
-    IS the signature change — the engine arbitration, the rust round loop /
-    retry, the guard and the seed-base arithmetic are verbatim.
+    `cfg` is a TrainCfg; `hooks` carries the optional observers (on_event
+    today, csv_log/progress/task filled in here). Self-play is native-only
+    (D74/D94): every round runs through `sba_selfplay`, whose records are
+    absorbed in order — one optimize step + one `game` event per game.
     """
     hooks = hooks or TrainHooks()
-    ctx = ctx or TrainCtx()
     on_event = hooks.on_event
     (
         game_type,
@@ -1227,61 +826,33 @@ def train(cfg, ctx=None, hooks=None):
     evaluate = _make_evaluate(cfg, model, eval_openings, make_game_fn)
 
     replay = deque(maxlen=replay_cap)
-    # Self-play engine arbitration (Route B):
-    # - Stage 1 (pure-MCTS) on Ultimate ALWAYS runs inside native sba_selfplay
-    #   (--mode pure-mcts); no duplicate Python C-wrapper path remains.
-    # - Stage 2 (neural) prefers rust when built/requested, and keeps the
-    #   PyTorch ROCm 256-batch channel for training throughput + Normal 3x3.
-    engine, exe = rustselfplay.resolve_engine(selfplay_engine, selfplay_exe)
-    if stage == 1:
-        if game_type != "ultimate":
-            raise ValueError("stage 1 pure-MCTS self-play supports ultimate only")
-        if selfplay_engine == "python":
-            raise ValueError(
-                "stage 1 pure-MCTS self-play runs via native sba_selfplay only "
-                "(use --selfplay-engine auto or rust)"
-            )
-        if engine != "rust" or not exe:
-            raise RuntimeError(
-                "stage 1 pure-MCTS self-play requires sba_selfplay "
-                "(build sba-core via `python dev.py build` or pass --selfplay-exe)"
-            )
-    elif engine == "rust" and not exe:
+    # Self-play engine arbitration: native-only (D74/D94). The Python
+    # mp.Pool / self_play_game channel retired; stage 1 pure-MCTS and stage 2
+    # neural both run inside sba_selfplay.
+    if selfplay_engine == "python":
+        raise ValueError(
+            "the Python self-play engine retired — self-play runs via native "
+            "sba_selfplay only (use --selfplay-engine auto or rust)"
+        )
+    _engine, exe = rustselfplay.resolve_engine(selfplay_engine, selfplay_exe)
+    if not exe:
         raise RuntimeError(
-            "selfplay-engine=rust: no sba_selfplay exe found "
+            "self-play requires sba_selfplay — native only "
             "(build sba-core via `python dev.py build` or pass --selfplay-exe)"
         )
+    if game_type != "ultimate" or stage not in (1, 2) or value_target not in VALUE_TARGETS:
+        raise ValueError(
+            "--selfplay-engine rust supports ultimate only: --game-type %s / "
+            "--stage %d / --value-target %s not supported (sba_selfplay supports "
+            "ultimate stage 1-2 with root_mean or terminal)" % (game_type, stage, value_target)
+        )
     if on_event:
-        on_event({"type": "selfplay_engine", "engine": engine, "workers": workers})
-    # sba_selfplay supports both stage 1 (pure C MCTS) and stage 2 (network)
-    # on Ultimate boards with root_mean or terminal value targets; only Normal
-    # or unknown combinations reject/downgrade (stage 2 only).
-    rust_unsupported = (
-        game_type != "ultimate" or stage not in (1, 2) or value_target not in VALUE_TARGETS
-    )
-    if engine == "rust" and rust_unsupported:
-        if selfplay_engine == "rust":
-            raise ValueError(
-                "--selfplay-engine rust is incompatible with --game-type %s / "
-                "--stage %d / --value-target %s (rust exe supports ultimate "
-                "stage 1-2 with root_mean or terminal)" % (game_type, stage, value_target)
-            )
-        engine = "python"
-        if on_event:
-            on_event(
-                {
-                    "type": "selfplay_engine",
-                    "engine": "python",
-                    "reason": "game_type/stage/value_target unsupported by rust path",
-                }
-            )
+        on_event({"type": "selfplay_engine", "engine": "rust", "workers": workers})
 
     def _absorb_game(records, it, temp):
-        """One game's post-processing, shared verbatim by the single-process
-        and the rust self-play paths (audit M12 — one copy, not two): absorb
-        the records into the replay, anneal the LR, run one optimize step,
-        then the checkpoint / eval-gauge / CSV / game-event bookkeeping.
-        Returns the step's total loss."""
+        """One game's post-processing: absorb the records into the replay,
+        anneal the LR, run one optimize step, then the checkpoint / eval-gauge
+        / CSV / game-event bookkeeping. Returns the step's total loss."""
         nonlocal positions_total
         positions_total += _absorb_records(replay, records, replay_cap=replay_cap)
         # Linear LR annealing: full rate early, a 5x drop by the final game.
@@ -1394,178 +965,139 @@ def train(cfg, ctx=None, hooks=None):
         return total_loss
 
     try:
-        if engine == "rust":
-            # Phase A: rounds of exe self-play. Weights are exported per
-            # round, the exe writes one safetensors record per game, and the
-            # records are absorbed IN ORDER — one optimize step + one `game`
-            # event per game, the same semantics as the python path.
-            logs_dir = os.path.normpath(os.path.join(MODEL_DIR, "..", "logs"))
-            os.makedirs(logs_dir, exist_ok=True)
-            it = 1
-            while it <= games:
-                r_end = min(it + round_games - 1, games)
-                round_games_n = r_end - it + 1
-                # round schedule endpoint (ruling: computed once before the
-                # first run_round call, reused by the retry so both calls of
-                # this round interpolate to the same end temperature)
-                temp_end = temp_at_game(r_end - 1, games)
-                out_dir = writable_path(tempfile.mkdtemp(prefix=f"selfplay-r{it}-", dir=logs_dir))
-                weights_path = (
-                    writable_path(os.path.join(out_dir, "weights.safetensors"))
-                    if use_network
-                    else None
-                )
-                retry_dir = out_dir + "-retry"
-                try:
-                    if use_network:
-                        export_safetensors(model, weights_path)
-                    round_args = rustselfplay.RoundArgs(
-                        weights_path=weights_path,
-                        out_dir=out_dir,
-                        games=round_games_n,
-                        sims=sims,
-                        threads=workers,
-                        # spec §3.4: seed = --seed-base + game index. The exe adds
-                        # the round-local idx (sba_selfplay.rs), so each round
-                        # starts one past the previous round's last absolute game
-                        # index — no seed stream is ever replayed across rounds
-                        seed_base=(seed or 0) + (it - 1),
-                        temp_start=temp_at_game(it - 1, games),
-                        temp_end=temp_end,
-                        temp_min=TEMP_MIN,
-                        temp_moves=temp_moves,
-                        c_puct=DEFAULT_C_PUCT,
-                        dirichlet_eps=dirichlet_eps,
-                        mode="network" if use_network else "pure-mcts",
-                        value_target=value_target,
-                        uct_c=float(config.cfg_engine("uct_c", 1.4)),
-                        dynamic_uct=bool(config.cfg_engine("dynamic_uct", True)),
-                        rollout_heuristic=bool(config.cfg_engine("rollout_heuristic", True)),
-                        symmetry=bool(config.cfg_engine("symmetry", True)),
-                        use_pattern=bool(config.cfg_engine("c_rollout_pattern", False)),
-                    )
-                    res = rustselfplay.run_round(
-                        round_args,
-                        exe=exe,
-                        on_event=on_event,
-                        # round deadline, not a per-line gap: a legitimate large
-                        # round (games x 2min floor) is never falsely killed
-                        timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
-                        # K exe processes share the round (disjoint seed
-                        # ranges + record indices, merged watchdog) — the merged
-                        # round stays ONE round for the retry below, which
-                        # re-dispatches the missing games single-process
-                        procs=selfplay_procs,
-                    )
-                    # B4 temp truth: the exe's game_done events report each
-                    # game's ACTUAL sampling temp; the CSV/event temp is that
-                    # report (keyed by the round-game index the record names
-                    # carry), never a Python recomputation of the schedule
-                    round_temps = res.get("temps") or {}
-                    first_idx = rustselfplay.record_indices(out_dir)
-                    first_set = set(first_idx)
-                    retry_records = []
-                    retry_temps = []
-                    if res["crashed"]:
-                        if on_event:
-                            on_event({"type": "worker_lost", "game": it})
-                        # one re-dispatch per missing contiguous index span so
-                        # K-process gaps never duplicate or skip seeds
-                        missing_indices = [k for k in range(round_games_n) if k not in first_set]
-                        if not first_idx and res["games_done"] > 0:
-                            missing_indices = list(
-                                range(min(res["games_done"], round_games_n), round_games_n)
-                            )
-                        spans = []
-                        for k in missing_indices:
-                            if spans and k == spans[-1][0] + spans[-1][1]:
-                                spans[-1] = (spans[-1][0], spans[-1][1] + 1)
-                            else:
-                                spans.append((k, 1))
-                        for span_i, (span_start, span_len) in enumerate(spans):
-                            span_dir = retry_dir if span_i == 0 else f"{retry_dir}-{span_i}"
-                            span_args = replace(
-                                round_args,
-                                out_dir=span_dir,
-                                games=span_len,
-                                seed_base=(seed or 0) + (it - 1) + span_start,
-                                temp_start=temp_at_game(it - 1 + span_start, games),
-                                temp_end=temp_at_game(it - 1 + span_start + span_len - 1, games),
-                            )
-                            res = rustselfplay.run_round(
-                                span_args,
-                                exe=exe,
-                                on_event=on_event,
-                                timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
-                            )
-                            if res["crashed"]:
-                                raise RuntimeError(
-                                    "rust self-play died twice: %s" % res["stderr_tail"]
-                                )
-                            sp_temps = res.get("temps") or {}
-                            sp_idx = rustselfplay.record_indices(span_dir)
-                            sp_recs = rustselfplay.load_records(span_dir)
-                            for j, rec in enumerate(sp_recs):
-                                retry_records.append(rec)
-                                retry_temps.append(
-                                    sp_temps.get(sp_idx[j]) if j < len(sp_idx) else None
-                                )
-                            if span_i > 0:
-                                shutil.rmtree(span_dir, ignore_errors=True)
-                    # record_indices pairs position-for-position with
-                    # load_records, so each record finds its exe-reported temp
-                    records = rustselfplay.load_records(out_dir) + retry_records
-                    if not records:
-                        raise RuntimeError(
-                            "rust self-play produced no records for round starting at game %d" % it
-                        )
-                    for pos, (g_states, g_targets, g_zs) in enumerate(records):
-                        if pos < len(first_idx):
-                            temp = round_temps.get(first_idx[pos])
-                        else:
-                            temp = retry_temps[pos - len(first_idx)]
-                        if temp is None:
-                            # no exe-reported temp for this record (an exe older
-                            # than the game_done temp field): keep the historical
-                            # round-schedule estimate for exactly that game
-                            temp = temp_at_game(it - 1, games)
-                        _absorb_game([(g_states, g_targets, g_zs)], it, temp)
-                        it += 1
-                finally:
-                    shutil.rmtree(out_dir, ignore_errors=True)
-                    shutil.rmtree(retry_dir, ignore_errors=True)
-        elif workers > 1:
-            # the handoff keeps one config shape: the caller's cfg plus the
-            # fields train() derives (size / use_network / save_path), the
-            # caller's ctx filled with the live objects, the caller's hooks
-            # filled with the loggers built here
-            ctx.model = model
-            ctx.optimizer = optimizer
-            ctx.evaluate = evaluate
-            ctx.replay = replay
-            ctx.start = start
-            hooks.csv_log = csv_log
-            hooks.progress = progress
-            hooks.task = task
-            return _train_multiprocess(
-                replace(cfg, size=size, save_path=save_path),
-                ctx,
-                hooks,
+        # Phase A: rounds of exe self-play. Weights are exported per
+        # round, the exe writes one safetensors record per game, and the
+        # records are absorbed IN ORDER — one optimize step + one `game`
+        # event per game, the same semantics as the python path.
+        logs_dir = os.path.normpath(os.path.join(MODEL_DIR, "..", "logs"))
+        os.makedirs(logs_dir, exist_ok=True)
+        it = 1
+        while it <= games:
+            r_end = min(it + round_games - 1, games)
+            round_games_n = r_end - it + 1
+            # round schedule endpoint (ruling: computed once before the
+            # first run_round call, reused by the retry so both calls of
+            # this round interpolate to the same end temperature)
+            temp_end = temp_at_game(r_end - 1, games)
+            out_dir = writable_path(tempfile.mkdtemp(prefix=f"selfplay-r{it}-", dir=logs_dir))
+            weights_path = (
+                writable_path(os.path.join(out_dir, "weights.safetensors")) if use_network else None
             )
-        else:
-            for it in range(1, games + 1):
-                temp = temp_at_game(it - 1, games)
-                states, targets, zs = self_play_game(
-                    make_game_fn,
-                    model,
-                    sims,
-                    temp,
-                    dirichlet_eps,
-                    value_target=value_target,
+            retry_dir = out_dir + "-retry"
+            try:
+                if use_network:
+                    export_safetensors(model, weights_path)
+                round_args = rustselfplay.RoundArgs(
+                    weights_path=weights_path,
+                    out_dir=out_dir,
+                    games=round_games_n,
+                    sims=sims,
+                    threads=workers,
+                    # spec §3.4: seed = --seed-base + game index. The exe adds
+                    # the round-local idx (sba_selfplay.rs), so each round
+                    # starts one past the previous round's last absolute game
+                    # index — no seed stream is ever replayed across rounds
+                    seed_base=(seed or 0) + (it - 1),
+                    temp_start=temp_at_game(it - 1, games),
+                    temp_end=temp_end,
+                    temp_min=TEMP_MIN,
                     temp_moves=temp_moves,
+                    c_puct=DEFAULT_C_PUCT,
+                    dirichlet_eps=dirichlet_eps,
+                    mode="network" if use_network else "pure-mcts",
+                    value_target=value_target,
+                    uct_c=float(config.cfg_engine("uct_c", 1.4)),
+                    dynamic_uct=bool(config.cfg_engine("dynamic_uct", True)),
+                    rollout_heuristic=bool(config.cfg_engine("rollout_heuristic", True)),
+                    symmetry=bool(config.cfg_engine("symmetry", True)),
+                    use_pattern=bool(config.cfg_engine("c_rollout_pattern", False)),
                 )
-                _absorb_game([(states, targets, zs)], it, temp)
-
+                res = rustselfplay.run_round(
+                    round_args,
+                    exe=exe,
+                    on_event=on_event,
+                    # round deadline, not a per-line gap: a legitimate large
+                    # round (games x 2min floor) is never falsely killed
+                    timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
+                    # K exe processes share the round (disjoint seed
+                    # ranges + record indices, merged watchdog) — the merged
+                    # round stays ONE round for the retry below, which
+                    # re-dispatches the missing games single-process
+                    procs=selfplay_procs,
+                )
+                # B4 temp truth: the exe's game_done events report each
+                # game's ACTUAL sampling temp; the CSV/event temp is that
+                # report (keyed by the round-game index the record names
+                # carry), never a Python recomputation of the schedule
+                round_temps = res.get("temps") or {}
+                first_idx = rustselfplay.record_indices(out_dir)
+                first_set = set(first_idx)
+                retry_records = []
+                retry_temps = []
+                if res["crashed"]:
+                    if on_event:
+                        on_event({"type": "worker_lost", "game": it})
+                    # one re-dispatch per missing contiguous index span so
+                    # K-process gaps never duplicate or skip seeds
+                    missing_indices = [k for k in range(round_games_n) if k not in first_set]
+                    if not first_idx and res["games_done"] > 0:
+                        missing_indices = list(
+                            range(min(res["games_done"], round_games_n), round_games_n)
+                        )
+                    spans = []
+                    for k in missing_indices:
+                        if spans and k == spans[-1][0] + spans[-1][1]:
+                            spans[-1] = (spans[-1][0], spans[-1][1] + 1)
+                        else:
+                            spans.append((k, 1))
+                    for span_i, (span_start, span_len) in enumerate(spans):
+                        span_dir = retry_dir if span_i == 0 else f"{retry_dir}-{span_i}"
+                        span_args = replace(
+                            round_args,
+                            out_dir=span_dir,
+                            games=span_len,
+                            seed_base=(seed or 0) + (it - 1) + span_start,
+                            temp_start=temp_at_game(it - 1 + span_start, games),
+                            temp_end=temp_at_game(it - 1 + span_start + span_len - 1, games),
+                        )
+                        res = rustselfplay.run_round(
+                            span_args,
+                            exe=exe,
+                            on_event=on_event,
+                            timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
+                        )
+                        if res["crashed"]:
+                            raise RuntimeError("rust self-play died twice: %s" % res["stderr_tail"])
+                        sp_temps = res.get("temps") or {}
+                        sp_idx = rustselfplay.record_indices(span_dir)
+                        sp_recs = rustselfplay.load_records(span_dir)
+                        for j, rec in enumerate(sp_recs):
+                            retry_records.append(rec)
+                            retry_temps.append(sp_temps.get(sp_idx[j]) if j < len(sp_idx) else None)
+                        if span_i > 0:
+                            shutil.rmtree(span_dir, ignore_errors=True)
+                # record_indices pairs position-for-position with
+                # load_records, so each record finds its exe-reported temp
+                records = rustselfplay.load_records(out_dir) + retry_records
+                if not records:
+                    raise RuntimeError(
+                        "rust self-play produced no records for round starting at game %d" % it
+                    )
+                for pos, (g_states, g_targets, g_zs) in enumerate(records):
+                    if pos < len(first_idx):
+                        temp = round_temps.get(first_idx[pos])
+                    else:
+                        temp = retry_temps[pos - len(first_idx)]
+                    if temp is None:
+                        # no exe-reported temp for this record (an exe older
+                        # than the game_done temp field): keep the historical
+                        # round-schedule estimate for exactly that game
+                        temp = temp_at_game(it - 1, games)
+                    _absorb_game([(g_states, g_targets, g_zs)], it, temp)
+                    it += 1
+            finally:
+                shutil.rmtree(out_dir, ignore_errors=True)
+                shutil.rmtree(retry_dir, ignore_errors=True)
         if save:
             _save_model(model, size, channels, blocks, save_path)
             if not quiet:
@@ -1582,17 +1114,10 @@ def train(cfg, ctx=None, hooks=None):
 
 @dataclass
 class TrainCfg:
-    """What to train: the one config BOTH trainer paths consume.
+    """What to train: the one config train() consumes.
 
-    The 22 knobs the multiprocess path needed (they used to be positional
-    arguments — with 28 of them, passing `sims` where `eval_every` belonged
-    silently changed the schedule and no type check could catch it) merged
-    with the tunables train()'s keyword signature carried, so `train(cfg,
-    ctx)` and `_train_multiprocess(cfg, ctx, hooks)` finally share one shape.
-
-    Keyword construction is the point. `size` and `save_path`
-    are derivation targets: train() fills them in (from game_type / resume)
-    before handing the cfg to the multiprocess path.
+    `size` and `save_path` are derivation targets: train() fills them in
+    (from game_type / resume) before the round loop starts.
     """
 
     games: int = 300
@@ -1635,21 +1160,6 @@ class TrainCfg:
 
 
 @dataclass
-class TrainCtx:
-    """The live objects a trainer mutates.
-
-    train() constructs all of them itself and fills a passed-in ctx (callers
-    opt into observing, not into building); _train_multiprocess consumes the
-    same object, so the handoff keeps one shape."""
-
-    model: object = None
-    optimizer: object = None
-    evaluate: object = None
-    replay: list = None
-    start: float = None
-
-
-@dataclass
 class TrainHooks:
     """Optional observers; every field defaults to "nothing"."""
 
@@ -1657,270 +1167,6 @@ class TrainHooks:
     progress: object = None
     task: object = None
     on_event: object = None
-
-
-def _train_multiprocess(cfg, ctx, hooks=None):
-    """Multi-process self-play.
-
-    A worker pool plays the games (each task carries the latest weights and
-    uses its own GPU model copy); the main process collects results, runs the
-    optimizer, checkpoints and evaluates. Spawn context is required on
-    Windows; the pool transparently replaces crashed workers.
-    """
-    import multiprocessing as mp
-
-    hooks = hooks or TrainHooks()
-    # Unpacked once, for readability only: the signature is the contract,
-    # so the body below stays identical to the single-process trainer.
-    (
-        games,
-        sims,
-        eval_every,
-        lr,
-        save,
-        quiet,
-        steps_per_game,
-        replay_cap,
-        size,
-        channels,
-        blocks,
-        ckpt_every,
-        dirichlet_eps,
-        workers,
-        game_type,
-        value_target,
-        policy_loss,
-        augment,
-        save_path,
-    ) = (
-        cfg.games,
-        cfg.sims,
-        cfg.eval_every,
-        cfg.lr,
-        cfg.save,
-        cfg.quiet,
-        cfg.steps_per_game,
-        cfg.replay_cap,
-        cfg.size,
-        cfg.channels,
-        cfg.blocks,
-        cfg.ckpt_every,
-        cfg.dirichlet_eps,
-        cfg.workers,
-        cfg.game_type,
-        cfg.value_target,
-        cfg.policy_loss,
-        cfg.augment,
-        cfg.save_path,
-    )
-    model, optimizer = ctx.model, ctx.optimizer
-    evaluate, replay, start = ctx.evaluate, ctx.replay, ctx.start
-    csv_log, progress = hooks.csv_log, hooks.progress
-    task, on_event = hooks.task, hooks.on_event
-
-    mpctx = mp.get_context("spawn")
-    results_q = mpctx.Queue()
-    pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
-
-    def submit(idx):
-        weights = {k: v.cpu() for k, v in model.state_dict().items()}
-        return pool.apply_async(
-            _mp_play_game,
-            (
-                idx,
-                weights,
-                size,
-                channels,
-                blocks,
-                sims,
-                dirichlet_eps,
-                games,
-                game_type,
-                value_target,
-                cfg.temp_moves,
-            ),
-        )
-
-    next_idx = 1
-    first_wave = min(workers, games)
-    for k in range(min(workers * 2, games)):
-        if 0 < k < first_wave:
-            # every first task makes its worker build a HIP/CUDA context;
-            # 8 simultaneous inits crashed the whole GPU stack (explorer
-            # died with python) - stagger them so contexts come up one by
-            # one; later tasks reuse warm workers
-            time.sleep(1.5)
-        submit(next_idx)
-        next_idx += 1
-
-    done = 0
-    pos_total = 0
-    stage = 2
-    # every game still waiting for a result. A worker that dies mid-game
-    # (GPU OOM, driver reset) never puts anything on the queue, so a bare
-    # get() would block the whole run forever; the timeout turns that into
-    # a resubmission instead.
-    pending = set(range(1, games + 1))
-    try:
-        while done < games:
-            try:
-                idx, data = results_q.get(timeout=MP_GAME_TIMEOUT)
-            except queue.Empty:
-                lost = min(pending) if pending else None
-                if lost is None:
-                    break
-                if on_event:
-                    on_event({"type": "worker_lost", "game": lost})
-                else:
-                    print(
-                        "[%s] no result for game %d after %ds; resubmitting"
-                        % (game_type, lost, MP_GAME_TIMEOUT),
-                        flush=True,
-                    )
-                submit(lost)
-                continue
-            if idx not in pending:
-                # a duplicate produced by a resubmitted game: the first result
-                # for this index already counted, do not count it twice
-                continue
-            pending.discard(idx)
-            done += 1
-            if progress:
-                progress.advance(task)
-            if isinstance(data, Exception):
-                if on_event:
-                    on_event({"type": "worker_failed", "game": idx, "error": str(data)})
-                else:
-                    print(
-                        "[%s] self-play worker failed game %d: %s" % (game_type, idx, data),
-                        flush=True,
-                    )
-            else:
-                states, targets, zs = data
-                pos_total += len(states)
-                replay.append((states, targets, zs))
-                if len(replay) > replay_cap:
-                    if isinstance(replay, deque):
-                        replay.popleft()
-                    else:
-                        replay.pop(0)
-                optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - done / games)
-                total_loss, total_lp, total_lv = _optimize_step(
-                    model, optimizer, replay, steps_per_game, augment, size, policy_loss
-                )
-                ckpt_at = ""
-                if save and ckpt_every and done % ckpt_every == 0:
-                    ckpt_at = _save_ckpt(
-                        model,
-                        size,
-                        channels,
-                        blocks,
-                        save_path,
-                        done,
-                        games,
-                        on_event,
-                        quiet,
-                        progress,
-                        game_type,
-                    )
-                ev = None
-                # gauge runs regardless of quiet — quiet mutes the print only
-                if done % max(1, eval_every) == 0 or done == games:
-                    if on_event:
-                        on_event({"type": "eval_start", "game": done})
-                    el = time.time() - start
-                    ev = evaluate()
-                    w, d, loss = ev
-                    if not quiet:
-                        line = (
-                            "eval game %d/%d - win=%d draw=%d loss=%d - loss=%.3f "
-                            "(p=%.3f v=%.3f) - %.0fs"
-                            % (
-                                done,
-                                games,
-                                w,
-                                d,
-                                loss,
-                                total_loss / steps_per_game,
-                                total_lp / steps_per_game,
-                                total_lv / steps_per_game,
-                                el,
-                            )
-                        )
-                        if progress:
-                            progress.console.print(line)
-                        else:
-                            print(
-                                "[%s] game %d/%d  win=%d draw=%d loss=%d  "
-                                "loss=%.3f (p=%.3f v=%.3f)  (%.0fs)"
-                                % (
-                                    game_type,
-                                    done,
-                                    games,
-                                    w,
-                                    d,
-                                    loss,
-                                    total_loss / steps_per_game,
-                                    total_lp / steps_per_game,
-                                    total_lv / steps_per_game,
-                                    el,
-                                ),
-                                flush=True,
-                            )
-                if csv_log:
-                    # workers report the per-task index; its temperature schedule
-                    # mirrors _mp_play_game's
-                    csv_log.write(
-                        stage,
-                        done,
-                        time.time() - start,
-                        optimizer.param_groups[0]["lr"],
-                        total_loss / steps_per_game,
-                        pos_total,
-                        temp_at_game(idx - 1, games),
-                        ev,
-                        ckpt_at,
-                        loss_p=total_lp / steps_per_game,
-                        loss_v=total_lv / steps_per_game,
-                    )
-                if on_event:
-                    on_event(
-                        {
-                            "type": "game",
-                            "game": done,
-                            "games": games,
-                            "stage": stage,
-                            "lr": optimizer.param_groups[0]["lr"],
-                            "loss": total_loss / steps_per_game,
-                            "loss_p": total_lp / steps_per_game,
-                            "loss_v": total_lv / steps_per_game,
-                            "positions": pos_total,
-                            "temp": temp_at_game(idx - 1, games),
-                            "eval": ev,
-                            "elapsed": time.time() - start,
-                        }
-                    )
-            if next_idx <= games:
-                submit(next_idx)
-                next_idx += 1
-
-    except Exception:
-        pool.terminate()
-        pool.join()
-        raise
-    else:
-        pool.close()
-        pool.join()
-    finally:
-        results_q.close()
-        results_q.join_thread()
-    if save:
-        _save_model(model, size, channels, blocks, save_path)
-        if on_event:
-            on_event({"type": "saved", "path": save_path})
-        if not quiet:
-            print("saved", save_path)
-    return model
 
 
 def load_model(game_type):
@@ -2038,13 +1284,13 @@ def main(argv=None):
         "--workers",
         type=int,
         default=1,
-        help="parallel self-play processes, each with its own GPU model copy (default: 1)",
+        help="self-play game threads inside sba_selfplay (default: 1)",
     )
     tr.add_argument(
         "--selfplay-engine",
-        choices=["auto", "rust", "python"],
+        choices=["auto", "rust"],
         default="auto",
-        help="self-play source: rust exe (default when built), python mp.Pool, auto=probe",
+        help="self-play source: native sba_selfplay exe (auto=probe, rust=require)",
     )
     tr.add_argument(
         "--selfplay-exe",
@@ -2160,9 +1406,13 @@ def main(argv=None):
             )
         )
     else:
-        model = load_model("ultimate")
-        if model is None:
-            print("no trained model; run: python alphazero.py train", file=sys.stderr)
+        from engines.ai import alphazero_move
+
+        if not os.path.exists(model_path("ultimate")):
+            print(
+                "no trained model at %s; run: python sba.py --train-az" % model_path("ultimate"),
+                file=sys.stderr,
+            )
             return 1
         wins = draws = losses = 0
         for _ in range(args.games):
@@ -2171,7 +1421,7 @@ def main(argv=None):
                 while not game.is_over():
                     az_turn = game.current == X if az_first else game.current == O
                     if az_turn:
-                        apply_move(game, alphazero_move(game, model, args.sims))
+                        apply_move(game, alphazero_move(game, args.sims))
                     else:
                         apply_move(game, random.choice(game.legal_moves()))
                 r = game.result()

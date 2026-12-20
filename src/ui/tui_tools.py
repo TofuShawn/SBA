@@ -79,24 +79,18 @@ def _field(label, widget, label_id=None):
     yield widget
 
 
-# the workers field means a different thing per self-play engine, so
-# the hint must state the meaning of the engine that actually runs - under
-# rust it is the thread count of the one exe process, under python the
-# number of mp worker processes.
+# the workers field is the thread count of the one sba_selfplay exe process
+# (D94: the Python mp.Pool self-play engine retired, so there is one meaning).
 WORKERS_HINTS = {
     "rust": "遊戲執行緒數（單一 exe 進程）/ threads of one exe process",
-    "python": "自對弈 worker 進程數 / mp worker processes",
 }
 
 
 def engine_note(engine, workers):
     """One-line self-play provenance for the train dashboard's status line
-    (honesty: the label states what actually runs - under rust the
-    workers field maps onto the exe's --threads, under python it counts mp
-    worker processes)."""
-    if engine == "rust":
-        return "self-play: rust (%d threads)" % workers
-    return "self-play: python (mp, %d workers)" % workers
+    (honesty: the label states what actually runs — the workers field maps
+    onto sba_selfplay's --threads)."""
+    return "self-play: rust (%d threads)" % workers
 
 
 class _Page(Vertical):
@@ -476,9 +470,12 @@ class TrainTUI(App):
         # semantics train() uses, then label the dashboard from THAT
         # resolution - and _start_train passes the resolved engine on, so
         # the note cannot drift from the engine that actually runs.
-        engine, _exe = rustselfplay.resolve_engine("auto", None)
+        engine, exe = rustselfplay.resolve_engine("auto", None)
         self._engine = engine
-        self.query_one("#engine-note", Static).update(engine_note(engine, self._cfg["workers"]))
+        note = engine_note(engine, self._cfg["workers"])
+        if exe is None:
+            note = "self-play: rust (sba_selfplay not built — python dev.py build)"
+        self.query_one("#engine-note", Static).update(note)
         self.query_one("#workers-label", Static).update(WORKERS_HINTS[engine])
         self.action_show_params()
 
