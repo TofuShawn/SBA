@@ -74,8 +74,6 @@ _CFG_DEFAULTS = {
         "micro_tablebase": True,
         "symmetry": True,
         "c_rollout_pattern": False,
-        "c_mcts": True,
-        "c_minimax": True,
         "multithreaded": False,
         "use_lmr": True,
         "use_killers": True,
@@ -88,7 +86,13 @@ _CFG_DEFAULTS = {
         "workers": 8,
         "assistant_sims": 2000,  # AI assistant (Best Moves) search budget
     },
-    "session": {"mcts_budget": 800, "minimax_depth": 4, "theme": "DARK"},
+    "session": {
+        "mcts_budget": 800,
+        "minimax_depth": 4,
+        "theme": "DARK",
+        "chart_direction": "theme",  # none | theme | green_red
+        "rewind_continue": "replay",  # replay | research
+    },
 }
 
 # Shared visit threshold for "best move" so the UI hint and the engine agree.
@@ -193,6 +197,17 @@ def cfg_session(name, default=None):
     if not isinstance(sec, dict):
         sec = {}
     return sec.get(name, _CFG_DEFAULTS["session"].get(name, default))
+
+
+REWIND_CONTINUE_MODES = ("replay", "research")
+REWIND_CONTINUE_DEFAULT = "replay"
+
+
+def rewind_continue_mode():
+    """How an AI turn continues after a rewind: replay recorded moves
+    (default) or let the engine search a fresh move (branching history)."""
+    mode = cfg_session("rewind_continue", REWIND_CONTINUE_DEFAULT)
+    return mode if mode in REWIND_CONTINUE_MODES else REWIND_CONTINUE_DEFAULT
 
 
 # TOML persistence: a narrow regex rewrite, verified by re-parsing before write.

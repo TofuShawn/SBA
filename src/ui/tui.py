@@ -35,7 +35,8 @@ from core.game import (
     micro_win_line,
 )
 from az.rustbridge import RustUltimateGame
-from engines import cengine
+from config import rewind_continue_mode
+from engines import native
 from engines.ai import (
     get_ai_move,
     analyze_position,
@@ -46,6 +47,9 @@ from session.SBA import (
     _az_engine_unavailable,
     ai_options_annotated,
     ai_options_for,
+    alphazero_engine_label,
+    alphazero_model_label,
+    alphazero_runtime,
     board_report,
     engine_dependency_report,
     history_point,
@@ -515,6 +519,12 @@ Static#native-banner {
     width: 1fr;
 }
 
+Static#nn-engine {
+    color: #8A8A96;
+    margin: 0 2 1 2;
+    width: 1fr;
+}
+
 Static#muted, Static#help {
     color: #8A8A96;
 }
@@ -684,6 +694,7 @@ class MenuScreen(Screen):
         # is broken for the whole session, and a user who dismissed the toast
         # (or never pressed Start) would otherwise see a normal-looking menu.
         yield Static("", id="native-banner")
+        yield Static("", id="nn-engine")
         with VerticalScroll(id="menu-form"):
             yield Static(t("Game Setup", "遊戲設定"), id="panel-title")
             with Vertical(classes="field"):
@@ -757,6 +768,26 @@ class MenuScreen(Screen):
         self._update_visibility()
         self.query_one("#btn-start", Button).label = t("Start Game", "開始遊戲")
         self._refresh_native_banner()
+        self._refresh_engine_note()
+
+    def _refresh_engine_note(self):
+        """One honest line naming what runs AlphaZero's network here.
+
+        Hidden when the native worker is not what serves AlphaZero (torch
+        fallback or no engine): the line is a capability claim, not decoration."""
+        note = self.query_one("#nn-engine", Static)
+        info = alphazero_runtime("ultimate")
+        if info is None:
+            note.update("")
+            note.display = False
+            return
+        text = t("AlphaZero network", "AlphaZero 神經網路") + ": "
+        text += alphazero_engine_label("ultimate")
+        model = alphazero_model_label("ultimate")
+        if model:
+            text += f" · {model}"
+        note.update(text)
+        note.display = True
 
     def _refresh_native_banner(self):
         """Show the one-line native diagnosis in the menu, or hide the strip."""
@@ -889,10 +920,10 @@ class MenuScreen(Screen):
             )
             log.error("cannot start ultimate: %s", " ".join(report["missing"]))
             return
-        # 2. Engines that cannot run without the C core. On Normal the board
-        #    builds fine, which is why this used to slip through and raise on
-        #    the first move in the AI worker.
-        if not cengine.available(engine=True):
+        # 2. Engines that cannot run without the native engine. On Normal the
+        #    board builds fine, which is why this used to slip through and
+        #    raise on the first move in the AI worker. Only Random is exempt.
+        if not native.available():
             report = engine_dependency_report(s)
             if report is not None:
                 self.notify(
@@ -1093,10 +1124,16 @@ class GameScreen(Screen):
         if move not in game.legal_moves():
             self.notify(t("Illegal move", "不合法的棋步"), timeout=2)
             return
-        self._apply_move(move)
+        moves = s["moves"]
+        replaying = (
+            rewind_continue_mode() == "replay"
+            and s["step"] < len(moves)
+            and moves[s["step"]] == move
+        )
+        self._apply_move(move, replay=replaying)
         self.query_one("#board", Board).focus()
 
-    def _apply_move(self, move):
+    def _apply_move(self, move, replay=False):
         s = self.session
         game = self._game()
         if move not in game.legal_moves():
@@ -1105,12 +1142,18 @@ class GameScreen(Screen):
         apply_move(game, move)
         log.info("Move: %s -> %s", side, move_text(move))
         moves = s["moves"]
-        if s["step"] < len(moves):  # rewound: branch the history here
-            del moves[s["step"] :]
-            del s["history"][s["step"] + 1 :]
-        moves.append(move)
-        s["history"].append(history_point(game))
-        s["step"] = len(moves)
+        if replay:
+            if s["step"] < len(moves) and moves[s["step"]] == move:
+                s["step"] += 1
+            else:
+                replay = False
+        if not replay:
+            if s["step"] < len(moves):  # rewound: branch the history here
+                del moves[s["step"] :]
+                del s["history"][s["step"] + 1 :]
+            moves.append(move)
+            s["history"].append(history_point(game))
+            s["step"] = len(moves)
         s["analysis_gen"] += 1
         s["reason_move"] = None
         self._last_move = time.monotonic()
@@ -1124,6 +1167,10 @@ class GameScreen(Screen):
         game = s["game"]
         if game is None or game.is_over() or self._ai_busy or not is_ai_turn(s):
             return False
+        if rewind_continue_mode() == "replay" and s["step"] < len(s["moves"]):
+            recorded = s["moves"][s["step"]]
+            if recorded in game.legal_moves():
+                return self._apply_move(recorded, replay=True)
         x_type, o_type = side_types(s)
         ai_type = x_type if game.current == X else o_type
         snapshot = game.clone()
@@ -1155,7 +1202,7 @@ class GameScreen(Screen):
             )
         except Exception as e:  # noqa: BLE001 - report engine failures to the UI
             log.error("AI move failed: %s", e)
-            self.app.call_from_thread(self._ai_failed, gen, gid, tok)
+            self.app.call_from_thread(self._ai_failed, gen, gid, tok, str(e))
             return
         elapsed = time.monotonic() - t0
         self.app.call_from_thread(self._ai_done, move, gen, gid, tok, trace, elapsed)
@@ -1184,15 +1231,14 @@ class GameScreen(Screen):
             self._ai_trace = trace
         self._apply_move(move)
 
-    def _ai_failed(self, gen, gid, tok):
+    def _ai_failed(self, gen, gid, tok, message=""):
         if self._closed or tok != self._ai_token:
             return
         self._ai_busy = False
         self._ai_progress = None
         self._render_status()
-        self.notify(
-            t("AI error — see the log", "AI 發生錯誤，請看日誌"), severity="error", timeout=4
-        )
+        text = message or t("AI error — see the log", "AI 發生錯誤，請看日誌")
+        self.notify(text, severity="error", timeout=8)
 
     # -- CvC --------------------------------------------------------------
 

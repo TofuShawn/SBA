@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Compile and link the C search engines (`src/engines/*.c`) directly into
-//! `sba-core` with zero extra Cargo dependencies.
+//! the `sba-engine` cdylib with zero extra Cargo dependencies.
 
 use std::env;
 use std::path::PathBuf;

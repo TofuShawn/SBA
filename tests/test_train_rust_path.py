@@ -11,6 +11,7 @@ safetensors records so load_records returns them.
 
 import csv as _csv
 import os
+import random
 
 import numpy as np
 import pytest
@@ -87,6 +88,11 @@ def fake_rust(monkeypatch, tmp_path):
     monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("rust", "/fake/exe"))
     # round artifacts under the test's tmp_path (the repo logs/ tree stays clean)
     monkeypatch.setattr(alphazero, "MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(
+        alphazero,
+        "_eval_az_move",
+        lambda game, weights_path, budget: random.choice(game.legal_moves()),
+    )
     return calls
 
 
@@ -400,46 +406,36 @@ def test_train_explicit_rust_normal_raises(fake_rust):
     assert fake_rust == []
 
 
-def test_train_auto_normal_downgrades_to_python(fake_rust):
-    # rust resolved via auto + normal: silently falls back to Python with a
-    # reason event after the rust announcement fires first.
-    events = []
-    model = alphazero.train(
-        alphazero.TrainCfg(
-            games=2,
-            sims=2,
-            eval_every=100,
-            eval_games=1,
-            eval_sims=32,
-            lr=1e-4,
-            steps_per_game=1,
-            channels=8,
-            blocks=1,
-            save=False,
-            quiet=True,
-            replay_cap=10,
-            game_type="normal",
-            eval_ai="Random",
-            selfplay_engine="auto",
-            round_games=2,
-        ),
-        hooks=alphazero.TrainHooks(on_event=events.append),
-    )
-    assert model is not None
+def test_train_auto_normal_raises(fake_rust):
+    # D94: no Python fallback remains — 'auto' on Normal raises up front
+    # instead of silently spawning a Python self-play pool.
+    with pytest.raises(ValueError, match=r"--selfplay-engine rust.*--game-type normal"):
+        alphazero.train(
+            alphazero.TrainCfg(
+                games=2,
+                sims=2,
+                eval_every=100,
+                eval_games=1,
+                eval_sims=32,
+                lr=1e-4,
+                steps_per_game=1,
+                channels=8,
+                blocks=1,
+                save=False,
+                quiet=True,
+                replay_cap=10,
+                game_type="normal",
+                eval_ai="Random",
+                selfplay_engine="auto",
+                round_games=2,
+            )
+        )
     assert fake_rust == []
-    engines = [e for e in events if e["type"] == "selfplay_engine"]
-    assert engines[0] == {"type": "selfplay_engine", "engine": "rust", "workers": 1}
-    assert engines[1] == {
-        "type": "selfplay_engine",
-        "engine": "python",
-        "reason": "game_type/stage/value_target unsupported by rust path",
-    }
-    assert [e["game"] for e in events if e["type"] == "game"] == [1, 2]
 
 
-def test_auto_downgrades_to_python_without_exe(monkeypatch):
+def test_auto_resolves_rust_without_exe(monkeypatch):
     monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: None)
-    assert rustselfplay.resolve_engine("auto", None) == ("python", None)
+    assert rustselfplay.resolve_engine("auto", None) == ("rust", None)
 
 
 def test_main_parses_selfplay_flags():
@@ -480,6 +476,11 @@ def test_train_rust_retry_fills_middle_gap_without_duplicating_seeds(monkeypatch
     monkeypatch.setattr(rustselfplay, "find_exe", lambda explicit=None: "/fake/exe")
     monkeypatch.setattr(rustselfplay, "resolve_engine", lambda arg, exe: ("rust", "/fake/exe"))
     monkeypatch.setattr(alphazero, "MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(
+        alphazero,
+        "_eval_az_move",
+        lambda game, weights_path, budget: random.choice(game.legal_moves()),
+    )
     alphazero.train(
         alphazero.TrainCfg(
             games=4,

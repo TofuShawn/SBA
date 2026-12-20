@@ -56,8 +56,8 @@ extra flags).
 
 **CPU-only / headless environments:**
 
-- `clippy-core` checks the default `wgpu` backend at compile time and needs no
-  GPU device.
+- `clippy-core` checks the default `wgpu` + native Vulkan features at compile
+  time and needs no GPU device.
 - `test-rust` already passes `--no-default-features --features cpu` to
   `sba-core`, so Cargo tests run on CPU without Vulkan/DX12.
 - If you want `pytest` to run the `sba-core` binary tests (`sba_debug`,

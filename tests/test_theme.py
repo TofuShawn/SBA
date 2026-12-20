@@ -24,7 +24,7 @@ def _config_file(tmp_path, monkeypatch):
     touches the real config.toml (same pattern as test_config_env)."""
     path = tmp_path / "config.toml"
     path.write_text(
-        "[engine]\nc_mcts = true\n\n[session]\nmcts_budget = 800\n"
+        "[engine]\ntree_reuse = true\n\n[session]\nmcts_budget = 800\n"
         'minimax_depth = 4\ntheme = "DARK"\n',
         encoding="utf-8",
     )
@@ -36,11 +36,20 @@ def _config_file(tmp_path, monkeypatch):
 def _restore_dark():
     """Direct module rebind (no persist) — a test must never leave the
     suite in another theme, and must never write the real config.toml on
-    the way out."""
+    the way out. The application-wide sheet is cleared too: the suite starts
+    without one, and leaving the IKB sheet installed changes default widget
+    fonts (and metrics) for later Qt tests."""
     yield
     qtui.ACTIVE_THEME = "DARK"
     qtui.PAL = qtui.PALETTE["DARK"]
     qtui.QSS = qtui._load_qss("DARK")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        return
+    app = QApplication.instance()
+    if app is not None:
+        app.setStyleSheet("")
 
 
 def _qapp():
@@ -235,6 +244,45 @@ def test_settings_page_switches_theme_live(_config_file):
     settings.refresh_values()
     assert combo.currentData() == "IKB"
     assert qtui.set_theme("DARK") is True
+
+
+def test_settings_page_chart_direction_modes_live(_config_file):
+    """INTERFACE offers the three slope-colouring modes; picking one saves
+    [session] chart_direction and updates an open GamePage's chart live."""
+    _qapp()
+    import tomllib
+
+    settings = qtui.SettingsPage()
+    page = qtui.GamePage()
+    try:
+        combo = settings.chart_dir_combo
+        offered = [combo.itemData(i) for i in range(combo.count())]
+        assert offered == list(qtui.CHART_DIRECTION_MODES) == ["none", "theme", "green_red"]
+        assert combo.currentData() == "theme"
+        assert page.hist_x_series.directionMode() == "theme"
+
+        combo.activated.emit(combo.findData("green_red"))
+        assert qtui.chart_direction() == "green_red"
+        assert page.hist_x_series.directionMode() == "green_red"
+        with open(_config_file, "rb") as fh:
+            assert tomllib.load(fh)["session"]["chart_direction"] == "green_red"
+
+        assert qtui.set_chart_direction("bogus") is False
+        assert qtui.chart_direction() == "green_red"
+        assert qtui.set_chart_direction("none") is True
+        assert page.hist_x_series.directionMode() == "none"
+
+        combo.setCurrentIndex(combo.findData("theme"))  # programmatic only
+        assert page.hist_x_series.directionMode() == "none"
+        settings.refresh_values()
+        assert combo.currentData() == "none"
+        combo.activated.emit(combo.findData("theme"))
+        assert page.hist_x_series.directionMode() == "theme"
+    finally:
+        qtui.set_chart_direction("theme")  # restore for later tests
+        page.deleteLater()
+        settings.deleteLater()
+        _qapp().processEvents()
 
 
 def test_board_reads_the_theme_at_paint_time():

@@ -8,7 +8,7 @@ go through the live ``qtui`` module so the tests' direct module rebinds and
 live set_theme switches keep working (D47).
 """
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QSettings, QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -26,7 +26,10 @@ from session.SBA import (
     AI_OPTIONS,
     ai_options_annotated,
     ai_options_for,
+    alphazero_benchmark,
+    alphazero_engine_label,
     alphazero_model_label,
+    alphazero_runtime,
     new_session,
     t,
 )
@@ -34,17 +37,57 @@ from ui import qtui
 from ui.qt_widgets import EndfieldPage, NativeBanner, _deck_button
 
 
-def _az_model_status_text():
-    """One-line readout of the active Ultimate AlphaZero weights."""
+# Last native measurement of this process (None until the user measures).
+# Kept per-process on purpose: a number measured on another GPU/session must
+# not be shown as if it were live.
+_NN_MEASURED = None
+
+
+def _az_model_status_text(include_engine=True):
+    """One-line readout of the active Ultimate AlphaZero weights + engine.
+
+    `include_engine=False` drops the engine suffix when the caller already
+    prints it on its own line (the Settings inference card)."""
+    label = t("AlphaZero model", "AlphaZero 模型")
     info = alphazero_model_label("ultimate")
     if info is None:
-        return t("AlphaZero model: none installed", "AlphaZero 模型：尚未安裝")
-    return t(f"AlphaZero model: {info}", f"AlphaZero 模型：{info}")
+        return f"{label}: {t('none installed', '尚未安裝')}"
+    engine = alphazero_engine_label("ultimate") if include_engine else None
+    suffix = f" · {engine}" if engine else ""
+    return f"{label}: {info}{suffix}"
+
+
+def _engine_eyebrow_text():
+    """Menu eyebrow: engine count + the native layers that really run here.
+
+    'NATIVE VULKAN NN' is claimed only when the native worker's ready banner
+    reports the Vulkan backend; otherwise the line stays as it was (probe is
+    cached per exe/weights signature, so this costs no extra spawn)."""
+    parts = [f"{len(AI_OPTIONS)} ENGINES", "NATIVE C ENGINE"]
+    info = alphazero_runtime("ultimate")
+    if info is not None and info.get("backend") == "vulkan":
+        parts.append("NATIVE VULKAN NN")
+    return " │ ".join(parts)
+
+
+class _NNBenchWorker(QThread):
+    """Run the live NN measurement off the UI thread (the first spawn of the
+    native worker takes ~0.2 s and would otherwise freeze the page)."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.done.emit(alphazero_benchmark())
+        except Exception as e:  # noqa: BLE001 - the page shows whatever went wrong
+            self.failed.emit(str(e))
 
 
 class MenuPage(EndfieldPage):
     start_requested = Signal(object)
     settings_requested = Signal()
+    lab_requested = Signal()
     GIANT_TEXT = "UTTT"
     BACKDROP = "static/backgrounds/survey-dark.svg"
     IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
@@ -62,8 +105,17 @@ class MenuPage(EndfieldPage):
         title = QLabel("終極井字棋")
         title.setObjectName("title")
         root.addWidget(title)
-        # real numbers only (endfield-ui rule): engines from AI_OPTIONS
-        root.addWidget(qtui.deck_label(f"{len(AI_OPTIONS)} ENGINES │ NATIVE C ENGINE", size=12))
+        # real numbers only (endfield-ui rule): engines from AI_OPTIONS, and
+        # the native NN layer only when the probe says it is what runs
+        self.engine_eyebrow = qtui.deck_label(_engine_eyebrow_text(), size=12)
+        eye_row = QHBoxLayout()
+        eye_row.addWidget(self.engine_eyebrow)
+        eye_row.addStretch(1)
+        self.lab_btn = _deck_button(t("Engine Lab", "引擎實驗室"))
+        self.lab_btn.setObjectName("ghost")
+        self.lab_btn.clicked.connect(self.lab_requested.emit)
+        eye_row.addWidget(self.lab_btn)
+        root.addLayout(eye_row)
         root.addSpacing(2)
         # Persistent diagnosis (not only the Start-time dialog): a package
         # missing a native binary looks perfectly healthy until the moment it
@@ -74,6 +126,12 @@ class MenuPage(EndfieldPage):
         root.addWidget(self._build_setup_card())
         root.addStretch(1)
         self._update_visibility()
+
+    def refresh_engine_status(self):
+        """Re-read the engine identity on page entry: a rebuilt `sba_debug`
+        finished in another window should show up without a restart."""
+        self.engine_eyebrow.setText(_engine_eyebrow_text())
+        self.az_model_label.setText(_az_model_status_text())
 
     def _field_row(self, label_text, widget):
         """One muted label (fixed width) + its control, endfield style."""
@@ -177,6 +235,7 @@ class MenuPage(EndfieldPage):
 
         self.az_model_label = QLabel(_az_model_status_text())
         self.az_model_label.setObjectName("muted")
+        self.az_model_label.setWordWrap(True)
         card_lay.addWidget(self.az_model_label)
 
         self.reduce_anim = QCheckBox(t("Reduce Motion (no animations)", "減少動態（停用動畫）"))
@@ -271,58 +330,107 @@ class SettingsPage(EndfieldPage):
     IKB_BACKDROP = "static/backgrounds/survey-ikb.svg"
 
     KEY_LABELS = {
-        "c_mcts": ("MCTS tree search in C", "C 完整 MCTS 樹搜尋"),
-        "c_minimax": ("Minimax backends in C", "C Minimax 後端"),
-        "c_rollout_pattern": (
-            "Pattern rollout (research, slower)",
-            "Pattern rollout（研究用，較慢）",
-        ),
-        "rollout_heuristic": ("Heuristic rollout (win/block)", "啟發式 rollout（贏/擋）"),
-        "tree_reuse": ("Reuse search tree between moves", "跨手重用搜尋樹"),
-        "dynamic_uct": ("Dynamic UCT exploration", "動態 UCT 探索"),
+        "c_rollout_pattern": ("Pattern rollout", "Pattern 變體"),
+        "rollout_heuristic": ("Heuristic rollouts", "啟發式 rollout"),
+        "tree_reuse": ("Tree reuse", "跨手重用搜尋樹"),
+        "dynamic_uct": ("Dynamic UCT", "動態 UCT 探索"),
         "opening_book": ("Opening book", "開局書"),
-        "micro_tablebase": ("Micro endgame tablebase", "micro 殘局表"),
-        "multithreaded": (
-            "Multithreaded MCTS (C root parallelization)",
-            "多執行緒 MCTS（C 樹根並行）",
-        ),
-        "symmetry": ("Symmetry reduction", "對稱性歸約"),
-        "use_lmr": ("Late move reductions", "LMR 剪枝"),
-        "use_killers": ("Killer move heuristic", "殺手棋啟發"),
+        "micro_tablebase": ("Micro tablebase", "micro 殘局表"),
+        "multithreaded": ("Multithreaded MCTS", "多執行緒 MCTS"),
+        "symmetry": ("Symmetry dedup", "根節點對稱性歸約"),
+        "use_lmr": ("LMR", "LMR 剪枝"),
+        "use_killers": ("Killer heuristic", "殺手棋啟發"),
         "use_aspiration": ("Aspiration windows", "期望視窗"),
-        "use_eval_ordering": ("Eval-based root ordering", "根節點評估排序"),
+        "use_eval_ordering": ("Eval root ordering", "根節點評估排序"),
     }
 
-    # Functional grouping: (deck title, one-line explanation, [switch keys]).
-    # Everything here lives in the [engine] section of config.toml.
+    # Functional grouping: (deck title, zh subtitle, hint en, hint zh,
+    # [switch keys]). Every key lives in the [engine] section of config.toml;
+    # the numeric knobs are attached to their matching deck via GROUP_SPINS.
     GROUPS = [
-        (
-            "C ENGINE BACKENDS",
-            "C 引擎後端",
-            "哪些演算法走原生 C 實作。關閉 c_mcts 後 MCTS 家族在 Ultimate 停用；"
-            "關閉 c_minimax 後 Minimax／Minimax Pro 停用（無 Python 回退）。",
-            ["c_mcts", "c_minimax", "c_rollout_pattern"],
-        ),
         (
             "MCTS SEARCH",
             "MCTS 搜尋行為",
-            "影響 C 樹搜尋策略與棋力——C 引擎是唯一後端。"
-            "多執行緒 = C 樹根節點並行（threads 上限由 workers 決定）。",
-            ["rollout_heuristic", "tree_reuse", "dynamic_uct", "multithreaded"],
+            "Tuning for the MCTS family (MCTS / RAVE / GRAVE / Flat MCTS). "
+            "Heuristic vs pattern rollouts (pattern is a research variant at "
+            "~4.4x cost); symmetry dedup is root-only on MCTS/RAVE; multithreaded "
+            "parallelizes MCTS roots only (RAVE/GRAVE and Flat MCTS stay "
+            "single-threaded) and workers caps the thread count.",
+            "MCTS 家族（MCTS／RAVE／GRAVE／Flat MCTS）的搜尋調整。"
+            "啟發式或 Pattern rollout（Pattern 為研究變體，約 4.4 倍成本）；"
+            "對稱性歸約只在 MCTS／RAVE 根節點；多執行緒只並行 MCTS 根節點"
+            "（RAVE／GRAVE 與 Flat MCTS 維持單執行緒），執行緒數上限由 workers 決定。",
+            [
+                "rollout_heuristic",
+                "c_rollout_pattern",
+                "tree_reuse",
+                "dynamic_uct",
+                "symmetry",
+                "multithreaded",
+            ],
         ),
         (
-            "SEARCH AIDS",
-            "搜尋輔助結構",
-            "開局書、殘局表與對稱性歸約。",
-            ["opening_book", "micro_tablebase", "symmetry"],
+            "MINIMAX PRO",
+            "Minimax Pro 設定",
+            "Minimax and Minimax Pro only: the micro tablebase feeds the static "
+            "evaluator; LMR, killers, aspiration and root ordering accelerate "
+            "Pro; the time cap bounds each Pro move.",
+            "僅影響 Minimax 與 Minimax Pro：micro 殘局表供靜態評估使用；"
+            "LMR、殺手棋、期望視窗與根節點排序加速 Pro；時間上限約束 Pro 每步。",
+            [
+                "micro_tablebase",
+                "use_lmr",
+                "use_killers",
+                "use_aspiration",
+                "use_eval_ordering",
+            ],
         ),
         (
-            "MINIMAX PRUNING",
-            "MINIMAX PRO 剪枝",
-            "僅影響 Minimax Pro 引擎的搜尋加速。",
-            ["use_lmr", "use_killers", "use_aspiration", "use_eval_ordering"],
+            "OPENING BOOK",
+            "開局書",
+            "Curated opening plies returned before searching: Basic, Minimax, "
+            "Minimax Pro and the MCTS family use it; Random, Flat MCTS, Solver "
+            "and AlphaZero ignore it.",
+            "搜尋前直接回傳的策展開局手：Basic、Minimax、Minimax Pro 與 MCTS 家族"
+            "會使用；Random、Flat MCTS、Solver 與 AlphaZero 不使用。",
+            ["opening_book"],
+        ),
+        (
+            "AI ASSISTANT",
+            "AI 助手",
+            "Simulation budget per position for the game page's Best Moves "
+            "analysis; re-read on every analysis trigger.",
+            "對局頁「最佳著法」分析每個局面的模擬數；每次觸發分析時重讀。",
+            [],
         ),
     ]
+
+    GROUP_SPINS = {
+        "MCTS SEARCH": ("workers",),
+        "MINIMAX PRO": ("pro_time_ms",),
+        "AI ASSISTANT": ("assistant_sims",),
+    }
+
+    # key -> (en label, zh label, widget attr, lo, hi, step)
+    SPIN_ROWS = {
+        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 1, 16, 1),
+        "pro_time_ms": (
+            "Minimax Pro time cap (ms)",
+            "Minimax Pro 每步時限（毫秒）",
+            "pro_time_spin",
+            100,
+            60000,
+            500,
+        ),
+        "assistant_sims": (
+            "Best Moves analysis sims",
+            "最佳著法分析模擬數",
+            "assistant_sims_spin",
+            200,
+            30000,
+            100,
+        ),
+    }
 
     def __init__(self):
         super().__init__()
@@ -331,34 +439,37 @@ class SettingsPage(EndfieldPage):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
+        root.setContentsMargins(16, 8, 16, 12)
+        root.setSpacing(10)
         root.addWidget(qtui.make_stripe())
         top = QHBoxLayout()
         title = QLabel("Settings — 設定")
         title.setObjectName("title")
         top.addWidget(title)
         top.addStretch(1)
-        back = _deck_button(t("Back to Menu", "返回選單"))
-        back.setObjectName("ghost")
-        back.clicked.connect(self.back_requested.emit)
-        top.addWidget(back)
+        self.back_btn = _deck_button(t("Back to Menu", "返回選單"))
+        self.back_btn.setObjectName("ghost")
+        self.back_btn.clicked.connect(self.back_requested.emit)
+        top.addWidget(self.back_btn)
         root.addLayout(top)
         root.addWidget(self._build_interface_card())
+        root.addWidget(self._build_inference_card())
         root.addWidget(qtui.deck_label("ENGINE SWITCHES // config.toml"))
         root.addWidget(self._build_switch_panel(), 1)
         root.addLayout(self._build_button_row())
 
     def _build_interface_card(self):
-        """Theme picker. One combo, applied the moment it changes:
-        qtui.set_theme repaints every open page, so no restart and no Save
-        are involved."""
+        """Interface & play pickers (theme, chart slope, rewind continuation).
+        Each combo applies the moment it changes: qtui.set_theme and friends
+        repaint the open pages and persist to config.toml — no restart."""
         card = QFrame()
         card.setObjectName("card")
         lay = QVBoxLayout(card)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(6)
         head = QHBoxLayout()
-        head.addWidget(qtui.deck_label("INTERFACE"))
-        sub = QLabel(t("Interface", "介面"))
+        head.addWidget(qtui.deck_label("INTERFACE & PLAY"))
+        sub = QLabel(t("Interface & play", "介面與對局"))
         sub.setObjectName("muted")
         head.addSpacing(8)
         head.addWidget(sub)
@@ -366,27 +477,143 @@ class SettingsPage(EndfieldPage):
         lay.addLayout(head)
         hint = QLabel(
             t(
-                "The theme switches live and is saved to config.toml.",
-                "佈景主題即時切換，並保存到 config.toml。",
+                "Theme, chart slope colours and rewind continuation switch live "
+                "and are saved to config.toml.",
+                "佈景主題、曲線方向配色與回退後續行方式即時切換，並保存到 config.toml。",
             )
         )
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)
-        row = QHBoxLayout()
-        lab = QLabel(t("Theme", "佈景主題"))
-        row.addWidget(lab)
         self.theme_combo = qtui._deck_combo()
         # activated (a user choice only): showing the live theme on page
         # entry must not re-apply it
         self.theme_combo.activated.connect(self._on_theme_chosen)
-        row.addWidget(self.theme_combo, 1)
-        lay.addLayout(row)
-        self.az_model_label = QLabel(_az_model_status_text())
-        self.az_model_label.setObjectName("muted")
-        lay.addWidget(self.az_model_label)
+        self.chart_dir_combo = qtui._deck_combo()
+        self.chart_dir_combo.activated.connect(self._on_chart_dir_chosen)
+        self.rewind_combo = qtui._deck_combo()
+        self.rewind_combo.activated.connect(self._on_rewind_chosen)
+        rows = (
+            (t("Theme", "佈景主題"), self.theme_combo),
+            (t("Chart slope", "曲線方向配色"), self.chart_dir_combo),
+            (t("After rewind", "回退後續行"), self.rewind_combo),
+        )
+        for label, combo in rows:
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            lab = QLabel(label)
+            lab.setObjectName("muted")
+            lab.setMinimumWidth(230)
+            lab.setWordWrap(True)
+            row.addWidget(lab)
+            combo.setMinimumWidth(320)
+            combo.setMaximumWidth(520)
+            row.addWidget(combo, 1)
+            row.addStretch(0)
+            lay.addLayout(row)
         self.sync_theme_combo()
+        self.sync_chart_dir_combo()
+        self.sync_rewind_combo()
         return card
+
+    def _build_inference_card(self):
+        """What really runs AlphaZero's network + a live measurement button.
+
+        Every value shown comes from the native worker's ready banner or a
+        timed round trip against it — no hard-coded performance claims."""
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(qtui.deck_label("INFERENCE"))
+        sub = QLabel(t("Inference engine", "推理引擎"))
+        sub.setObjectName("muted")
+        head.addSpacing(8)
+        head.addWidget(sub)
+        head.addStretch(1)
+        self.nn_bench_btn = _deck_button(t("Measure NN speed", "量測 NN 速度"))
+        self.nn_bench_btn.clicked.connect(self._on_measure_nn)
+        head.addWidget(self.nn_bench_btn)
+        lay.addLayout(head)
+        self.az_model_label = QLabel(_az_model_status_text(include_engine=False))
+        self.az_model_label.setObjectName("muted")
+        self.az_model_label.setWordWrap(True)
+        lay.addWidget(self.az_model_label)
+        self.nn_engine_label = QLabel("")
+        self.nn_engine_label.setObjectName("muted")
+        self.nn_engine_label.setWordWrap(True)
+        lay.addWidget(self.nn_engine_label)
+        self.nn_measured_label = QLabel("")
+        self.nn_measured_label.setObjectName("muted")
+        self.nn_measured_label.setWordWrap(True)
+        lay.addWidget(self.nn_measured_label)
+        self._nn_bench_worker = None
+        self.sync_inference_card()
+        return card
+
+    def sync_inference_card(self):
+        """Refresh the inference card from the probe + the last measurement."""
+        if hasattr(self, "az_model_label"):
+            # engine identity has its own line below — do not print it twice
+            self.az_model_label.setText(_az_model_status_text(include_engine=False))
+        info = alphazero_runtime("ultimate")
+        engine = alphazero_engine_label("ultimate")
+        busy = self._nn_bench_worker is not None and self._nn_bench_worker.isRunning()
+        label = t("Engine", "引擎")
+        if info is not None:
+            self.nn_engine_label.setText(f"{label}: {engine}")
+            self.nn_bench_btn.setEnabled(not busy)
+        elif engine is not None:
+            fallback = t(
+                "native worker unavailable, torch fallback", "原生 worker 不可用，退回 torch"
+            )
+            self.nn_engine_label.setText(f"{label}: {engine} · {fallback}")
+            self.nn_bench_btn.setEnabled(False)
+        else:
+            self.nn_engine_label.setText(f"{label}: {t('unavailable', '不可用')}")
+            self.nn_bench_btn.setEnabled(False)
+        self._render_nn_measure()
+
+    def _render_nn_measure(self):
+        r = _NN_MEASURED
+        label = t("Measured", "量測值")
+        if r is None:
+            state = t("not yet — press Measure", "尚未量測 — 按「量測 NN 速度」")
+            self.nn_measured_label.setText(f"{label}: {state}")
+        else:
+            text = f"priors {r['priors_ms']:.2f} ms · {r['sims']} sims {r['search_ms']:.2f} ms"
+            self.nn_measured_label.setText(f"{label}: {text}")
+
+    def _on_measure_nn(self):
+        if self._nn_bench_worker is not None and self._nn_bench_worker.isRunning():
+            return
+        self.nn_bench_btn.setEnabled(False)
+        self.nn_measured_label.setText(t("Measuring…", "量測中…"))
+        worker = _NNBenchWorker(self)
+        worker.done.connect(self._on_nn_bench_done)
+        worker.failed.connect(self._on_nn_bench_failed)
+        worker.finished.connect(self._reap_nn_bench)
+        self._nn_bench_worker = worker
+        worker.start()
+
+    def _on_nn_bench_done(self, result):
+        global _NN_MEASURED
+        _NN_MEASURED = result
+        self._render_nn_measure()
+        self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
+
+    def _on_nn_bench_failed(self, message):
+        self.nn_measured_label.setText(t("Measure failed", "量測失敗") + ": " + message)
+        self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
+
+    def _reap_nn_bench(self):
+        worker = self.sender()
+        if worker is self._nn_bench_worker:
+            self._nn_bench_worker = None
+        if worker is not None:
+            worker.deleteLater()
 
     def sync_theme_combo(self):
         """List the switchable themes with the live one selected."""
@@ -402,9 +629,44 @@ class SettingsPage(EndfieldPage):
         if not qtui.set_theme(self.theme_combo.itemData(index)):
             self.sync_theme_combo()  # refused: show the theme still active
 
+    def sync_chart_dir_combo(self):
+        """List the three slope-colouring modes with the live one selected."""
+        combo = self.chart_dir_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for mode in qtui.CHART_DIRECTION_MODES:
+            combo.addItem(t(*qtui.CHART_DIRECTION_LABELS[mode]), mode)
+        combo.setCurrentIndex(max(0, combo.findData(qtui.chart_direction())))
+        combo.blockSignals(False)
+
+    def _on_chart_dir_chosen(self, index):
+        mode = self.chart_dir_combo.itemData(index)
+        if not qtui.set_chart_direction(mode):
+            self.sync_chart_dir_combo()  # refused: show the live mode
+
+    def sync_rewind_combo(self):
+        """List the two rewind-continuation modes with the live one selected."""
+        combo = self.rewind_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for mode in qtui.REWIND_CONTINUE_MODES:
+            combo.addItem(t(*qtui.REWIND_CONTINUE_LABELS[mode]), mode)
+        combo.setCurrentIndex(max(0, combo.findData(qtui.rewind_continue())))
+        combo.blockSignals(False)
+
+    def _on_rewind_chosen(self, index):
+        mode = self.rewind_combo.itemData(index)
+        if not qtui.set_rewind_continue(mode):
+            self.sync_rewind_combo()  # refused: show the live mode
+
+    def apply_rewind_continue(self):
+        """Live-refresh the combo when another page toggled the mode."""
+        if hasattr(self, "rewind_combo"):
+            self.sync_rewind_combo()
+
     def _build_switch_panel(self):
         """Scrollable panel: one card per GROUPS deck. The numeric knobs
-        (workers / assistant_sims / pro_time_ms) ride inside their decks."""
+        (workers / pro_time_ms / assistant_sims) ride inside their matching deck."""
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -414,18 +676,33 @@ class SettingsPage(EndfieldPage):
         panel_lay.setSpacing(12)
 
         self._checks = {}
-        for deck, zh, hint, keys in self.GROUPS:
-            panel_lay.addWidget(self._build_group_card(deck, zh, hint, keys))
+        self._cards = {}
+        for deck, zh, hint_en, hint_zh, keys in self.GROUPS:
+            card = self._build_group_card(deck, zh, (hint_en, hint_zh), keys)
+            self._cards[deck] = card
+            panel_lay.addWidget(card)
 
         note = QLabel(
             t(
-                "Applies immediately; saved to config.toml. Takes full effect on the next game.",
-                "立即生效並保存到 config.toml，下一局完全套用。",
+                "Save writes these switches to config.toml; they are read live, so "
+                "they take effect from the next move or analysis — no restart or "
+                "new game needed.",
+                "按「保存設定」會寫入 config.toml；開關即時讀取，下一步落子或分析即"
+                "生效——不需重啟或開新局。",
             )
         )
         note.setObjectName("muted")
         note.setWordWrap(True)
         panel_lay.addWidget(note)
+        advanced = QLabel(
+            t(
+                "Advanced parameters (uct_c, rave_k, tt_max) stay hand-edited in config.toml.",
+                "進階參數（uct_c、rave_k、tt_max）仍直接在 config.toml 編輯。",
+            )
+        )
+        advanced.setObjectName("muted")
+        advanced.setWordWrap(True)
+        panel_lay.addWidget(advanced)
         panel_lay.addStretch(1)
         scroll.setWidget(panel)
         return scroll
@@ -444,7 +721,7 @@ class SettingsPage(EndfieldPage):
         head.addWidget(sub)
         head.addStretch(1)
         lay.addLayout(head)
-        hint_lbl = QLabel(hint)
+        hint_lbl = QLabel(t(*hint))
         hint_lbl.setObjectName("muted")
         hint_lbl.setWordWrap(True)
         lay.addWidget(hint_lbl)
@@ -454,40 +731,16 @@ class SettingsPage(EndfieldPage):
             cb.setChecked(bool(cfg_engine(key, False)))
             lay.addWidget(cb)
             self._checks[key] = cb
-        if keys[0] == "c_mcts":
+        for spin_key in self.GROUP_SPINS.get(deck, ()):
+            en, zh_label, attr, lo, hi, step = self.SPIN_ROWS[spin_key]
             lay.addLayout(
                 self._build_spin_row(
-                    t("C search threads", "C 搜尋執行緒數") + "  [workers]",
-                    "workers_spin",
-                    1,
-                    16,
-                    1,
-                    int(cfg_engine("workers", 8)),
-                )
-            )
-            lay.addLayout(
-                self._build_spin_row(
-                    t("AI Assistant sims (Best Moves analysis)", "AI 助手模擬數（最佳著法分析）")
-                    + "  [assistant_sims]",
-                    "assistant_sims_spin",
-                    200,
-                    30000,
-                    100,
-                    int(cfg_engine("assistant_sims", 2000)),
-                )
-            )
-        if keys[0] == "use_lmr":
-            # the C Pro backend caps each move at this wall-clock budget;
-            # without a control here it was hard-wired to 8 s in cengine
-            lay.addLayout(
-                self._build_spin_row(
-                    t("Minimax Pro time cap (ms)", "Minimax Pro 每步時限（毫秒）")
-                    + "  [pro_time_ms]",
-                    "pro_time_spin",
-                    100,
-                    60000,
-                    500,
-                    int(cfg_engine("pro_time_ms", 8000)),
+                    t(en, zh_label) + f"  [{spin_key}]",
+                    attr,
+                    lo,
+                    hi,
+                    step,
+                    int(cfg_engine(spin_key)),
                 )
             )
         return card
@@ -496,12 +749,17 @@ class SettingsPage(EndfieldPage):
         """Label + QSpinBox bound to `self.<attr>`; the three numeric engine
         knobs are the same widget with different bounds."""
         row = QHBoxLayout()
+        row.setSpacing(12)
         lbl = QLabel(text)
+        lbl.setObjectName("muted")
+        lbl.setFixedWidth(520)
+        lbl.setWordWrap(True)
         row.addWidget(lbl)
         spin = QSpinBox()
         spin.setRange(lo, hi)
         spin.setSingleStep(step)
         spin.setValue(value)
+        spin.setFixedWidth(110)
         row.addWidget(spin)
         row.addStretch(1)
         setattr(self, attr, spin)
@@ -524,11 +782,14 @@ class SettingsPage(EndfieldPage):
 
     def refresh_values(self):
         self.sync_theme_combo()
+        self.sync_chart_dir_combo()
+        self.sync_rewind_combo()
         for key, cb in self._checks.items():
             cb.setChecked(bool(cfg_engine(key, False)))
         self.workers_spin.setValue(int(cfg_engine("workers", 8)))
         self.assistant_sims_spin.setValue(int(cfg_engine("assistant_sims", 2000)))
         self.pro_time_spin.setValue(int(cfg_engine("pro_time_ms", 8000)))
+        self.sync_inference_card()
 
     def _on_save(self):
         save_engine_config({"engine": self._collect()})
@@ -537,6 +798,8 @@ class SettingsPage(EndfieldPage):
     def _on_reset(self):
         save_engine_config()  # scalar defaults; hand-managed tables are kept
         self.refresh_values()
+        qtui.refresh_chart_direction()
+        qtui.refresh_rewind_continue()
         self.status_lbl.setText(t("Defaults restored", "已恢復預設"))
 
     def _collect(self):

@@ -26,6 +26,7 @@ Maintenance notes:
 import argparse
 import importlib
 import logging
+import math
 import os
 import sys
 
@@ -38,6 +39,8 @@ try:
         QIcon,
         QImage,
         QPainter,
+        QPainterPath,
+        QPen,
         QPixmap,
     )
     from PySide6.QtWidgets import (
@@ -61,7 +64,7 @@ except ImportError:
     raise SystemExit(1) from None
 
 from core.game import X
-from engines import cengine
+from engines import native
 from engines.ai import cfg_session, save_engine_config
 from session.SBA import (
     _az_engine_unavailable,
@@ -249,19 +252,8 @@ def make_stripe():
     return stripe
 
 
-def _media_icon(kind, color=None, size=20):
-    """Self-drawn transport glyph (back/pause/play/next) — Qt's standard
-    icons ignore the QSS text color and render near-black on the dark
-    theme (user feedback: "black icon in black background"). The glyph
-    takes the icon-ink token, so it follows a live theme switch."""
-    color = PAL["icon_ink"] if color is None else color
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(color))
-    w, h = size, size
+def _paint_transport_glyph(p, kind, w, h, size):
+    """Filled transport triangles/bars (pen/brush preset by the caller)."""
     if kind == "pause":
         bw = max(3, size // 5)
         p.drawRect(int(w * 0.25), int(h * 0.2), bw, int(h * 0.6))
@@ -283,6 +275,120 @@ def _media_icon(kind, color=None, size=20):
                     QPointF(w * (0.22 + dx), h * 0.8),
                 ]
             )
+
+
+def _paint_eye_glyph(p, kind, color, w, h, size):
+    ink = QColor(color)
+    pen = QPen(ink, max(1.6, size * 0.08))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    eye = QPainterPath()
+    eye.moveTo(w * 0.10, h * 0.5)
+    eye.quadTo(w * 0.5, h * 0.04, w * 0.90, h * 0.5)
+    eye.quadTo(w * 0.5, h * 0.96, w * 0.10, h * 0.5)
+    p.drawPath(eye)
+    p.setPen(Qt.NoPen)
+    p.setBrush(ink)
+    p.drawEllipse(QPointF(w * 0.5, h * 0.5), w * 0.125, w * 0.125)
+    if kind == "eye_off":
+        # clear a slim halo through the eye first, then the slash — reads
+        # as an eye-off glyph on any background colour
+        slash = QPen(Qt.black, max(3.6, size * 0.19))
+        slash.setCapStyle(Qt.FlatCap)
+        p.setCompositionMode(QPainter.CompositionMode_Clear)
+        p.setPen(slash)
+        p.drawLine(QPointF(w * 0.2, h * 0.2), QPointF(w * 0.8, h * 0.8))
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        slash.setColor(ink)
+        slash.setWidthF(max(2.0, size * 0.095))
+        p.setPen(slash)
+        p.drawLine(QPointF(w * 0.2, h * 0.2), QPointF(w * 0.8, h * 0.8))
+
+
+def _paint_keys_glyph(p, color, w, h, size):
+    ink = QColor(color)
+    pen = QPen(ink, max(1.4, size * 0.075))
+    pen.setJoinStyle(Qt.MiterJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(w * 0.10, h * 0.22, w * 0.80, h * 0.56))
+    p.setPen(Qt.NoPen)
+    p.setBrush(ink)
+    for y in (0.31, 0.42):
+        for c in range(4):
+            p.drawRect(QRectF(w * (0.19 + c * 0.16), h * y, w * 0.105, h * 0.065))
+    p.drawRect(QRectF(w * 0.30, h * 0.57, w * 0.40, h * 0.065))
+    p.drawRect(QRectF(w * 0.17, h * 0.57, w * 0.075, h * 0.065))
+    p.drawRect(QRectF(w * 0.755, h * 0.57, w * 0.075, h * 0.065))
+
+
+def _paint_replay_glyph(p, color, w, h, size):
+    ink = QColor(color)
+    pen = QPen(ink, max(1.8, size * 0.095))
+    pen.setCapStyle(Qt.FlatCap)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    cx, cy, r = w * 0.5, h * 0.5, w * 0.31
+    start, span = 62.0, 256.0
+    p.drawArc(QRectF(cx - r, cy - r, 2.0 * r, 2.0 * r), int(start * 16), int(span * 16))
+    # arrowhead on the arc's leading end, pointing along the sweep
+    end = math.radians(start + span)
+    ex, ey = cx + r * math.cos(end), cy - r * math.sin(end)
+    tx, ty = -math.sin(end), -math.cos(end)
+    nx, ny = -ty, tx
+    arm, half = w * 0.24, w * 0.17
+    p.setPen(Qt.NoPen)
+    p.setBrush(ink)
+    p.drawPolygon(
+        [
+            QPointF(ex + tx * arm, ey + ty * arm),
+            QPointF(ex + nx * half, ey + ny * half),
+            QPointF(ex - nx * half, ey - ny * half),
+        ]
+    )
+
+
+def _paint_search_glyph(p, color, w, h, size):
+    pen = QPen(QColor(color), max(1.8, size * 0.095))
+    pen.setCapStyle(Qt.SquareCap)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QPointF(w * 0.42, h * 0.42), w * 0.24, h * 0.24)
+    p.drawLine(QPointF(w * 0.61, h * 0.61), QPointF(w * 0.83, h * 0.83))
+
+
+def _paint_utility_glyph(p, kind, color, w, h, size):
+    if kind in ("eye", "eye_off"):
+        _paint_eye_glyph(p, kind, color, w, h, size)
+    elif kind == "keys":
+        _paint_keys_glyph(p, color, w, h, size)
+    elif kind == "replay":
+        _paint_replay_glyph(p, color, w, h, size)
+    elif kind == "search":
+        _paint_search_glyph(p, color, w, h, size)
+
+
+def _media_icon(kind, color=None, size=20):
+    """Self-drawn glyphs — Qt's standard icons ignore the QSS text color and
+    render near-black on the dark theme (user feedback: "black icon in black
+    background"). Transport kinds are back/pause/play/next; the small
+    utility buttons use eye/eye_off (reveal all), keys (shortcut legend) and
+    replay/search (rewind continuation). The glyph takes the icon-ink token,
+    so it follows a live theme switch."""
+    color = PAL["icon_ink"] if color is None else color
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    w, h = size, size
+    if kind in ("pause", "play", "back", "next"):
+        _paint_transport_glyph(p, kind, w, h, size)
+    else:
+        _paint_utility_glyph(p, kind, color, w, h, size)
     p.end()
     return QIcon(pm)
 
@@ -318,11 +424,13 @@ PALETTE = {
         "active_outline": "#8A8400",
         "macro_won_x": "#1A242424",
         "macro_won_o": "#1AA29A00",
+        "macro_won_d": "#1A5A6273",
         "grid_line": "#C6C8CC",
         "macro_line": "#8A8D91",
         "flash": "#8A8400",
         "win_fill_x": "#242424",
         "win_fill_o": "#A29A00",
+        "win_fill_d": "#6B7280",
         "win_mark": "#FFFFFF",
         "win_accent": "#E8721C",
         "win_accent_mark": "#FFFFFF",
@@ -340,6 +448,8 @@ PALETTE = {
         "chart_axis": "#333333",
         "chart_grid": "#C6C8CC",
         "chart_minor": "#0D242424",
+        "chart_up": "#2E7D32",
+        "chart_down": "#C62828",
         "chart_line": "#8A8400",
         "hist_dot": "#8A8400",
         "hatch_base": "#ECEDEE",
@@ -373,11 +483,13 @@ PALETTE = {
         "active_outline": "#FFFA00",
         "macro_won_x": "#17F7F7F7",
         "macro_won_o": "#17FFFA00",
+        "macro_won_d": "#179A9FA8",
         "grid_line": "#232529",
         "macro_line": "#35373C",
         "flash": "#FFFA00",
         "win_fill_x": "#F7F7F7",
         "win_fill_o": "#FFFA00",
+        "win_fill_d": "#8E949C",
         "win_mark": "#09090B",
         # signal orange on the connected win line (was olive green; orange
         # separates from the yellow O-side accent); its badge stays ink
@@ -397,6 +509,8 @@ PALETTE = {
         "chart_axis": "#C6C9CE",
         "chart_grid": "#35373C",
         "chart_minor": "#0CFFFFFF",
+        "chart_up": "#43C27E",
+        "chart_down": "#F0644C",
         "chart_line": "#585858",
         "hist_dot": "#FFFA00",
         "hatch_base": "#1D1D1D",
@@ -436,11 +550,13 @@ PALETTE = {
         "active_outline": "#002FA7",
         "macro_won_x": "#387EA6E0",
         "macro_won_o": "#30D4A400",
+        "macro_won_d": "#30768089",
         "grid_line": "#C9D3E6",
         "macro_line": "#5E6E93",
         "flash": "#002FA7",
         "win_fill_x": "#7EA6E0",
         "win_fill_o": "#FFD60A",
+        "win_fill_d": "#AEB5C2",
         "win_mark": "#0B0B0C",
         "win_accent": "#002FA7",
         "win_accent_mark": "#FFFFFF",
@@ -458,6 +574,8 @@ PALETTE = {
         "chart_axis": "#333A4D",
         "chart_grid": "#C3CEE3",
         "chart_minor": "#14002FA7",
+        "chart_up": "#1E8E5E",
+        "chart_down": "#C0392B",
         "chart_line": "#8A94AB",
         "hist_dot": "#002FA7",
         "hatch_base": "#F1F4FA",
@@ -552,6 +670,79 @@ def switchable_themes():
     return names
 
 
+# Win-rate chart slope colouring: off / theme tones / green up-red down.
+CHART_DIRECTION_MODES = ("none", "theme", "green_red")
+CHART_DIRECTION_DEFAULT = "theme"
+CHART_DIRECTION_LABELS = {
+    "none": ("Off (single colour)", "無標識（單色）"),
+    "theme": ("Theme tones (up X / down O)", "主題色（升 X 色／跌 O 色）"),
+    "green_red": ("Green up / Red down", "綠升紅跌"),
+}
+
+
+def chart_direction():
+    """The live chart slope-colour mode ([session] chart_direction)."""
+    mode = cfg_session("chart_direction", CHART_DIRECTION_DEFAULT)
+    return mode if mode in CHART_DIRECTION_MODES else CHART_DIRECTION_DEFAULT
+
+
+def refresh_chart_direction():
+    """Re-read the mode on every open widget that owns a win-rate chart."""
+    app = QApplication.instance()
+    if app is not None:
+        for w in app.allWidgets():
+            apply = getattr(w, "apply_chart_direction", None)
+            if apply is not None:
+                apply()
+
+
+def set_chart_direction(mode):
+    """Switch chart slope colouring live (Settings combo) and persist to
+    config.toml ([session] chart_direction)."""
+    if mode not in CHART_DIRECTION_MODES:
+        log.warning("set_chart_direction: unknown mode %r", mode)
+        return False
+    save_engine_config({"session": {"chart_direction": mode}})
+    refresh_chart_direction()
+    return True
+
+
+# After a rewind stops on an AI turn: replay the recorded move (keeps the
+# recorded line intact) or make the engine search a new move (branches).
+REWIND_CONTINUE_MODES = ("replay", "research")
+REWIND_CONTINUE_DEFAULT = "replay"
+REWIND_CONTINUE_LABELS = {
+    "replay": ("Replay recorded moves", "回放已記錄步"),
+    "research": ("Engine re-searches (re-move)", "引擎重下（重新搜尋）"),
+}
+
+
+def rewind_continue():
+    """The live rewind-continuation mode ([session] rewind_continue)."""
+    mode = cfg_session("rewind_continue", REWIND_CONTINUE_DEFAULT)
+    return mode if mode in REWIND_CONTINUE_MODES else REWIND_CONTINUE_DEFAULT
+
+
+def refresh_rewind_continue():
+    """Let every open widget showing the mode re-read it (Settings / toggle)."""
+    app = QApplication.instance()
+    if app is not None:
+        for w in app.allWidgets():
+            apply = getattr(w, "apply_rewind_continue", None)
+            if apply is not None:
+                apply()
+
+
+def set_rewind_continue(mode):
+    """Switch how a rewound game continues and persist to config.toml."""
+    if mode not in REWIND_CONTINUE_MODES:
+        log.warning("set_rewind_continue: unknown mode %r", mode)
+        return False
+    save_engine_config({"session": {"rewind_continue": mode}})
+    refresh_rewind_continue()
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Combo factory (plain QComboBox; the theme does the rest via QSS)
 # ---------------------------------------------------------------------------
@@ -612,6 +803,7 @@ _LAZY_EXPORTS = {
     "GamePage": ("ui.qt_game", "GamePage"),
     "MenuPage": ("ui.qt_pages", "MenuPage"),
     "SettingsPage": ("ui.qt_pages", "SettingsPage"),
+    "EnginePage": ("ui.qt_lab", "EnginePage"),
 }
 
 
@@ -652,18 +844,23 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         # local import: the page classes are lazy re-exports (H2 split)
         from ui.qt_game import GamePage
+        from ui.qt_lab import EnginePage
         from ui.qt_pages import MenuPage, SettingsPage
 
         self.menu_page = MenuPage()
         self.game_page = GamePage()
         self.settings_page = SettingsPage()
+        self.lab_page = EnginePage()
         self.menu_page.start_requested.connect(self.start_game)
         self.menu_page.settings_requested.connect(self.show_settings)
+        self.menu_page.lab_requested.connect(self.show_lab)
         self.game_page.back_requested.connect(self.show_menu)
         self.settings_page.back_requested.connect(self.show_menu)
+        self.lab_page.back_requested.connect(self.show_menu)
         self.stack.addWidget(self.menu_page)
         self.stack.addWidget(self.game_page)
         self.stack.addWidget(self.settings_page)
+        self.stack.addWidget(self.lab_page)
         self.setCentralWidget(self.stack)
         self.resize(1024, 740)
 
@@ -680,12 +877,11 @@ class MainWindow(QMainWindow):
             log.error("cannot start the game: %s", " ".join(report["missing"]))
             _show_native_failure(self, report["text"])
             return
-        # 2. The engines that cannot run without the C search core. This is
+        # 2. The engines that cannot run without the native engine. This is
         #    the case the whole-mode check missed: on Normal the board builds
         #    fine, so the old pre-flight let Minimax through and the raise
-        #    landed in AIWorker on the first move. Normal's Solver is exempt
-        #    (tablebase only), and Random/Basic need nothing.
-        if not cengine.available(engine=True):
+        #    landed in AIWorker on the first move. Only Random is exempt.
+        if not native.available():
             report = engine_dependency_report(session)
             if report is not None:
                 log.error("cannot start the game: %s", " ".join(report["missing"]))
@@ -717,13 +913,20 @@ class MainWindow(QMainWindow):
         # strip without restarting the app.
         self.game_page.stop_timers()
         self.menu_page.native_banner.refresh()
+        self.menu_page.refresh_engine_status()
         self._switch_page(self.menu_page)
 
     def show_settings(self):
         self.settings_page.refresh_values()
         self._switch_page(self.settings_page)
 
+    def show_lab(self):
+        # first entry auto-profiles; later entries keep the last measurement
+        self.lab_page.ensure_profile()
+        self._switch_page(self.lab_page)
+
     def closeEvent(self, event):
+        self.lab_page.stop()
         self.game_page.stop_timers()
         for w in list(self.game_page.workers):
             if w.isRunning():

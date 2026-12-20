@@ -1,0 +1,23 @@
+[package]
+name = "sba-engine"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["TofuShawn"]
+repository = "https://github.com/TofuShawn/SBA"
+
+# D97: the native engine moves from a hand-written ctypes bridge (cengine.py)
+# into Rust. This crate links the C search kernels (src/engines/*.c), owns the
+# game dispatch, tree-reuse cache, 3x3 tablebase, opening book, Basic heuristic
+# and position analysis, and ships as the same cdylib name as before
+# (`bin/sba_engine.dll` / `sba_engine.so`) so packaging and probes stay put.
+
+[lib]
+name = "sba_engine"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sba_game = { path = "../sba-game" }
+serde_json = "1"
+rand = "0.8"

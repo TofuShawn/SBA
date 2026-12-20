@@ -8,7 +8,8 @@
 //! `search --weights W --moves "m,i;m,i" --sims N [--batch-size K]` prints one JSON
 //! line of counts and root value with dirichlet_eps 0.0 (deterministic).
 //! `--batch-size` mirrors python's `mcts_search(batch_size=...)`: 256 = wave, 1 = serial.
-//! Exit codes: 0 ok, 1 runtime failure (weights, moves, IO); clap exits 2 on bad usage.
+//! Exit codes: 0 ok, 1 runtime failure (moves, IO), 3 weights read/parse,
+//! 4 Vulkan init, clap exits 2 on bad usage.
 
 use clap::{Parser, Subcommand};
 use rand::{Rng, SeedableRng};
@@ -16,6 +17,7 @@ use sba_core::net::infer_arch;
 #[cfg(not(feature = "vulkan"))]
 use sba_core::net::AzNet;
 use sba_core::search;
+use sba_core::search::Evaluator as _;
 #[cfg(not(feature = "vulkan"))]
 use sba_core::{default_device, worker, DefaultBackend};
 use std::io::{BufRead, Write};
@@ -65,28 +67,81 @@ type Eval = worker::DirectEvaluator<DefaultBackend>;
 #[cfg(feature = "vulkan")]
 type Eval = sba_core::vulkan::VulkanEvaluator;
 
+/// Load failure split by stage: weights read/parse exit 3, Vulkan init exit 4
+/// (same convention as `sba_selfplay`), so `rustinfer.py` can surface the real
+/// cause instead of a misleading torch/weights message.
+struct LoadError {
+    code: i32,
+    message: String,
+}
+
+fn weights_failure(message: String) -> LoadError {
+    LoadError {
+        code: 3,
+        message: format!("weights load failed: {message}"),
+    }
+}
+
+/// What actually runs the network, reported in the `serve` ready banner so
+/// the UI can name the backend / device / conv path it is really using
+/// instead of guessing from how the binary was built.
+struct RuntimeInfo {
+    backend: &'static str,
+    device: String,
+    coopmat: bool,
+}
+
 /// Load the model into the single-caller direct evaluator (no 2 ms bucket
 /// wait, no 1->16 padding): native Vulkan by default, or the selected burn
 /// backend when built without `vulkan`.
-fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize), String> {
+fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeInfo), LoadError> {
     let bytes = std::fs::read(weights)
-        .map_err(|e| format!("cannot read weights {}: {e}", weights.display()))?;
-    let (channels, blocks) = infer_arch(&bytes)?;
+        .map_err(|e| weights_failure(format!("cannot read weights {}: {e}", weights.display())))?;
+    let (channels, blocks) = infer_arch(&bytes).map_err(weights_failure)?;
     #[cfg(not(feature = "vulkan"))]
-    let eval = {
+    let (eval, info) = {
         let device = default_device();
         let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
-        model.try_load_safetensors(&bytes, &device)?;
-        worker::DirectEvaluator::new(model, device)
+        model
+            .try_load_safetensors(&bytes, &device)
+            .map_err(weights_failure)?;
+        #[cfg(feature = "wgpu")]
+        let backend = "burn/wgpu";
+        #[cfg(not(feature = "wgpu"))]
+        let backend = "burn/cpu";
+        let info = RuntimeInfo {
+            backend,
+            device: format!("{device:?}"),
+            coopmat: false,
+        };
+        (worker::DirectEvaluator::new(model, device), info)
     };
     #[cfg(feature = "vulkan")]
-    let eval = sba_core::vulkan::VulkanEvaluator::from_safetensors(&bytes)?;
-    Ok((eval, channels, blocks))
+    let (eval, info) = {
+        let folded = sba_core::weights::load_folded(&bytes).map_err(weights_failure)?;
+        let eval =
+            sba_core::vulkan::VulkanEvaluator::from_weights(&folded).map_err(|e| LoadError {
+                code: 4,
+                message: format!("vulkan init failed: {e}"),
+            })?;
+        let info = RuntimeInfo {
+            backend: "vulkan",
+            device: eval.device_name().to_string(),
+            coopmat: eval.cooperative_matrix(),
+        };
+        (eval, info)
+    };
+    Ok((eval, channels, blocks, info))
 }
 
 fn fail(message: &str) -> ! {
     eprintln!("{message}");
     std::process::exit(1);
+}
+
+fn fail_load(err: LoadError) -> ! {
+    eprintln!("{}", err.message);
+    std::process::exit(err.code);
 }
 
 fn cmd_planes(games: usize, seed: u64, moves: usize, out: &std::path::Path) {
@@ -143,8 +198,7 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
         }
     }
 
-    let (mut eval, _channels, _blocks) =
-        load_eval(weights).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
+    let (mut eval, _channels, _blocks, _info) = load_eval(weights).unwrap_or_else(|e| fail_load(e));
     let limits = search::SearchLimits {
         sims,
         c_puct: 1.5,
@@ -207,9 +261,22 @@ fn game_from_json(v: &serde_json::Value) -> Result<sba_game::SbaGame, String> {
     sba_game::SbaGame::from_parts(px, po, mx, mo, current, active)
 }
 
+/// Median of a non-empty timing list (ms).
+fn median_ms(mut xs: Vec<f64>) -> f64 {
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = xs.len();
+    if n == 0 {
+        0.0
+    } else if n % 2 == 1 {
+        xs[n / 2]
+    } else {
+        (xs[n / 2 - 1] + xs[n / 2]) * 0.5
+    }
+}
+
 fn handle_serve_request(
     req: &serde_json::Value,
-    eval: &mut dyn search::Evaluator,
+    eval: &mut Eval,
     cache: &mut Option<search::SearchCache>,
 ) -> Result<serde_json::Value, String> {
     let op = req
@@ -221,6 +288,72 @@ fn handle_serve_request(
         "reset" => {
             *cache = None;
             Ok(serde_json::json!({ "ok": true }))
+        }
+        "bench" => {
+            // Live forward profile: median end-to-end ms per batch size and,
+            // for `profile_batch`, the per-dispatch GPU timestamp breakdown
+            // (vulkan only — burn backends report an empty ops list).
+            let batches: Vec<usize> = req
+                .get("batches")
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_u64())
+                        .filter_map(|n| usize::try_from(n).ok())
+                        .filter(|&n| n > 0 && n <= 4096)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| vec![1, 16, 64, 256]);
+            let iters = req
+                .get("iters")
+                .and_then(|x| x.as_u64())
+                .map(|n| n.clamp(1, 50) as usize)
+                .unwrap_or(5);
+            #[cfg(feature = "vulkan")]
+            let profile_batch = req
+                .get("profile_batch")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(256);
+            // A fresh board's planes repeated across the batch: realistic
+            // 0/1 mask inputs (random noise could overflow fp16 activations).
+            let plane = sba_game::SbaGame::fresh().planes();
+            let mut out_batches = Vec::with_capacity(batches.len());
+            for &b in &batches {
+                let planes = vec![plane; b];
+                for _ in 0..2 {
+                    eval.evaluate_batch(planes.clone())?;
+                }
+                let mut times = Vec::with_capacity(iters);
+                for _ in 0..iters {
+                    let t0 = std::time::Instant::now();
+                    eval.evaluate_batch(planes.clone())?;
+                    times.push(t0.elapsed().as_secs_f64() * 1e3);
+                }
+                let ms = median_ms(times);
+                #[cfg(feature = "vulkan")]
+                let ops: Vec<serde_json::Value> = if b == profile_batch {
+                    eval.net_mut().set_profile(true);
+                    let res = eval.evaluate_batch(planes.clone());
+                    let prof = eval.net_mut().profile_ms().to_vec();
+                    eval.net_mut().set_profile(false);
+                    res?;
+                    prof.into_iter()
+                        .map(|(name, dt)| serde_json::json!([name, dt]))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                #[cfg(not(feature = "vulkan"))]
+                let ops: Vec<serde_json::Value> = Vec::new();
+                out_batches.push(serde_json::json!({
+                    "batch": b,
+                    "ms": (ms * 1000.0).round() / 1000.0,
+                    "ops": ops,
+                }));
+            }
+            Ok(serde_json::json!({ "ok": true, "batches": out_batches }))
         }
         "priors" => {
             let game = game_from_json(req)?;
@@ -322,17 +455,27 @@ fn handle_serve_request(
     }
 }
 
-fn cmd_serve(weights: &std::path::Path) {
-    let (mut eval, channels, blocks) =
-        load_eval(weights).unwrap_or_else(|e| fail(&format!("weights load failed: {e}")));
-    let mut cache: Option<search::SearchCache> = None;
-    let stdout = std::io::stdout();
-    let mut out = std::io::BufWriter::new(stdout.lock());
-    let ready = serde_json::json!({
+/// The `serve` ready banner: the wire contract with `rustinfer.runtime_info`
+/// (one line of JSON, these exact six keys, `coopmat` a JSON bool). Kept out
+/// of `cmd_serve` so `ready_banner_pins_the_python_wire_contract` can check it
+/// without loading a GPU.
+fn ready_banner(channels: usize, blocks: usize, info: &RuntimeInfo) -> serde_json::Value {
+    serde_json::json!({
         "type": "ready",
         "channels": channels,
         "blocks": blocks,
-    });
+        "backend": info.backend,
+        "device": info.device,
+        "coopmat": info.coopmat,
+    })
+}
+
+fn cmd_serve(weights: &std::path::Path) {
+    let (mut eval, channels, blocks, info) = load_eval(weights).unwrap_or_else(|e| fail_load(e));
+    let mut cache: Option<search::SearchCache> = None;
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let ready = ready_banner(channels, blocks, &info);
     if writeln!(out, "{ready}").is_err() || out.flush().is_err() {
         return;
     }
@@ -372,5 +515,55 @@ fn main() {
             batch_size,
         } => cmd_search(&weights, &moves, sims, batch_size),
         Cmd::Serve { weights } => cmd_serve(&weights),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// Pins the `sba_debug serve` ready line that `az/rustinfer.py` parses and
+    /// that `tests/test_engine_surface.py::_banner()` mirrors in Python: one
+    /// JSON object with exactly these six keys and JSON types. Renaming a
+    /// field here is a wire break — update `runtime_info()` and `_banner()`.
+    #[test]
+    fn ready_banner_pins_the_python_wire_contract() {
+        let info = RuntimeInfo {
+            backend: "vulkan",
+            device: "Test GPU".to_string(),
+            coopmat: true,
+        };
+        let banner = ready_banner(128, 5, &info);
+        let obj = banner.as_object().expect("banner is a JSON object");
+        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["backend", "blocks", "channels", "coopmat", "device", "type"]
+        );
+        assert_eq!(banner["type"], "ready");
+        assert_eq!(banner["channels"], 128);
+        assert_eq!(banner["blocks"], 5);
+        assert_eq!(banner["backend"], "vulkan");
+        assert_eq!(banner["device"], "Test GPU");
+        assert_eq!(banner["coopmat"].as_bool(), Some(true));
+        // `writeln!` adds the newline; the serialized value itself is one line
+        assert!(!banner.to_string().contains('\n'));
+
+        // fp32 fallback: coopmat is still present as a JSON bool
+        let fp32 = ready_banner(
+            64,
+            3,
+            &RuntimeInfo {
+                backend: "burn/wgpu",
+                device: "Default".to_string(),
+                coopmat: false,
+            },
+        );
+        assert_eq!(fp32["channels"], 64);
+        assert_eq!(fp32["backend"], "burn/wgpu");
+        assert_eq!(fp32["coopmat"].as_bool(), Some(false));
+        assert!(matches!(fp32["coopmat"], Value::Bool(_)));
     }
 }

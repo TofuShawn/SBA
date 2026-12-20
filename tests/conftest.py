@@ -8,6 +8,7 @@ The `src/` import path comes from pyproject.toml
 (`tool.pytest.ini_options.pythonpath`) — no sys.path surgery here.
 """
 
+import gc
 import random
 
 import pytest
@@ -22,6 +23,7 @@ def clean_engine():
     reset_engine_caches()
     yield
     reset_engine_caches()
+    gc.collect()  # finalize Qt / C-tree wrappers before the next test
 
 
 def rust_game_from_bits(px=None, po=None, mx=0, mo=0, current=0, active=-1):

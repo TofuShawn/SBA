@@ -25,10 +25,6 @@ def test_engine_note_rust():
     assert tui_tools.engine_note("rust", 8) == "self-play: rust (8 threads)"
 
 
-def test_engine_note_python():
-    assert tui_tools.engine_note("python", 4) == "self-play: python (mp, 4 workers)"
-
-
 def test_train_tui_shows_resolved_engine_note():
     """auto resolves to rust here (find_exe patched to a hit): the page-1
     note states rust + threads, and the workers hint speaks exe-threads."""
@@ -46,10 +42,9 @@ def test_train_tui_shows_resolved_engine_note():
     asyncio.run(_run())
 
 
-def test_train_tui_python_note_when_no_exe():
-    """no exe on the machine → auto falls back to python; the workers hint
-    flips to the mp-worker meaning (the semantic change is visible, not
-    silent)."""
+def test_train_tui_notes_missing_exe():
+    """No exe on the machine → the note says the native exe is not built
+    (D94: there is no Python self-play fallback to fall back to)."""
 
     async def _run():
         with mock.patch.object(rustselfplay, "find_exe", lambda explicit=None: None):
@@ -57,9 +52,9 @@ def test_train_tui_python_note_when_no_exe():
             async with app.run_test(size=(120, 40)) as pilot:
                 await pilot.pause()
                 note = str(app.query_one("#engine-note").content)
-                assert note == "self-play: python (mp, 4 workers)"
+                assert note == "self-play: rust (sba_selfplay not built — python dev.py build)"
                 hint = str(app.query_one("#workers-label").content)
-                assert hint == "自對弈 worker 進程數 / mp worker processes"
+                assert hint == "遊戲執行緒數（單一 exe 進程）/ threads of one exe process"
 
     asyncio.run(_run())
 

@@ -13,15 +13,12 @@ import random
 
 import pytest
 
-from engines import ai
+from engines import ai, native
 from engines.ai import (
     get_basic_move,
     solver_move,
-    build_tablebase,
-    _board_key,
     get_ai_move,
     opening_book_move,
-    build_micro_tablebase,
     position_win_rate,
     position_win_rates,
     set_engine_config,
@@ -100,8 +97,8 @@ def test_solver_winning_move_and_tablebase():
     mv = solver_move(g)
     b = g.board[:]
     b[mv] = g.current
-    assert -build_tablebase()[_board_key(b)] == 1
-    assert len(build_tablebase()) > 5000
+    assert -native.tablebase_value(b, 0) == 1
+    assert native.tables()["reachable"] > 5000
     g2 = NormalGame()
     assert get_ai_move(g2, "Solver", 300) in g2.legal_moves()
 
@@ -137,15 +134,10 @@ def test_opening_book():
 
 
 def test_ultimate_opening_book_responses():
-    from engines.ai import ULTIMATE_BOOK
-
-    for x_move, responses in ULTIMATE_BOOK.items():
-        gu = RustUltimateGame()
-        gu.make_move(*x_move)  # routes the next move into macro x_move[1]
-        legal = set(gu.legal_moves())
-        assert all(r in legal for r in responses)
-        assert any(r[0] == x_move[1] for r in responses)
-    # a real game follows the book for the first two plies, then falls back
+    # the per-entry legality/routing check lives in sba-engine's books.rs
+    # (book_default_entries_are_legal_and_routed); here we pin the behavior
+    # at the facade: a real game follows the book for the first two plies,
+    # then falls back.
     gu = RustUltimateGame()
     first = opening_book_move(gu)
     assert first in gu.legal_moves()
@@ -157,9 +149,8 @@ def test_ultimate_opening_book_responses():
 
 
 def test_micro_tablebase():
-    tb = build_micro_tablebase()
-    assert tb[_board_key([EMPTY] * 9)] == 0
-    assert tb[_board_key([X, X, EMPTY, O, EMPTY, O, EMPTY, EMPTY, EMPTY])] == 1
+    assert native.tablebase_value([EMPTY] * 9, 0) == 0
+    assert native.tablebase_value([X, X, EMPTY, O, EMPTY, O, EMPTY, EMPTY, EMPTY], 0) == 1
 
 
 def test_engine_raise_paths_without_the_dll(monkeypatch):
@@ -167,9 +158,7 @@ def test_engine_raise_paths_without_the_dll(monkeypatch):
     when the native engine is unavailable — no silent degradation, no
     python fallback. The DLL is present here, so the gate is forced off
     (and the opening book is disabled so it cannot answer first)."""
-    from engines import cengine as ce
-
-    monkeypatch.setattr(ce, "available", lambda engine=False: False)
+    monkeypatch.setattr(native, "available", lambda engine=False: False)
     set_engine_config({"engine": {"opening_book": False}})
     try:
         g = RustUltimateGame()
@@ -269,59 +258,17 @@ def test_pvc_termination():
             assert game.is_over() and guard <= 500
 
 
-def test_alphazero_requires_a_trained_model(monkeypatch):
-    """No model → a clear RuntimeError (the silent MCTS fallback retired)."""
-    monkeypatch.setattr(ai, "load_az_model", lambda game: None)
-    g = NormalGame()
-    with pytest.raises(RuntimeError):
-        get_ai_move(g, "AlphaZero", 30)
-
-
-def test_alphazero_requires_the_optional_torch_stack(monkeypatch):
-    """torch is optional for the repo but mandatory for the AZ engine type;
-    the assistant overlay still degrades to 'no heat' instead of raising."""
+def test_alphazero_requires_native_runtime_and_weights(monkeypatch):
+    """No native runtime/weights → a clear RuntimeError; priors degrade to None.
+    (D94: torch is training-only, there is no Python runtime fallback.)"""
     monkeypatch.setattr(ai, "_rust_weights_for", lambda game: None)
-    monkeypatch.setattr(ai, "_az_module", lambda: None)
     g = RustUltimateGame()
     apply_move(g, (4, 4))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="native inference"):
         get_ai_move(g, "AlphaZero", 30)
-    assert ai.load_az_model(g) is None
     assert ai.az_policy_priors(g) is None
-
-
-def test_az_module_treats_missing_torch_as_optional(monkeypatch):
-    """A real `import torch` failure carries name='torch' — that must be
-    the graceful-degradation path, not an error. (D61: the optional module
-    imports as az.alphazero, so the failure is simulated on the package
-    entry — the same MNFE(name='torch') escaping the import statement that
-    ai._az_module catches.)"""
-    import sys
-    import types
-
-    class _AzMissingTorch(types.ModuleType):
-        def __getattr__(self, name):
-            err = ModuleNotFoundError("No module named 'torch'")
-            err.name = "torch"
-            raise err
-
-    monkeypatch.setitem(sys.modules, "az", _AzMissingTorch("az"))
-    assert ai._az_module() is None
-
-
-def test_az_module_propagates_unrelated_import_failures(monkeypatch):
-    """Only a missing torch/numpy is an optional-dep fallback; any other
-    ModuleNotFoundError must surface rather than being swallowed."""
-    import sys
-    import types
-
-    class _AzBroken(types.ModuleType):
-        def __getattr__(self, name):
-            raise ModuleNotFoundError("No module named 'sba_unrelated'")
-
-    monkeypatch.setitem(sys.modules, "az", _AzBroken("az"))
-    with pytest.raises(ModuleNotFoundError):
-        ai._az_module()
+    with pytest.raises(RuntimeError, match="Ultimate boards only"):
+        get_ai_move(NormalGame(), "AlphaZero", 30)
 
 
 def test_get_ai_move_returns_none_on_a_finished_board():

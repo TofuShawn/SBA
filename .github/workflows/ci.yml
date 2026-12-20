@@ -34,7 +34,7 @@ jobs:
       - name: Install ruff
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.txt -r requirements-train.txt -r requirements-dev.txt
 
       - name: Ruff lint
         run: ruff check .
@@ -42,13 +42,13 @@ jobs:
       - name: Ruff format
         run: ruff format --check .
 
-      # Narrow mypy gate: ONLY the two ctypes FFI boundary modules, with
+      # Narrow mypy gate: ONLY the two FFI boundary modules, with
       # untyped bodies checked. The scope (ignore_missing_imports,
       # follow_imports=silent, the per-module check_untyped_defs override)
       # lives in pyproject [tool.mypy] so a wider run is an explicit choice,
       # not an accident.
       - name: Mypy (FFI boundary)
-        run: mypy --check-untyped-defs src/engines/cengine.py src/az/rustbridge.py
+        run: mypy --check-untyped-defs src/engines/native.py src/az/rustbridge.py
 
       # Scoped C901 gate on src/ui/ (graduated after the H2 GamePage split —
       # qtui.py 3,529 -> 804 lines, _paint_won_macros and tui._build cleared).
@@ -168,7 +168,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.txt -r requirements-train.txt -r requirements-dev.txt
           pip install torch --index-url https://download.pytorch.org/whl/cpu
 
       # rustfmt gate: the workspace committed 28 unformatted spots for months

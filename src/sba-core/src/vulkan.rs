@@ -32,6 +32,7 @@ const POL_FC_SPV: &[u8] = include_bytes!("../shaders/pol_fc.spv");
 const VAL_FC_SPV: &[u8] = include_bytes!("../shaders/val_fc.spv");
 const CONV_SPLIT_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_splitk.spv");
 const CONV_REDUCE_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_reduce.spv");
+const CONV_COOP_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop.spv");
 
 // Batched path: 4x4 register tile per thread, 64x64 tile, 256 threads, K_TILE 16
 // (conv3x3_c128_large.spv). Small-tile fallback: 4x4 tile per thread, 32x32
@@ -53,6 +54,49 @@ const SPLIT_TILE_M: u32 = 32;
 const SPLIT_TILE_N: u32 = 32;
 const SPLIT_TAP_WEIGHT_FLOATS: u32 = 128 * 128; // one tap: 128 rows x 128 floats
 const SPLIT_TAP_STRIDE_VEC4: u32 = (SPLIT_MAX_BATCH * 81 * 32) as u32;
+
+// Cooperative-matrix path (VK_KHR_cooperative_matrix, fp16 x fp16 -> fp32,
+// 16x16x16, subgroup size 64): carries the channels=128 3x3 conv for batches
+// above COOP_MIN_BATCH. `COOP_TILE_M` must match M_TILE in
+// conv3x3_c128_coop.comp; the workgroup is 2 subgroups (128 threads).
+const COOP_MIN_BATCH: usize = 16;
+const COOP_TILE_M: u32 = 64;
+
+/// IEEE 754 binary32 -> binary16 with round-to-nearest-even (weights are
+/// rounded once at plan build; the shader rounds activations with the same
+/// mode).
+fn f32_to_f16(v: f32) -> u16 {
+    let x = v.to_bits();
+    let sign = ((x >> 16) & 0x8000) as u16;
+    let mant = x & 0x007f_ffff;
+    let exp = ((x >> 23) & 0xff) as i32 - 127;
+    if exp == 128 {
+        return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
+    }
+    if exp > 15 {
+        return sign | 0x7c00;
+    }
+    if exp >= -14 {
+        let mut h = (sign as u32) | (((exp + 15) as u32) << 10) | (mant >> 13);
+        let rem = mant & 0x1fff;
+        if rem > 0x1000 || (rem == 0x1000 && (h & 1) != 0) {
+            h += 1;
+        }
+        return h as u16;
+    }
+    if exp >= -24 {
+        let m = mant | 0x0080_0000;
+        let shift = (-exp - 1) as u32;
+        let mut h = m >> shift;
+        let rem = m & ((1u32 << shift) - 1);
+        let half = 1u32 << (shift - 1);
+        if rem > half || (rem == half && (h & 1) != 0) {
+            h += 1;
+        }
+        return sign | h as u16;
+    }
+    sign
+}
 
 fn ceil_div(a: u32, b: u32) -> u32 {
     a.div_ceil(b)
@@ -112,12 +156,19 @@ struct Op {
     src: BufId,
     dst: BufId,
     res: BufId,
+    /// f32 weight offset (the fp32 fallback kernels); the f16 copy of a
+    /// ConvFast op's weights sits at `w16_off`.
     w_off: u32,
     b_off: u32,
+    /// f16 weight element offset in `coop_w16` (0 when the op has no f16 copy).
+    w16_off: u32,
 }
 
 struct PackedPlan {
     data: Vec<f32>,
+    /// fp16 copy of every ConvFast weight block ([K=1152][128] layout) for
+    /// the cooperative-matrix kernel; empty when channels != 128.
+    coop_w16: Vec<u16>,
     ops: Vec<Op>,
     channels: usize,
     blocks: usize,
@@ -189,6 +240,7 @@ impl PackedPlan {
             res: BufId::Packed,
             w_off: 0,
             b_off: 0,
+            w16_off: 0,
         });
 
         let (w_off, b_off) = p.conv(&w.conv_in, 4, cpad);
@@ -205,6 +257,7 @@ impl PackedPlan {
             res: BufId::Act0,
             w_off,
             b_off,
+            w16_off: 0,
         });
 
         let conv_kind = |relu: bool, residual: bool| {
@@ -232,6 +285,7 @@ impl PackedPlan {
                 res: BufId::act(res_idx),
                 w_off: w1,
                 b_off: b1,
+                w16_off: 0,
             });
             let (w2, b2) = p.conv(&block.conv2, conv_dim, conv_dim);
             ops.push(Op {
@@ -241,6 +295,7 @@ impl PackedPlan {
                 res: BufId::act(res_idx),
                 w_off: w2,
                 b_off: b2,
+                w16_off: 0,
             });
             std::mem::swap(&mut res_idx, &mut spare_idx);
         }
@@ -256,6 +311,7 @@ impl PackedPlan {
             res: BufId::act(final_act),
             w_off: pw,
             b_off: pb,
+            w16_off: 0,
         });
         let (vw, vb) = p.conv(&w.val_conv, cpad, 8);
         ops.push(Op {
@@ -267,6 +323,7 @@ impl PackedPlan {
             res: BufId::act(final_act),
             w_off: vw,
             b_off: vb,
+            w16_off: 0,
         });
 
         // pol_fc uses torch's row-major [out][in] layout directly: each output
@@ -281,6 +338,7 @@ impl PackedPlan {
             res: BufId::Out,
             w_off: fw,
             b_off: fb,
+            w16_off: 0,
         });
 
         // val_fc1 keeps torch's [64][648] row-major layout (162 vec4 per row).
@@ -299,10 +357,29 @@ impl PackedPlan {
             res: BufId::Out,
             w_off: w1_off,
             b_off: b1_off,
+            w16_off: 0,
         });
+
+        // f16 copy of the 10 backbone conv weights. The leading 16 zero
+        // elements keep every real offset non-zero (0 means "no f16 copy").
+        let mut coop_w16: Vec<u16> = Vec::new();
+        if fast {
+            coop_w16.resize(16, 0);
+            for op in ops.iter_mut() {
+                if let OpKind::ConvFast { .. } = op.kind {
+                    while !coop_w16.len().is_multiple_of(16) {
+                        coop_w16.push(0);
+                    }
+                    op.w16_off = coop_w16.len() as u32;
+                    let src = &p.data[op.w_off as usize..op.w_off as usize + 1152 * 128];
+                    coop_w16.extend(src.iter().map(|&v| f32_to_f16(v)));
+                }
+            }
+        }
 
         Ok(Self {
             data: p.data,
+            coop_w16,
             ops,
             channels,
             blocks: w.blocks,
@@ -317,6 +394,18 @@ struct GpuBuffer {
     coherent: bool,
     /// Persistent host mapping for staging buffers (null when never mapped).
     map_ptr: *mut u8,
+}
+
+impl GpuBuffer {
+    fn null() -> Self {
+        Self {
+            buffer: vk::Buffer::null(),
+            memory: vk::DeviceMemory::null(),
+            size: 0,
+            coherent: false,
+            map_ptr: std::ptr::null_mut(),
+        }
+    }
 }
 
 struct RuntimeBuffers {
@@ -369,6 +458,7 @@ struct Pipelines {
     val_fc: vk::Pipeline,
     split: Option<vk::Pipeline>,
     reduce: Option<vk::Pipeline>,
+    conv_coop: Option<vk::Pipeline>,
 }
 
 pub struct VulkanNet {
@@ -387,6 +477,7 @@ pub struct VulkanNet {
     op_names: Vec<String>,
     mem_props: vk::PhysicalDeviceMemoryProperties,
     weights_buf: GpuBuffer,
+    weights_f16_buf: GpuBuffer,
     plan: PackedPlan,
     pipelines: Pipelines,
     runtime: RuntimeState,
@@ -424,6 +515,13 @@ impl VulkanNet {
         self.plan.blocks
     }
 
+    /// True when the channels=128 backbone convs run on cooperative
+    /// matrices (VK_KHR_cooperative_matrix); false when the device fell
+    /// back to the fp32 kernels (or SBA_VK_FP32_CONV forced them).
+    pub fn cooperative_matrix(&self) -> bool {
+        self.pipelines.conv_coop.is_some()
+    }
+
     /// Enable per-dispatch GPU timestamp capture (benchmark diagnostics).
     pub fn set_profile(&mut self, on: bool) {
         self.profile_enabled = on;
@@ -449,6 +547,13 @@ impl VulkanNet {
         let instance = entry
             .create_instance(&ici, None)
             .map_err(|e| format!("vkCreateInstance failed: {e:?}"))?;
+        // Guards destroy every partially-created handle if a later init step
+        // returns Err through `?` (instance, device, then device resources).
+        let mut init = InitGuard {
+            instance: Some(instance),
+            device: None,
+        };
+        let instance = init.instance.as_ref().unwrap();
 
         let phys_devs = instance
             .enumerate_physical_devices()
@@ -486,17 +591,56 @@ impl VulkanNet {
             p_queue_priorities: priority.as_ptr(),
             ..Default::default()
         };
-        let dci = vk::DeviceCreateInfo {
-            queue_create_info_count: 1,
-            p_queue_create_infos: &qci,
-            ..Default::default()
+        // Cooperative-matrix support is probed before device creation: the
+        // extension + features must be enabled at create time, and a device
+        // without them silently keeps the fp32 conv kernels.
+        // SBA_VK_FP32_CONV=1 forces the exact fp32 conv kernels (A/B and
+        // parity checks against the reference without rebuilding).
+        let coopmat = plan.channels == 128
+            && std::env::var_os("SBA_VK_FP32_CONV").is_none()
+            && detect_coopmat(&entry, instance, physical_device);
+        let mut f16_features = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+        let mut storage16_features = vk::PhysicalDevice16BitStorageFeatures::default();
+        let mut cm_features = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+        let ext_names: Vec<*const std::ffi::c_char> = if coopmat {
+            f16_features.shader_float16 = vk::TRUE;
+            storage16_features.storage_buffer16_bit_access = vk::TRUE;
+            cm_features.cooperative_matrix = vk::TRUE;
+            vec![
+                c"VK_KHR_cooperative_matrix".as_ptr(),
+                c"VK_KHR_shader_float16_int8".as_ptr(),
+            ]
+        } else {
+            Vec::new()
         };
-        let device = instance
-            .create_device(physical_device, &dci, None)
-            .map_err(|e| format!("vkCreateDevice failed: {e:?}"))?;
+        let device = {
+            let mut dci = vk::DeviceCreateInfo {
+                queue_create_info_count: 1,
+                p_queue_create_infos: &qci,
+                enabled_extension_count: ext_names.len() as u32,
+                pp_enabled_extension_names: if ext_names.is_empty() {
+                    std::ptr::null()
+                } else {
+                    ext_names.as_ptr()
+                },
+                ..Default::default()
+            };
+            if coopmat {
+                dci = dci
+                    .push_next(&mut f16_features)
+                    .push_next(&mut storage16_features)
+                    .push_next(&mut cm_features);
+            }
+            instance
+                .create_device(physical_device, &dci, None)
+                .map_err(|e| format!("vkCreateDevice failed: {e:?}"))?
+        };
+        init.device = Some(device);
+        let device = init.device.as_ref().unwrap();
         let queue = device.get_device_queue(queue_family, 0);
         let mem_props = instance.get_physical_device_memory_properties(physical_device);
 
+        let mut guard = BuildGuard::new(device);
         let cmd_pool = device
             .create_command_pool(
                 &vk::CommandPoolCreateInfo {
@@ -507,6 +651,7 @@ impl VulkanNet {
                 None,
             )
             .map_err(|e| format!("vkCreateCommandPool failed: {e:?}"))?;
+        guard.cmd_pool = Some(cmd_pool);
         let cmd_buf = device
             .allocate_command_buffers(&vk::CommandBufferAllocateInfo {
                 command_pool: cmd_pool,
@@ -518,6 +663,7 @@ impl VulkanNet {
         let fence = device
             .create_fence(&vk::FenceCreateInfo::default(), None)
             .map_err(|e| format!("vkCreateFence failed: {e:?}"))?;
+        guard.fence = Some(fence);
         let query_count = plan.ops.len() as u32 + 1;
         let query_pool = device
             .create_query_pool(
@@ -529,9 +675,11 @@ impl VulkanNet {
                 None,
             )
             .map_err(|e| format!("vkCreateQueryPool failed: {e:?}"))?;
+        guard.query_pool = Some(query_pool);
 
-        // Descriptor set layout: 0 src, 1 dst, 2 residual, 3 weights.
-        let bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..4u32)
+        // Descriptor set layout: 0 src, 1 dst, 2 residual, 3 weights (f32),
+        // 4 f16 weights (cooperative-matrix conv only; other shaders ignore it).
+        let bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..5u32)
             .map(|b| vk::DescriptorSetLayoutBinding {
                 binding: b,
                 descriptor_type: vk::DescriptorType::STORAGE_BUFFER,
@@ -551,6 +699,7 @@ impl VulkanNet {
                 None,
             )
             .map_err(|e| format!("vkCreateDescriptorSetLayout failed: {e:?}"))?;
+        guard.dsl = Some(dsl);
         let push_range = [vk::PushConstantRange {
             stage_flags: vk::ShaderStageFlags::COMPUTE,
             offset: 0,
@@ -568,34 +717,51 @@ impl VulkanNet {
                 None,
             )
             .map_err(|e| format!("vkCreatePipelineLayout failed: {e:?}"))?;
+        guard.layout = Some(layout);
 
         let fast = plan.channels == 128;
-        let pack = create_pipeline(&device, layout, PACK_SPV)?;
-        let conv_generic = create_pipeline(&device, layout, CONV_GENERIC_SPV)?;
+        let pack = create_pipeline(device, layout, PACK_SPV)?;
+        guard.pipelines.push(pack);
+        let conv_generic = create_pipeline(device, layout, CONV_GENERIC_SPV)?;
+        guard.pipelines.push(conv_generic);
         let (fast_large, fast_small) = if fast {
-            (
-                Some(create_pipeline(&device, layout, CONV_FAST_LARGE_SPV)?),
-                Some(create_pipeline(&device, layout, CONV_FAST_SMALL_SPV)?),
-            )
+            let large = create_pipeline(device, layout, CONV_FAST_LARGE_SPV)?;
+            guard.pipelines.push(large);
+            let small = create_pipeline(device, layout, CONV_FAST_SMALL_SPV)?;
+            guard.pipelines.push(small);
+            (Some(large), Some(small))
         } else {
             (None, None)
         };
-        let head = create_pipeline(&device, layout, HEAD_SPV)?;
+        let head = create_pipeline(device, layout, HEAD_SPV)?;
+        guard.pipelines.push(head);
         let head_c128 = if fast {
-            Some(create_pipeline(&device, layout, HEAD_C128_SPV)?)
+            let p = create_pipeline(device, layout, HEAD_C128_SPV)?;
+            guard.pipelines.push(p);
+            Some(p)
         } else {
             None
         };
         let (split, reduce) = if fast {
-            (
-                Some(create_pipeline(&device, layout, CONV_SPLIT_SPV)?),
-                Some(create_pipeline(&device, layout, CONV_REDUCE_SPV)?),
-            )
+            let s = create_pipeline(device, layout, CONV_SPLIT_SPV)?;
+            guard.pipelines.push(s);
+            let r = create_pipeline(device, layout, CONV_REDUCE_SPV)?;
+            guard.pipelines.push(r);
+            (Some(s), Some(r))
         } else {
             (None, None)
         };
-        let pol_fc = create_pipeline(&device, layout, POL_FC_SPV)?;
-        let val_fc = create_pipeline(&device, layout, VAL_FC_SPV)?;
+        let conv_coop = if fast && coopmat {
+            let p = create_pipeline(device, layout, CONV_COOP_SPV)?;
+            guard.pipelines.push(p);
+            Some(p)
+        } else {
+            None
+        };
+        let pol_fc = create_pipeline(device, layout, POL_FC_SPV)?;
+        guard.pipelines.push(pol_fc);
+        let val_fc = create_pipeline(device, layout, VAL_FC_SPV)?;
+        guard.pipelines.push(val_fc);
         let pipelines = Pipelines {
             dsl,
             layout,
@@ -609,33 +775,54 @@ impl VulkanNet {
             val_fc,
             split,
             reduce,
+            conv_coop,
         };
 
         let weights_buf = create_buffer(
-            &device,
+            device,
             &mem_props,
             (plan.data.len() * 4).max(16) as vk::DeviceSize,
             vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )?;
-        upload_weights(
-            &device,
+        guard.weights_buf = Some(weights_buf);
+        upload_bytes(
+            device,
             &mem_props,
-            &plan,
-            &weights_buf,
+            bytemuck::cast_slice(&plan.data),
+            guard.weights_buf.as_ref().unwrap(),
+            queue,
+            queue_family,
+        )?;
+        let weights_f16_buf = create_buffer(
+            device,
+            &mem_props,
+            (plan.coop_w16.len() * 2).max(16) as vk::DeviceSize,
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
+        guard.weights_f16_buf = Some(weights_f16_buf);
+        upload_bytes(
+            device,
+            &mem_props,
+            bytemuck::cast_slice(&plan.coop_w16),
+            guard.weights_f16_buf.as_ref().unwrap(),
             queue,
             queue_family,
         )?;
 
         let init_cap = if fast { 256 } else { 64 };
         let runtime = build_runtime(
-            &device,
+            device,
             &mem_props,
             &plan,
             pipelines.dsl,
-            weights_buf.buffer,
+            guard.weights_buf.as_ref().unwrap().buffer,
+            guard.weights_f16_buf.as_ref().unwrap().buffer,
+            guard.weights_f16_buf.as_ref().unwrap().size,
             init_cap,
         )?;
+        guard.runtime = Some(runtime);
 
         let mut op_names = Vec::with_capacity(plan.ops.len());
         op_names.push(String::from("pack"));
@@ -649,6 +836,14 @@ impl VulkanNet {
         op_names.push(String::from("pol_fc"));
         op_names.push(String::from("val_fc"));
         debug_assert_eq!(op_names.len(), plan.ops.len());
+
+        let weights_buf = guard.weights_buf.take().unwrap();
+        let weights_f16_buf = guard.weights_f16_buf.take().unwrap();
+        let runtime = guard.runtime.take().unwrap();
+        guard.disarm();
+        drop(guard);
+        let device = init.device.take().unwrap();
+        let instance = init.instance.take().unwrap();
 
         Ok(Self {
             _entry: entry,
@@ -666,6 +861,7 @@ impl VulkanNet {
             op_names,
             mem_props,
             weights_buf,
+            weights_f16_buf,
             plan,
             pipelines,
             runtime,
@@ -742,6 +938,8 @@ impl VulkanNet {
                 &self.plan,
                 self.pipelines.dsl,
                 self.weights_buf.buffer,
+                self.weights_f16_buf.buffer,
+                self.weights_f16_buf.size,
                 new_cap,
             )?
         };
@@ -955,22 +1153,24 @@ impl VulkanNet {
                         ],
                     ),
                     OpKind::ConvFast { relu, residual } => {
-                        let (tile_m, tile_n, op_pipeline) = self.choose_fast_variant(n)?;
-                        (
-                            op_pipeline,
-                            ceil_div(total_m, tile_m),
-                            ceil_div(128, tile_n),
-                            [
-                                op.w_off,
-                                op.b_off,
-                                total_m,
-                                (relu as u32) | ((residual as u32) << 1),
-                                0,
-                                0,
-                                0,
-                                0,
-                            ],
-                        )
+                        let flags = (relu as u32) | ((residual as u32) << 1);
+                        match self.pipelines.conv_coop {
+                            Some(cp) if n > COOP_MIN_BATCH && op.w16_off != 0 => (
+                                cp,
+                                ceil_div(total_m, COOP_TILE_M),
+                                1,
+                                [op.w16_off, op.b_off, total_m, flags, 0, 0, 0, 0],
+                            ),
+                            _ => {
+                                let (tile_m, tile_n, op_pipeline) = self.choose_fast_variant(n)?;
+                                (
+                                    op_pipeline,
+                                    ceil_div(total_m, tile_m),
+                                    ceil_div(128, tile_n),
+                                    [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
+                                )
+                            }
+                        }
                     }
                     OpKind::Head { cin_pad } => {
                         if let Some(hp) = self.pipelines.head_c128 {
@@ -1172,6 +1372,7 @@ impl Drop for VulkanNet {
                 Some(p.val_fc),
                 p.split,
                 p.reduce,
+                p.conv_coop,
             ]
             .into_iter()
             .flatten()
@@ -1181,11 +1382,137 @@ impl Drop for VulkanNet {
             self.device.destroy_pipeline_layout(p.layout, None);
             self.device.destroy_descriptor_set_layout(p.dsl, None);
             destroy_buffer(&self.device, &self.weights_buf);
+            destroy_buffer(&self.device, &self.weights_f16_buf);
             self.device.destroy_command_pool(self.cmd_pool, None);
             self.device.destroy_query_pool(self.query_pool, None);
             self.device.destroy_fence(self.fence, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
+        }
+    }
+}
+
+/// Destroys the instance/device if anything after their creation fails.
+struct InitGuard {
+    instance: Option<ash::Instance>,
+    device: Option<ash::Device>,
+}
+
+impl Drop for InitGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(device) = self.device.take() {
+                device.destroy_device(None);
+            }
+            if let Some(instance) = self.instance.take() {
+                instance.destroy_instance(None);
+            }
+        }
+    }
+}
+
+/// Destroys device-owned initialization products if `VulkanNet::build`
+/// returns early through `?`; disarmed once ownership moves into VulkanNet.
+struct BuildGuard<'a> {
+    device: &'a ash::Device,
+    armed: bool,
+    cmd_pool: Option<vk::CommandPool>,
+    fence: Option<vk::Fence>,
+    query_pool: Option<vk::QueryPool>,
+    dsl: Option<vk::DescriptorSetLayout>,
+    layout: Option<vk::PipelineLayout>,
+    pipelines: Vec<vk::Pipeline>,
+    weights_buf: Option<GpuBuffer>,
+    weights_f16_buf: Option<GpuBuffer>,
+    runtime: Option<RuntimeState>,
+}
+
+impl<'a> BuildGuard<'a> {
+    fn new(device: &'a ash::Device) -> Self {
+        Self {
+            device,
+            armed: true,
+            cmd_pool: None,
+            fence: None,
+            query_pool: None,
+            dsl: None,
+            layout: None,
+            pipelines: Vec::new(),
+            weights_buf: None,
+            weights_f16_buf: None,
+            runtime: None,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BuildGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        unsafe {
+            let _ = self.device.device_wait_idle();
+            if let Some(rt) = self.runtime.take() {
+                destroy_runtime(self.device, &rt);
+            }
+            if let Some(b) = self.weights_buf.take() {
+                destroy_buffer(self.device, &b);
+            }
+            if let Some(b) = self.weights_f16_buf.take() {
+                destroy_buffer(self.device, &b);
+            }
+            for p in self.pipelines.drain(..) {
+                self.device.destroy_pipeline(p, None);
+            }
+            if let Some(layout) = self.layout.take() {
+                self.device.destroy_pipeline_layout(layout, None);
+            }
+            if let Some(dsl) = self.dsl.take() {
+                self.device.destroy_descriptor_set_layout(dsl, None);
+            }
+            if let Some(pool) = self.cmd_pool.take() {
+                self.device.destroy_command_pool(pool, None);
+            }
+            if let Some(pool) = self.query_pool.take() {
+                self.device.destroy_query_pool(pool, None);
+            }
+            if let Some(fence) = self.fence.take() {
+                self.device.destroy_fence(fence, None);
+            }
+        }
+    }
+}
+
+/// Drops a staging buffer on every return path of `upload_bytes`.
+struct StagingGuard<'a> {
+    device: &'a ash::Device,
+    buffer: GpuBuffer,
+}
+
+impl Drop for StagingGuard<'_> {
+    fn drop(&mut self) {
+        unsafe { destroy_buffer(self.device, &self.buffer) };
+    }
+}
+
+/// Drops the transient upload command pool/fence on every return path.
+struct TempCmdGuard<'a> {
+    device: &'a ash::Device,
+    pool: vk::CommandPool,
+    fence: Option<vk::Fence>,
+}
+
+impl Drop for TempCmdGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(fence) = self.fence.take() {
+                self.device.destroy_fence(fence, None);
+            }
+            self.device.destroy_command_pool(self.pool, None);
         }
     }
 }
@@ -1211,6 +1538,62 @@ unsafe fn destroy_buffer(device: &ash::Device, b: &GpuBuffer) {
         }
         device.free_memory(b.memory, None);
     }
+}
+
+/// True when the cooperative-matrix conv path can run on `pd`: the
+/// VK_KHR_cooperative_matrix + VK_KHR_shader_float16_int8 extensions are
+/// advertised, the 16-bit storage / f16 / cooperative-matrix features exist,
+/// the subgroup size is 64 (one RDNA wave = one subgroup, as the shader
+/// assumes) and a 16x16x16 f16*f16->f32 subgroup-scoped shape is supported.
+unsafe fn detect_coopmat(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+    pd: vk::PhysicalDevice,
+) -> bool {
+    let Ok(exts) = instance.enumerate_device_extension_properties(pd) else {
+        return false;
+    };
+    let (mut has_cm, mut has_f16) = (false, false);
+    for e in &exts {
+        let n = CStr::from_ptr(e.extension_name.as_ptr()).to_string_lossy();
+        has_cm |= n == "VK_KHR_cooperative_matrix";
+        has_f16 |= n == "VK_KHR_shader_float16_int8";
+    }
+    if !has_cm || !has_f16 {
+        return false;
+    }
+    let mut sub = vk::PhysicalDeviceSubgroupProperties::default();
+    let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut sub);
+    instance.get_physical_device_properties2(pd, &mut p2);
+    if sub.subgroup_size != 64 {
+        return false;
+    }
+    let mut f16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+    let mut s16 = vk::PhysicalDevice16BitStorageFeatures::default();
+    let mut cm = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+    let mut f2 = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut f16)
+        .push_next(&mut s16)
+        .push_next(&mut cm);
+    instance.get_physical_device_features2(pd, &mut f2);
+    if f16.shader_float16 == 0 || s16.storage_buffer16_bit_access == 0 || cm.cooperative_matrix == 0
+    {
+        return false;
+    }
+    let loader = ash::khr::cooperative_matrix::Instance::new(entry, instance);
+    let Ok(props) = loader.get_physical_device_cooperative_matrix_properties(pd) else {
+        return false;
+    };
+    props.iter().any(|p| {
+        p.m_size == 16
+            && p.n_size == 16
+            && p.k_size == 16
+            && p.a_type == vk::ComponentTypeKHR::FLOAT16
+            && p.b_type == vk::ComponentTypeKHR::FLOAT16
+            && p.c_type == vk::ComponentTypeKHR::FLOAT32
+            && p.result_type == vk::ComponentTypeKHR::FLOAT32
+            && p.scope == vk::ScopeKHR::SUBGROUP
+    })
 }
 
 unsafe fn create_pipeline(
@@ -1289,23 +1672,35 @@ fn create_buffer(
             .map_err(|e| format!("vkCreateBuffer failed: {e:?}"))?
     };
     let req = unsafe { device.get_buffer_memory_requirements(buf) };
-    let mem_type = find_memory_type(mem_props, req.memory_type_bits, required)?;
-    let memory = unsafe {
-        device
-            .allocate_memory(
-                &vk::MemoryAllocateInfo {
-                    allocation_size: req.size,
-                    memory_type_index: mem_type,
-                    ..Default::default()
-                },
-                None,
-            )
-            .map_err(|e| format!("vkAllocateMemory failed: {e:?}"))?
+    let mem_type = match find_memory_type(mem_props, req.memory_type_bits, required) {
+        Ok(t) => t,
+        Err(e) => {
+            unsafe { device.destroy_buffer(buf, None) };
+            return Err(e);
+        }
     };
-    unsafe {
-        device
-            .bind_buffer_memory(buf, memory, 0)
-            .map_err(|e| format!("vkBindBufferMemory failed: {e:?}"))?;
+    let memory = match unsafe {
+        device.allocate_memory(
+            &vk::MemoryAllocateInfo {
+                allocation_size: req.size,
+                memory_type_index: mem_type,
+                ..Default::default()
+            },
+            None,
+        )
+    } {
+        Ok(m) => m,
+        Err(e) => {
+            unsafe { device.destroy_buffer(buf, None) };
+            return Err(format!("vkAllocateMemory failed: {e:?}"));
+        }
+    };
+    if let Err(e) = unsafe { device.bind_buffer_memory(buf, memory, 0) } {
+        unsafe {
+            device.destroy_buffer(buf, None);
+            device.free_memory(memory, None);
+        }
+        return Err(format!("vkBindBufferMemory failed: {e:?}"));
     }
     let coherent = mem_props.memory_types[mem_type as usize]
         .property_flags
@@ -1329,29 +1724,39 @@ unsafe fn map_persistent(device: &ash::Device, b: &mut GpuBuffer) -> Result<(), 
     Ok(())
 }
 
-unsafe fn upload_weights(
+unsafe fn upload_bytes(
     device: &ash::Device,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
-    plan: &PackedPlan,
+    bytes: &[u8],
     dst: &GpuBuffer,
     queue: vk::Queue,
     queue_family: u32,
 ) -> Result<(), String> {
-    let bytes = bytemuck::cast_slice(&plan.data);
-    let staging = create_buffer(
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let staging = StagingGuard {
         device,
-        mem_props,
-        bytes.len() as vk::DeviceSize,
-        vk::BufferUsageFlags::TRANSFER_SRC,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-    )?;
+        buffer: create_buffer(
+            device,
+            mem_props,
+            bytes.len() as vk::DeviceSize,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+        )?,
+    };
     {
         let ptr = device
-            .map_memory(staging.memory, 0, staging.size, vk::MemoryMapFlags::empty())
+            .map_memory(
+                staging.buffer.memory,
+                0,
+                staging.buffer.size,
+                vk::MemoryMapFlags::empty(),
+            )
             .map_err(|e| format!("vkMapMemory(weights) failed: {e:?}"))?
             as *mut u8;
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-        device.unmap_memory(staging.memory);
+        device.unmap_memory(staging.buffer.memory);
     }
     let pool = device
         .create_command_pool(
@@ -1363,6 +1768,11 @@ unsafe fn upload_weights(
             None,
         )
         .map_err(|e| format!("temp command pool failed: {e:?}"))?;
+    let mut cmd_guard = TempCmdGuard {
+        device,
+        pool,
+        fence: None,
+    };
     let cmd = device
         .allocate_command_buffers(&vk::CommandBufferAllocateInfo {
             command_pool: pool,
@@ -1374,7 +1784,8 @@ unsafe fn upload_weights(
     let fence = device
         .create_fence(&vk::FenceCreateInfo::default(), None)
         .map_err(|e| format!("temp fence failed: {e:?}"))?;
-    let result = (|| -> Result<(), String> {
+    cmd_guard.fence = Some(fence);
+    (|| -> Result<(), String> {
         device
             .begin_command_buffer(
                 cmd,
@@ -1386,7 +1797,7 @@ unsafe fn upload_weights(
             .map_err(|e| format!("temp begin failed: {e:?}"))?;
         device.cmd_copy_buffer(
             cmd,
-            staging.buffer,
+            staging.buffer.buffer,
             dst.buffer,
             &[vk::BufferCopy {
                 src_offset: 0,
@@ -1409,21 +1820,65 @@ unsafe fn upload_weights(
             .wait_for_fences(&[fence], true, u64::MAX)
             .map_err(|e| format!("weight upload wait failed: {e:?}"))?;
         Ok(())
-    })();
-    device.destroy_fence(fence, None);
-    device.destroy_command_pool(pool, None);
-    destroy_buffer(device, &staging);
-    result
+    })()
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn build_runtime(
     device: &ash::Device,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
     plan: &PackedPlan,
     dsl: vk::DescriptorSetLayout,
     weights_buf: vk::Buffer,
+    weights_f16_buf: vk::Buffer,
+    weights_f16_size: vk::DeviceSize,
     capacity: usize,
 ) -> Result<RuntimeState, String> {
+    let mut rt = RuntimeState {
+        capacity,
+        bufs: RuntimeBuffers {
+            input: GpuBuffer::null(),
+            packed: GpuBuffer::null(),
+            act: [GpuBuffer::null(), GpuBuffer::null(), GpuBuffer::null()],
+            pol_head: GpuBuffer::null(),
+            val_head: GpuBuffer::null(),
+            out: GpuBuffer::null(),
+            partial: GpuBuffer::null(),
+        },
+        staging_in: GpuBuffer::null(),
+        staging_out: GpuBuffer::null(),
+        desc_pool: vk::DescriptorPool::null(),
+        desc_sets: Vec::new(),
+    };
+    if let Err(err) = fill_runtime(
+        device,
+        mem_props,
+        plan,
+        dsl,
+        weights_buf,
+        weights_f16_buf,
+        weights_f16_size,
+        capacity,
+        &mut rt,
+    ) {
+        destroy_runtime(device, &rt);
+        return Err(err);
+    }
+    Ok(rt)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn fill_runtime(
+    device: &ash::Device,
+    mem_props: &vk::PhysicalDeviceMemoryProperties,
+    plan: &PackedPlan,
+    dsl: vk::DescriptorSetLayout,
+    weights_buf: vk::Buffer,
+    weights_f16_buf: vk::Buffer,
+    weights_f16_size: vk::DeviceSize,
+    capacity: usize,
+    rt: &mut RuntimeState,
+) -> Result<(), String> {
     let cap = capacity as vk::DeviceSize;
     let cpad = plan.channels.div_ceil(4) * 4;
     let dev_usage = vk::BufferUsageFlags::STORAGE_BUFFER
@@ -1447,31 +1902,28 @@ unsafe fn build_runtime(
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
         if !b.coherent {
+            destroy_buffer(device, &b);
             return Err(String::from("host staging buffer is not HOST_COHERENT"));
         }
         Ok(b)
     };
     let act_floats = (cap as usize) * 81 * cpad;
-    let bufs = RuntimeBuffers {
-        input: mk_dev(cap as usize * 324)?,
-        packed: mk_dev(cap as usize * 81 * 4)?,
-        act: [
-            mk_dev(act_floats)?,
-            mk_dev(act_floats)?,
-            mk_dev(act_floats)?,
-        ],
-        pol_head: mk_dev(cap as usize * 648)?,
-        val_head: mk_dev(cap as usize * 648)?,
-        out: mk_dev(cap as usize * 82)?,
-        partial: mk_dev(SPLIT_TAPS as usize * SPLIT_MAX_BATCH * 81 * cpad)?,
-    };
-    let mut staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
-    let mut staging_out = mk_host(
+    rt.bufs.input = mk_dev(cap as usize * 324)?;
+    rt.bufs.packed = mk_dev(cap as usize * 81 * 4)?;
+    rt.bufs.act[0] = mk_dev(act_floats)?;
+    rt.bufs.act[1] = mk_dev(act_floats)?;
+    rt.bufs.act[2] = mk_dev(act_floats)?;
+    rt.bufs.pol_head = mk_dev(cap as usize * 648)?;
+    rt.bufs.val_head = mk_dev(cap as usize * 648)?;
+    rt.bufs.out = mk_dev(cap as usize * 82)?;
+    rt.bufs.partial = mk_dev(SPLIT_TAPS as usize * SPLIT_MAX_BATCH * 81 * cpad)?;
+    rt.staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
+    rt.staging_out = mk_host(
         cap as usize * 82,
         vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
     )?;
-    map_persistent(device, &mut staging_in)?;
-    map_persistent(device, &mut staging_out)?;
+    map_persistent(device, &mut rt.staging_in)?;
+    map_persistent(device, &mut rt.staging_out)?;
     // Three descriptor sets per op: main (src/dst/res), split-slice
     // (src/partial) and reduce (partial/dst/res). Only ConvFast ops use the
     // latter two; filling every op keeps the indexing flat.
@@ -1479,9 +1931,9 @@ unsafe fn build_runtime(
     let n_sets = n_ops * 3;
     let pool_sizes = [vk::DescriptorPoolSize {
         ty: vk::DescriptorType::STORAGE_BUFFER,
-        descriptor_count: n_sets as u32 * 4,
+        descriptor_count: n_sets as u32 * 5,
     }];
-    let desc_pool = device
+    rt.desc_pool = device
         .create_descriptor_pool(
             &vk::DescriptorPoolCreateInfo {
                 max_sets: n_sets as u32,
@@ -1493,9 +1945,9 @@ unsafe fn build_runtime(
         )
         .map_err(|e| format!("vkCreateDescriptorPool failed: {e:?}"))?;
     let layouts = vec![dsl; n_sets];
-    let desc_sets = device
+    rt.desc_sets = device
         .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo {
-            descriptor_pool: desc_pool,
+            descriptor_pool: rt.desc_pool,
             descriptor_set_count: layouts.len() as u32,
             p_set_layouts: layouts.as_ptr(),
             ..Default::default()
@@ -1504,51 +1956,59 @@ unsafe fn build_runtime(
 
     let get_buf = |id: BufId| -> (&GpuBuffer, vk::DeviceSize) {
         match id {
-            BufId::Input => (&bufs.input, bufs.input.size),
-            BufId::Packed => (&bufs.packed, bufs.packed.size),
-            BufId::Act0 => (&bufs.act[0], bufs.act[0].size),
-            BufId::Act1 => (&bufs.act[1], bufs.act[1].size),
-            BufId::Act2 => (&bufs.act[2], bufs.act[2].size),
-            BufId::PolHead => (&bufs.pol_head, bufs.pol_head.size),
-            BufId::ValHead => (&bufs.val_head, bufs.val_head.size),
-            BufId::Out => (&bufs.out, bufs.out.size),
+            BufId::Input => (&rt.bufs.input, rt.bufs.input.size),
+            BufId::Packed => (&rt.bufs.packed, rt.bufs.packed.size),
+            BufId::Act0 => (&rt.bufs.act[0], rt.bufs.act[0].size),
+            BufId::Act1 => (&rt.bufs.act[1], rt.bufs.act[1].size),
+            BufId::Act2 => (&rt.bufs.act[2], rt.bufs.act[2].size),
+            BufId::PolHead => (&rt.bufs.pol_head, rt.bufs.pol_head.size),
+            BufId::ValHead => (&rt.bufs.val_head, rt.bufs.val_head.size),
+            BufId::Out => (&rt.bufs.out, rt.bufs.out.size),
         }
     };
     let weights_size = (plan.data.len() * 4).max(16) as vk::DeviceSize;
     for (idx, op) in plan.ops.iter().enumerate() {
-        let set = desc_sets[idx];
+        let set = rt.desc_sets[idx];
         let ids = [op.src, op.dst, op.res];
         for (binding, id) in ids.iter().enumerate() {
             let (b, size) = get_buf(*id);
             write_desc(device, set, binding as u32, b.buffer, size);
         }
         write_desc(device, set, 3, weights_buf, weights_size);
+        write_desc(device, set, 4, weights_f16_buf, weights_f16_size);
 
         // Split slice: src = activation in, dst = partial slice, res placeholder.
-        let sset = desc_sets[n_ops + idx];
+        let sset = rt.desc_sets[n_ops + idx];
         let (sb, ssz) = get_buf(op.src);
         write_desc(device, sset, 0, sb.buffer, ssz);
-        write_desc(device, sset, 1, bufs.partial.buffer, bufs.partial.size);
+        write_desc(
+            device,
+            sset,
+            1,
+            rt.bufs.partial.buffer,
+            rt.bufs.partial.size,
+        );
         write_desc(device, sset, 2, sb.buffer, ssz);
         write_desc(device, sset, 3, weights_buf, weights_size);
+        write_desc(device, sset, 4, weights_f16_buf, weights_f16_size);
 
         // Reduce: src = partial, dst = op.dst, res = op.res, w = bias source.
-        let rset = desc_sets[2 * n_ops + idx];
-        write_desc(device, rset, 0, bufs.partial.buffer, bufs.partial.size);
+        let rset = rt.desc_sets[2 * n_ops + idx];
+        write_desc(
+            device,
+            rset,
+            0,
+            rt.bufs.partial.buffer,
+            rt.bufs.partial.size,
+        );
         let (db, dsz) = get_buf(op.dst);
         write_desc(device, rset, 1, db.buffer, dsz);
         let (rb, rsz) = get_buf(op.res);
         write_desc(device, rset, 2, rb.buffer, rsz);
         write_desc(device, rset, 3, weights_buf, weights_size);
+        write_desc(device, rset, 4, weights_f16_buf, weights_f16_size);
     }
-    Ok(RuntimeState {
-        capacity,
-        bufs,
-        staging_in,
-        staging_out,
-        desc_pool,
-        desc_sets,
-    })
+    Ok(())
 }
 
 unsafe fn write_desc(
@@ -1588,8 +2048,24 @@ impl VulkanEvaluator {
         })
     }
 
+    pub fn from_weights(weights: &crate::weights::AzNetWeights) -> Result<Self, String> {
+        Ok(Self {
+            net: VulkanNet::from_weights(weights)?,
+        })
+    }
+
     pub fn net_mut(&mut self) -> &mut VulkanNet {
         &mut self.net
+    }
+
+    /// GPU name the inference pipeline runs on (e.g. "AMD Radeon RX 7900 XTX").
+    pub fn device_name(&self) -> &str {
+        self.net.device_name()
+    }
+
+    /// Whether the fp16 cooperative-matrix conv path is active.
+    pub fn cooperative_matrix(&self) -> bool {
+        self.net.cooperative_matrix()
     }
 }
 

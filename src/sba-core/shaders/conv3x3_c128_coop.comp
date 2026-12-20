@@ -1,0 +1,231 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Cooperative-matrix (VK_KHR_cooperative_matrix) 3x3 same-padding conv for
+// channels=128. Same implicit GEMM as conv3x3_c128.comp (M = N*81 positions,
+// K = 9*128 = 1152 tap-major, N = 128 out channels) but the multiply runs on
+// the WMMA units as coopmat<f16> x coopmat<f16> -> coopmat<f32> (16x16x16,
+// subgroup scope, subgroup size 64 = one RDNA3 wave):
+//   - workgroup = 128 threads = 2 subgroups (2 waves);
+//   - each subgroup computes 32 rows x 128 cols = 2x8 accumulator tiles;
+//     the workgroup covers M_TILE = 64 rows, sharing one B (weight) tile;
+//   - K is walked in 72 blocks of 16 (tap t = kb/8, channel group g = kb%8);
+//   - A (fp32 activations gathered with the 3x3 halo, converted to f16) and
+//     B (folded f16 weights, [K][128] row-major) are staged through shared
+//     memory with register-pipelined double buffering (one barrier per k
+//     block); the epilogue stages each 16x16 f32 tile through a small shared
+//     scratch and applies bias + optional residual + optional ReLU in fp32.
+//
+// Precision contract: activations and weights are rounded to f16 for the
+// multiply, the accumulator, bias, residual add and ReLU stay fp32, and the
+// output is stored fp32. Simulated vs the fp32 reference on AZNet(9,128,5):
+// logits max err ~7e-4, softmax probs ~3e-5, value ~2e-4 (see bench_burn
+// parity output; the exact fp32 kernels remain the fallback on devices
+// without the extension / subgroup size 64).
+// Push constants: p0 = w16 element offset, p1 = bias float offset,
+// p2 = total_m, p3 = flags (bit0 relu, bit1 residual), p4..p7 unused.
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 128) in;
+
+#define M_TILE 64u
+#define N_CH 128u
+#define K_STEPS 72u // 9 taps x 8 channel groups of 16
+#define A_BUF 1024u // 64 rows x 16 f16 per buffer
+#define B_BUF 2048u // 16 k rows x 128 f16 per buffer
+#define THREADS 128u
+
+layout(std430, set = 0, binding = 0) readonly buffer Src {
+    vec4 src4[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer Dst {
+    vec4 dst4[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer Res {
+    vec4 res4[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer W {
+    vec4 w4[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer W16 {
+    float16_t w16[];
+};
+
+layout(push_constant) uniform Params {
+    uint p0; // f16 weight element offset (row-aligned)
+    uint p1; // bias float offset (vec4 aligned)
+    uint p2; // total_m = N * 81
+    uint p3; // flags: bit0 relu, bit1 residual add
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+#define MatA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MatB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define MatC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+
+shared float16_t sA[2][A_BUF];
+shared float16_t sB[2][B_BUF];
+shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup
+
+// Prefetch A for k block KB into two f32 vec4 registers (8 channels).
+#define LOAD_A(KB, R0, R1)                                     \
+    {                                                          \
+        uint a_tap = (KB) >> 3u;                               \
+        uint a_g = (KB)&7u;                                    \
+        int a_tap3 = int(a_tap / 3u);                          \
+        int a_ky = a_tap3 - 1;                                 \
+        int a_kx = int(a_tap - uint(a_tap3) * 3u) - 1;         \
+        int a_iy = a_y + a_ky;                                 \
+        int a_ix = a_x + a_kx;                                 \
+        bool a_ok = a_row_ok && a_iy >= 0 && a_iy <= 8 && a_ix >= 0 && a_ix <= 8; \
+        uint a_base = a_n81 + uint(a_iy * 9 + a_ix);           \
+        uint a_cb = a_base * 32u + a_g * 4u + a_half * 2u;     \
+        R0 = a_ok ? src4[a_cb] : vec4(0.0);                    \
+        R1 = a_ok ? src4[a_cb + 1u] : vec4(0.0);               \
+    }
+
+#define STORE_A(BUF, ROW, HALF, R0, R1)                        \
+    {                                                          \
+        uint a_s = (ROW) * 16u + (HALF) * 8u;                  \
+        sA[(BUF)][a_s + 0u] = float16_t((R0).x);               \
+        sA[(BUF)][a_s + 1u] = float16_t((R0).y);               \
+        sA[(BUF)][a_s + 2u] = float16_t((R0).z);               \
+        sA[(BUF)][a_s + 3u] = float16_t((R0).w);               \
+        sA[(BUF)][a_s + 4u] = float16_t((R1).x);               \
+        sA[(BUF)][a_s + 5u] = float16_t((R1).y);               \
+        sA[(BUF)][a_s + 6u] = float16_t((R1).z);               \
+        sA[(BUF)][a_s + 7u] = float16_t((R1).w);               \
+    }
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint sg = tid >> 6; // subgroup 0/1 (wave64)
+    uint lane = tid & 63u;
+    uint wg_m = gl_WorkGroupID.x * M_TILE;
+
+    // A loader: thread -> row (0..63), channel half (0..1) of 8 channels.
+    uint a_row = tid >> 1;
+    uint a_half = tid & 1u;
+    uint a_mg = wg_m + a_row;
+    bool a_row_ok = a_mg < pc.p2;
+    uint a_n = a_mg / 81u;
+    uint a_rem = a_mg - a_n * 81u;
+    int a_y = int(a_rem / 9u);
+    int a_x = int(a_rem - uint(a_y) * 9u);
+    uint a_n81 = a_n * 81u;
+
+    // B loader: flat coalesced copy, 16 f16 per thread (stride 128).
+    uint b_base = pc.p0 + tid;
+
+    vec4 ra0 = vec4(0.0), ra1 = vec4(0.0);
+    float16_t rb[16];
+
+    LOAD_A(0u, ra0, ra1);
+#pragma unroll
+    for (uint i = 0u; i < 16u; ++i) {
+        rb[i] = w16[b_base + i * N_CH];
+    }
+    STORE_A(0u, a_row, a_half, ra0, ra1);
+#pragma unroll
+    for (uint i = 0u; i < 16u; ++i) {
+        sB[0][i * N_CH + tid] = rb[i];
+    }
+    barrier();
+
+    MatC c00 = MatC(0.0), c01 = MatC(0.0), c02 = MatC(0.0), c03 = MatC(0.0);
+    MatC c04 = MatC(0.0), c05 = MatC(0.0), c06 = MatC(0.0), c07 = MatC(0.0);
+    MatC c10 = MatC(0.0), c11 = MatC(0.0), c12 = MatC(0.0), c13 = MatC(0.0);
+    MatC c14 = MatC(0.0), c15 = MatC(0.0), c16 = MatC(0.0), c17 = MatC(0.0);
+
+    MatA ma0, ma1;
+    MatB mb0, mb1, mb2, mb3, mb4, mb5, mb6, mb7;
+
+    for (uint kb = 0u; kb < K_STEPS; ++kb) {
+        uint buf = kb & 1u;
+        uint a_off = sg * 512u;
+        coopMatLoad(ma0, sA[buf], a_off, 16, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(ma1, sA[buf], a_off + 256u, 16, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb0, sB[buf], 0u, 128, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb1, sB[buf], 16u, 128, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb2, sB[buf], 32u, 128, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb3, sB[buf], 48u, 128, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb4, sB[buf], 64u, 128, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb5, sB[buf], 80u, 128, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb6, sB[buf], 96u, 128, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb7, sB[buf], 112u, 128, gl_CooperativeMatrixLayoutRowMajor);
+
+        // Prefetch the next k block while the WMMAs run.
+        if (kb + 1u < K_STEPS) {
+            LOAD_A(kb + 1u, ra0, ra1);
+            uint nbase = b_base + (kb + 1u) * 16u * N_CH;
+#pragma unroll
+            for (uint i = 0u; i < 16u; ++i) {
+                rb[i] = w16[nbase + i * N_CH];
+            }
+        }
+
+        c00 = coopMatMulAdd(ma0, mb0, c00);
+        c01 = coopMatMulAdd(ma0, mb1, c01);
+        c02 = coopMatMulAdd(ma0, mb2, c02);
+        c03 = coopMatMulAdd(ma0, mb3, c03);
+        c04 = coopMatMulAdd(ma0, mb4, c04);
+        c05 = coopMatMulAdd(ma0, mb5, c05);
+        c06 = coopMatMulAdd(ma0, mb6, c06);
+        c07 = coopMatMulAdd(ma0, mb7, c07);
+        c10 = coopMatMulAdd(ma1, mb0, c10);
+        c11 = coopMatMulAdd(ma1, mb1, c11);
+        c12 = coopMatMulAdd(ma1, mb2, c12);
+        c13 = coopMatMulAdd(ma1, mb3, c13);
+        c14 = coopMatMulAdd(ma1, mb4, c14);
+        c15 = coopMatMulAdd(ma1, mb5, c15);
+        c16 = coopMatMulAdd(ma1, mb6, c16);
+        c17 = coopMatMulAdd(ma1, mb7, c17);
+
+        if (kb + 1u < K_STEPS) {
+            uint nbuf = buf ^ 1u;
+            STORE_A(nbuf, a_row, a_half, ra0, ra1);
+            uint nbase = b_base + (kb + 1u) * 16u * N_CH;
+#pragma unroll
+            for (uint i = 0u; i < 16u; ++i) {
+                sB[nbuf][i * N_CH + tid] = rb[i];
+            }
+        }
+        barrier();
+    }
+
+    // Epilogue: one 16x16 tile at a time through the per-subgroup scratch.
+    // Each lane owns one output vec4: row = lane/4, col-vec = lane%4.
+    uint e_row = lane >> 2;
+    uint e_colv = lane & 3u;
+    uint flags = pc.p3;
+    uint wb4 = pc.p1 >> 2;
+#define EPI(ACC, ROWB, COLB)                                                    \
+    {                                                                           \
+        coopMatStore(ACC, sC[sg], 0u, 16, gl_CooperativeMatrixLayoutRowMajor);  \
+        barrier();                                                              \
+        uint e_mg = wg_m + sg * 32u + (ROWB) * 16u + e_row;                     \
+        uint e_cv = (COLB) * 4u + e_colv;                                       \
+        if (e_mg < pc.p2) {                                                     \
+            uint e_idx = e_row * 4u + e_colv;                                   \
+            vec4 v = vec4(sC[sg][e_idx * 4u + 0u], sC[sg][e_idx * 4u + 1u],     \
+                          sC[sg][e_idx * 4u + 2u], sC[sg][e_idx * 4u + 3u]);    \
+            v += w4[wb4 + e_cv];                                                \
+            uint gidx = e_mg * 32u + e_cv;                                      \
+            if ((flags & 2u) != 0u) v += res4[gidx];                           \
+            if ((flags & 1u) != 0u) v = max(v, vec4(0.0));                      \
+            dst4[gidx] = v;                                                     \
+        }                                                                       \
+        barrier();                                                              \
+    }
+    EPI(c00, 0u, 0u) EPI(c01, 0u, 1u) EPI(c02, 0u, 2u) EPI(c03, 0u, 3u)
+    EPI(c04, 0u, 4u) EPI(c05, 0u, 5u) EPI(c06, 0u, 6u) EPI(c07, 0u, 7u)
+    EPI(c10, 1u, 0u) EPI(c11, 1u, 1u) EPI(c12, 1u, 2u) EPI(c13, 1u, 3u)
+    EPI(c14, 1u, 4u) EPI(c15, 1u, 5u) EPI(c16, 1u, 6u) EPI(c17, 1u, 7u)
+}

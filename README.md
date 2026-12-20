@@ -49,8 +49,24 @@ analysis panel, and three play modes.
   **IKB** (white paper, black ink, Klein-blue elements, X in 水洗藍, O in
   yellow) — picked on the Settings page, applied to the open window at
   once and saved to `config.toml` (`[session] theme`)
+- **Draw masks**: a full drawn Ultimate chunk shows a grey mask with a hash
+  / 3×3 grid (`#`) badge, like the X/O win masks; any number of chunks can
+  stay revealed at once, with an `R` key / `Reveal all` button to open or
+  mask them all
 - **Settings page**: every engine switch graphical, saved back to `config.toml`
-- **History card**: click any move to replay that position
+- **Win-rate chart**: scrub by x column, turning-point value chips, largest-swing
+  badge, a ✕/○ move-side band and three slope-colour modes
+- **History card**: click any move to replay that position; the Replay / Re-move
+  toggle decides whether a rewound AI turn replays the recorded move or re-searches
+- **Desktop keyboard shortcuts (TUI parity)**: `b` revert, `p` pause/resume
+  (CvC), `[`/`]` step through history, `Home`/`End` jump to first/latest,
+  `1`-`9` move the cursor onto a best move and highlight it until the next
+  position change, the arrow keys / `WASD` move the board cursor over every
+  grid cell (legal cells get a solid yellow frame, refused cells a dashed
+  muted frame; `Space` explains a refusal in the status line), `Space` plays
+  the cursor cell (after a rewind it sits on the next recorded move), `R`
+  reveals or masks every sealed chunk, `?` (or the button under the chart)
+  toggles the full key panel, and `Esc` returns to the menu
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
   `pytest tests --collect-only -q`)
 
@@ -58,14 +74,18 @@ analysis panel, and three play modes.
 
 ## Requirements
 
-- Python **3.12** — the version CI builds and tests with, and the floor the
-  dependencies impose (`numpy>=2.5.5` declares `requires-python >=3.12`).
-- Core deps: `pyside6>=6.12,<7` (desktop), `textual>=8.2.8,<9` (terminal),
-  `rich>=15,<16`, `numpy>=2.5.5,<3`, `safetensors>=0.8.0,<2` (AlphaZero weights /
-  self-play record format)
+- Python **3.12** — the version CI builds and tests with (the training extras
+  `numpy>=2.5.5` require `>=3.12`).
+- Runtime deps (`requirements.txt`): `pyside6-essentials>=6.12,<7` (desktop —
+  no `pyside6-addons`/QtWebEngine; the win-rate chart is self-drawn),
+  `textual>=8.2.8,<9` (terminal), `rich>=15,<16`.
+- Training / evaluation extras (`requirements-train.txt`): `numpy>=2.5.5,<3`,
+  `safetensors>=0.8.0,<2` (AlphaZero weights / self-play record format).
 
 ```bash
 pip install -r requirements.txt
+# only to train / evaluate AlphaZero or load self-play records:
+pip install -r requirements-train.txt
 ```
 
 The native C engine core builds via `python src/tools/build.py` into
@@ -79,17 +99,19 @@ the native backend (since D65).
 
 **Optional — AlphaZero**: playing Ultimate AlphaZero and viewing UI policy
 priors run **without `torch`** via the Rust `sba_debug serve` worker (native
-Vulkan enabled by default, D76–D78) as long as
+Vulkan enabled by default, D76–D79) as long as
 `models/az_ultimate.safetensors` is present (training writes a single
 `.safetensors` file — D74). Prebuilt Windows/Linux release packages already
 bundle `bin/sba_debug[.exe]` (requires a Vulkan-capable driver); when building
 from source, run `cargo build --release -p sba-core --bin sba_debug` (add
 `--no-default-features --features cpu` on GPU-less hosts). `torch` is only
-needed to **train or evaluate** (`--train-az` / `--eval-az`), or to fall back to
-Python inference when `sba_debug` is absent (`numpy` is already in
-`requirements.txt`):
+needed to **train or evaluate** (`--train-az` / `--eval-az`) — runtime play and
+priors never import it (D94: the Python inference fallback retired); training
+also needs the training extras (`numpy`, `safetensors`) from
+`requirements-train.txt`:
 
 ```bash
+pip install -r requirements-train.txt
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
@@ -104,8 +126,7 @@ below; a from-zero tutorial lives at
 [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) (Traditional).
 
 Working on the repo? `python dev.py` is the task runner (build / test /
-test-rust / lint / format / clippy / clippy-core / cgate / bench-selfplay /
-self-test); the branch model and prerequisites live in
+test-rust / lint / format / clippy / clippy-core / cgate / self-test); the branch model and prerequisites live in
 [`docs/development.md`](docs/development.md), and PR/licensing guidelines are
 in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
@@ -161,8 +182,8 @@ python sba.py --self-test
 ```
 
 Runs the pytest suite covering rules, AI sanity, termination, and AlphaZero
-smoke tests (needs `pip install -r requirements-dev.txt`: pytest is a dev
-tool, not a runtime dependency).
+smoke tests (needs `pip install -r requirements-train.txt -r
+requirements-dev.txt`: pytest is a dev tool, not a runtime dependency).
 
 ### 3b. MCTS benchmark
 
@@ -194,10 +215,10 @@ python sba.py --eval-az --games 30 --sims 200
 
 Training extras: `--ckpt-every 25` (checkpoint every N games),
 `--dirichlet-eps 0.25` (root exploration noise, 0 disables), `--lr 1e-3`
-(linear annealing to 1/5), `--workers 8` (multiprocess self-play, one GPU
-model copy per worker), `--selfplay-engine auto|rust|python`
-(self-play source: Rust exe / Python mp.Pool; Stage 1 requires native
-`sba_selfplay --mode pure-mcts` — D74), `--selfplay-procs N` (K exe processes splitting the
+(linear annealing to 1/5), `--workers 8` (self-play game threads inside
+`sba_selfplay`), `--selfplay-engine auto|rust` (native `sba_selfplay` only —
+D74/D94: the Python mp.Pool self-play path retired), `--selfplay-procs N`
+(K exe processes splitting the
 games), `--csv` (training-curve CSV — one row per game: loss / LR / temp /
 eval result / checkpoint; defaults to `<model>.csv`; new runs overwrite,
 resume appends), `--channels 128`, `--blocks 5`. Self-play temp anneals
@@ -242,14 +263,12 @@ temp directory** (the same path guard covers config saves).
   |   engine modules (the native C engine IS the search  |
   |   backend — the python trees retired):               |
   |   src/config.py            ROOT, config.toml, guard  |
-  |   src/engines/cengine.py   ctypes boundary (the DLL) |
-  |   src/analysis/books.py    Basic heuristic + books   |
-  |   src/analysis/tablebase.py  Normal solve + Solver   |
-  |   src/analysis/analysis.py  assistant + win rates    |
+  |   src/engines/native.py    JSON boundary (the DLL)   |
+  |   books / tablebase / analysis live inside the       |
+  |   sba_engine cdylib (D97) — one boundary, one owner   |
   +---------+--------------------------------------------+
             |
-            |  rustinfer (torch-free when .safetensors + sba_debug exist),
-            |  or lazy torch import (training & fallback)
+            |  rustinfer (native play/priors; torch-free, D94)
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
@@ -268,10 +287,11 @@ temp directory** (the same path guard covers config saves).
 
   SIDE CAR (no layer — loads in from the side)
     config.toml -------------- > src/config.py  every engine switch + session defaults (D11)
-    src/engines/*.c + dll --- > src/engines/cengine.py  C backends (D25-D30, D37):
-                                              full MCTS tree, rollouts and the minimax
-                                              family live in bin/sba_engine.dll (~37x; built via
-                                              src/tools/build.py)
+    src/engines/*.c + dll --- > src/engines/native.py   native engine (D25-D30, D37, D97):
+                                              full MCTS tree, rollouts, the minimax family,
+                                              Basic/books and the Normal tablebase live in
+                                              bin/sba_engine.dll (Rust cdylib linking the C
+                                              kernels; built via src/tools/build.py)
     src/sba-core (Rust) --- > src/az/rustselfplay.py  self-play exe (D55-D59): stage-2 wave search +
                                               batched burn inference and stage-1 C MCTS (`--mode
                                               pure-mcts`), safetensors records; links
@@ -294,11 +314,11 @@ Reading-route highlights:
   layer `rustbridge.py` (`RustUltimateGame`, backed by `src/sba-game/`;
   pure-Python `UltimateGame` / `BitUltimateGame` retired in D65). Start with
   the "played cell routes the opponent into that macro" rule.
-- **[2] `src/engines/ai.py` (facade)** — the engines live across
-  `engines/cengine.py` (the C boundary) / `analysis/tablebase.py` /
-  `analysis/analysis.py` / `analysis/books.py`; skim in the order
-  `get_basic_move` → `minimax_*` (the C backends) → `analyze_position`.
-  The MCTS-family python trees retired with the removal project.
+- **[2] `src/engines/ai.py` (facade)** — everything below the facade is the
+  `sba_engine` cdylib, reached through `engines/native.py` (JSON in/JSON out):
+  move dispatch, the C search kernels, Basic/books and the Normal tablebase
+  all live in `src/sba-engine/` (D97). Skim the order
+  `get_ai_move` → `native.move` (engine.rs dispatch) → `analyze_position`.
 - **[3] `src/az/alphazero.py`** — if you read one function, read
   `self_play_game()`; the D75 recipe overhaul and `s1v4` equal-budget wins
   (70.0% at 800v800, 63.3% at 1600v1600 vs C MCTS) are documented in
@@ -357,15 +377,29 @@ visit vectors on all 200 positions; batch fill 0.894 (~229 rows per
 dispatch). The remaining throughput gap is backend-bound: the burn/cubecl
 forward costs ~37 ms per 229-row batch on RDNA3 Vulkan vs torch/ROCm-HIP's
 2.84 ms per 256-row batch (≈13x kernel gap), so even a multi-queue pipeline
-caps at ≈1.4x on this hardware. Re-measure: `python dev.py bench-selfplay`
-and `python src/tools/parity_search.py`; details in docs/decisions.md D57.
-The Python wave-search reference is frozen as golden vectors
-(`tests/golden/`) — the parity anchor survives any future retirement of the
-Python implementation. On RX 7900 XTX the native Vulkan backend (default since
+caps at ≈1.4x on this hardware (details in docs/decisions.md D57). The one-off
+A/B harnesses (`bench_selfplay.py`, `parity_search.py`) retired with D94; the
+Python wave-search reference lives on as frozen golden vectors (`tests/golden/`)
+— the parity anchor survives the retirement of the Python implementation. On RX 7900 XTX the native Vulkan backend (default since
 D78; D76–D77) removes that `burn/wgpu` bottleneck: `batch-256` dropped to
 `4.48 ms`, `search sims=800` to `16.13 ms`, and `sba_selfplay` (`16` games ×
 `800` sims × `8` threads) improved from `106.25 s` to `14.61 s` (`7.27×`,
-`8`-game probe `7.5 → 46.2 pos/s`).
+`8`-game probe `7.5 → 46.2 pos/s`). With `VK_KHR_cooperative_matrix` (D79) the
+channels=128 3×3 convs run fp16×fp16→fp32 (fp32 fallback on devices without
+it): `batch-256` `4.48 → 2.05 ms` (~`35.6 TFLOP/s` fp16), self-play `14.45 →
+8.52 s` (`1.70×`; `12.5×` vs wgpu) with the seed-100 moves/results unchanged;
+policy/value error vs torch rises from ~`1e-6` to ~`5e-4`/`1.7e-4` (softmax
+~`3e-5`), and `SBA_VK_FP32_CONV=1` forces the fp32 kernels. The UI reports
+what actually runs (D85): the menu eyebrow shows `NATIVE VULKAN NN` when the
+probe says Vulkan, the model line reads `Vulkan · <device> · fp16 CoopMat`,
+Settings → INFERENCE names the engine and has a **Measure NN speed** button
+(live median priors round trip + fresh 800-sim search), and the post-move
+line shows `AlphaZero · Vulkan · … · 800 sims · 0.02 s`. The menu's **Engine
+Lab** page (`ui/qt_lab.py`, D86) goes further: it runs a live profile and draws
+the per-dispatch GPU-timestamp breakdown (16 dispatches at batch 256, 10 backbone
+convs ≈ 91%), achieved end-to-end TFLOP/s, per-batch latencies, sims/s, params /
+FLOPs from analytic formulas, and the conv path (fp16×fp16→fp32 cooperative
+matrix 16×16×16, subgroup 64).
 
 AZ self-play runs ~7–9 s/game @80 sims (128ch/5blocks, 1 worker) — the loop
 is NN-forward-bound, so state-layer gains are bounded by Amdahl.

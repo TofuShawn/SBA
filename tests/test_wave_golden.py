@@ -6,8 +6,9 @@
 ``tests/golden/wave_golden.*`` holds the Python search's own answers —
 ``alphazero.mcts_search`` at sims=200, batch_size=256, c_puct=1.5, dirichlet
 off, rollout_weight=0.0 (pure wave search over pure network values) — over a
-fixed seeded battery produced by ``src/tools/freeze_wave_golden.py`` with the
-``parity_search._gen_positions`` conventions (random openings depth 0..8 +
+fixed seeded battery produced by the retired freeze tooling (D94: the
+`freeze_wave_golden.py` / `parity_search.py` scripts were archived) with its
+``_gen_positions`` conventions (random openings depth 0..8 +
 self-play midgames, documented seeds in the JSON sidecar). Layer 3 proved
 the Rust wave search byte-equal against that Python search on this recipe;
 this test pins the RUST side (``sba_debug search``) against the frozen
@@ -15,8 +16,8 @@ goldens forever: visit counts must match by INTEGER EQUALITY (not a
 tolerance — the vectors are discrete and were byte-equal at freeze time) and
 the root value within 1e-6.
 
-If ``mcts_search`` (or most of the Python tree) is ever retired, THIS test
-is the parity anchor that survives it: it imports neither — it rebuilds each
+The Python reference has since retired (D94); THIS test is the parity anchor
+that survives it: it imports none of it — it rebuilds each
 position on the Rust state layer (``RustUltimateGame``), re-exports the
 archived checkpoint to safetensors and compares the sha256 against the
 golden metadata (so a silently changed checkpoint cannot false-pass), then
@@ -24,7 +25,7 @@ drives the Rust exe. The goldens are only valid for the weights blob named
 in the sidecar.
 
 Regenerating the goldens is a deliberate recipe change, never a test fix:
-  python src/tools/freeze_wave_golden.py --weights models/az_ultimate.pt.archive
+  (the freeze script retired with D94; restoring archive/python-reference is required)
 
 Skipped wherever no sba_debug binary is found (CI Windows leg) or the
 archived checkpoint is absent (models/ is gitignored) — the same pattern as
@@ -110,11 +111,15 @@ def test_rust_search_matches_golden_battery(tmp_path):
         want = counts[idx].astype(np.int64)
         assert int(want.sum()) == meta["sims"] - 1, f"pos {idx}: corrupt golden visit sum"
         moves_arg = ";".join(f"{c // 9},{c % 9}" for c in hist)
+        # The goldens were frozen from the fp32 reference path; force the
+        # exact fp32 Vulkan kernels (D79) so cooperative-matrix rounding
+        # (~1e-4) cannot drift the value tolerance on capable GPUs.
         proc = subprocess.run(
             [EXE, "search", "--weights", weights, "--moves", moves_arg, *sims_args],
             capture_output=True,
             text=True,
             timeout=SPAWN_TIMEOUT,
+            env={**os.environ, "SBA_VK_FP32_CONV": "1"},
         )
         if proc.returncode != 0:
             bad.append((idx, f"exe rc={proc.returncode}: {proc.stderr[-200:]!r}"))

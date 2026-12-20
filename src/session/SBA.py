@@ -20,7 +20,6 @@ Maintenance notes:
   ui/qtui.py and ui/tui.py reuse it instead of importing a second copy.
 """
 
-import importlib.util
 import logging
 import os
 import random
@@ -44,7 +43,7 @@ from core.game import (  # noqa: E402
 )
 from az import rustbridge, rustinfer  # noqa: E402
 from az.rustbridge import RustUltimateGame  # noqa: E402
-from engines import cengine  # noqa: E402
+from engines import native  # noqa: E402
 from engines.ai import (  # noqa: E402
     get_ai_move,
     cfg_session,
@@ -229,27 +228,29 @@ def ai_options_annotated(game_type):
     return opts
 
 
-# Engines that cannot run without the C engine. Kept as a set rather than
+# Engines that cannot run without sba_engine. Kept as a set rather than
 # derived from ai.py's guards because the menu has to answer this before any
 # search runs — the guard text lives at the raise sites, not in a table.
+# D97: Basic, the books and the Normal tablebase all moved into the Rust
+# cdylib, so Random is the only engine left that needs no native library.
 _ENGINE_DEPENDENT = frozenset(
-    {"Minimax", "Minimax Pro", "Solver", "MCTS", "MCTS+GRAVE", "Flat MCTS"}
+    {
+        "Basic",
+        "Minimax",
+        "Minimax Pro",
+        "Solver",
+        "MCTS",
+        "MCTS+RAVE",
+        "MCTS+GRAVE",
+        "Flat MCTS",
+    }
 )
 
 
 def engines_needing_native(session):
-    """The seats whose engine raises without sba_engine.
-
-    Normal's Solver is the exception on that board: it reads the persisted
-    tablebase (or rebuilds it in-process in milliseconds) and never touches C,
-    so refusing it would be wrong.
-    """
-    game_type = session.get("game_type")
-    return [
-        name
-        for name in az_engines_in(session)
-        if name in _ENGINE_DEPENDENT and not (game_type == "normal" and name == "Solver")
-    ]
+    """The seats whose engine raises without sba_engine (every engine but
+    Random — see _ENGINE_DEPENDENT)."""
+    return [name for name in az_engines_in(session) if name in _ENGINE_DEPENDENT]
 
 
 def board_report(game_type):
@@ -298,7 +299,7 @@ def engine_dependency_report(session):
     suffix = ".dll" if os.name == "nt" else ".so"
     lines = ["The engine you picked needs the native C core, and it did not load."]
     lines += ["  sba_engine%s — %s cannot run without it" % (suffix, " and ".join(stuck))]
-    lines += ["", "Looked for:", "  " + cengine._ENGINE_LIB, "  " + cengine._LEGACY_LIB]
+    lines += ["", "Looked for:", "  " + native._ENGINE_LIB]
     lines += [""]
     if _is_checkout():
         lines += [
@@ -310,7 +311,7 @@ def engine_dependency_report(session):
             "This install is missing a binary that should have shipped with it.",
             "Re-download the release package and unpack it whole.",
         ]
-    lines += ["", "Random and Basic work without it; so does Solver on Normal."]
+    lines += ["", "Only Random works without it."]
     return {
         "missing": missing,
         "text": "\n".join(lines),
@@ -350,7 +351,7 @@ def native_report():
     a persistent banner where the paragraphs would crowd the menu.
     """
     have_game = rustbridge.available()
-    have_engine = cengine.available(engine=True)
+    have_engine = native.available()
     if have_game and have_engine:
         return None
 
@@ -364,7 +365,7 @@ def native_report():
     if not have_engine:
         missing.append("sba_engine")
         reasons.append(
-            "  sba_engine%s — every engine beyond Random/Basic needs it"
+            "  sba_engine%s — every engine beyond Random needs it"
             % (".dll" if os.name == "nt" else ".so")
         )
 
@@ -374,7 +375,7 @@ def native_report():
     if not have_game:
         probed += list(rustbridge._LIB_PATHS)
     if not have_engine:
-        probed += [cengine._ENGINE_LIB, cengine._LEGACY_LIB]
+        probed += [native._ENGINE_LIB]
     hints = []
     if any(os.path.isfile(p) for p in probed):
         hints.append("The file exists but did not load — it is probably built for another")
@@ -409,67 +410,92 @@ def native_report():
     if not have_game:
         lost.append("Ultimate mode")
     if not have_engine:
-        lost.append("every engine beyond Random/Basic")
+        lost.append("every engine beyond Random")
     summary = "%s unavailable — %s." % (" and ".join(lost), " / ".join(missing))
     return {"missing": missing, "text": "\n".join(lines), "summary": summary}
 
 
 # --------------------------------------------------------------- AlphaZero
 # The native report above covers the two libraries every game needs. AlphaZero
-# needs a third and fourth thing on top — the optional torch stack and a
-# trained checkpoint for THIS board size — and neither ships with the default
-# install: requirements.txt leaves torch out on purpose, and models/ is
-# gitignored, so a fresh clone has no az_ultimate.safetensors. The menu used to
-# offer AlphaZero anyway and say nothing, which meant the choice looked free
-# until the first AI move raised inside a worker thread.
+# needs two more things on top — the native Rust inference binary (sba_debug)
+# and a trained checkpoint for THIS board size — and models/ is gitignored,
+# so a fresh clone has no az_ultimate.safetensors. AlphaZero runs only through
+# the native worker (D72/D94: the Python search and torch runtime fallback
+# retired); torch is a training-only dependency now. The menu used to offer
+# AlphaZero anyway and say nothing, which meant the choice looked free until
+# the first AI move raised inside a worker thread.
 
 _AZ_MODEL_NAME = {"normal": "az_normal.safetensors", "ultimate": "az_ultimate.safetensors"}
+
+
+def _rust_runtime_report(st_model, reason):
+    """AlphaZero report for an sba_debug binary that exists but cannot init
+    its inference backend (e.g. missing Vulkan loader/driver)."""
+    reason = reason or "sba_debug initialization failed"
+    lines = [
+        "AlphaZero is not available on this install.",
+        f"  sba_debug failed to initialize inference: {reason}",
+        "",
+        "Looked for:",
+        "  " + st_model,
+    ]
+    if _is_checkout():
+        lines += [
+            "",
+            "From this source tree:",
+            "  update your GPU driver / Vulkan runtime, or rebuild with",
+            "  cargo build --release -p sba-core --no-default-features --features cpu",
+        ]
+    else:
+        lines += [
+            "",
+            "This install cannot run AlphaZero as shipped.",
+            "The other engines are unaffected — pick one of those.",
+        ]
+    return {
+        "missing": ["vulkan"],
+        "text": "\n".join(lines),
+        "summary": "AlphaZero unavailable — " + reason.splitlines()[0],
+    }
 
 
 def alphazero_report(game_type):
     """Diagnose the AlphaZero engine for one board size. None when it can run.
 
-    Ultimate can run torch-free on the Rust inference binary whenever
-    `models/az_ultimate.safetensors` exists (D72); otherwise torch +
-    `models/az_<key>.safetensors` (or legacy `.pt`) are required. Uses
-    `find_spec` so menus never pay torch's multi-second import cost.
+    AlphaZero runs solely through the native Rust inference binary
+    (sba_debug) on the Ultimate `.safetensors` checkpoint (D72); the binary is
+    probed with the model so a driverless machine surfaces the real stderr
+    reason here instead of failing on the first move. Normal boards have no
+    native AlphaZero runtime (the menu never offers it).
     """
     key = "normal" if game_type == "normal" else "ultimate"
     st_model = os.path.join(ROOT, "models", _AZ_MODEL_NAME[key])
-    legacy_pt = os.path.join(ROOT, "models", f"az_{key}.pt")
-    has_torch = importlib.util.find_spec("torch") is not None
     has_st = os.path.isfile(st_model)
-    has_legacy = os.path.isfile(legacy_pt)
-    has_rust_exe = key == "ultimate" and rustinfer.find_exe(root=ROOT) is not None
+    exe = rustinfer.find_exe(root=ROOT) if key == "ultimate" else None
 
-    if (has_rust_exe and has_st) or (has_torch and (has_st or has_legacy)):
-        return None
+    if exe is not None and has_st:
+        ok, reason = rustinfer.probe_runtime(st_model, exe=exe)
+        if ok:
+            return None
+        return _rust_runtime_report(st_model, reason)
 
     missing, reasons = [], []
-    if has_rust_exe:
-        if has_legacy and not has_torch:
-            missing.append("torch")
-            reasons.append(
-                "  torch — legacy az_ultimate.pt exists, install torch (or re-save as .safetensors)"
-            )
-        else:
-            missing.append("az_ultimate.safetensors")
-            reasons.append("  az_ultimate.safetensors — no trained checkpoint for ultimate yet")
+    if key != "ultimate":
+        missing.append("ultimate-only")
+        reasons.append("  AlphaZero runs only on Ultimate boards (native sba_debug inference)")
     else:
-        if not has_torch:
-            missing.append("torch")
-            reasons.append(
-                "  torch — AlphaZero's network needs it, and requirements.txt leaves it out"
-            )
-        if not (has_st or has_legacy):
+        if exe is None:
+            missing.append("sba_debug")
+            reasons.append("  sba_debug — the native inference binary is not built")
+        if not has_st:
             missing.append(_AZ_MODEL_NAME[key])
             reasons.append("  %s — no trained checkpoint for %s yet" % (_AZ_MODEL_NAME[key], key))
 
     if _is_checkout():
         fix = ["From this source tree:"]
-        if not has_torch and not has_rust_exe:
-            fix.append("  pip install torch --index-url https://download.pytorch.org/whl/cpu")
-        if (has_rust_exe and not has_st) or (not has_rust_exe and not (has_st or has_legacy)):
+        if key == "ultimate" and exe is None:
+            fix.append("  python dev.py build           (builds bin/sba_debug)")
+        if (key == "ultimate" and not has_st) or key != "ultimate":
             fix.append("  python sba.py --train-az      (writes models/%s)" % _AZ_MODEL_NAME[key])
     else:
         fix = [
@@ -519,6 +545,117 @@ def alphazero_model_label(game_type="ultimate"):
     if ch and blk:
         return f"{ch}ch×{blk} · {digest}"
     return digest
+
+
+_BACKEND_LABELS = {"vulkan": "Vulkan", "burn/wgpu": "burn/wgpu", "burn/cpu": "burn/cpu"}
+
+
+def alphazero_runtime(game_type="ultimate"):
+    """What actually runs the AlphaZero network on this machine.
+
+    Returns the native worker's ready-banner facts ({'backend', 'device',
+    'coopmat', 'channels', 'blocks'}) when `sba_debug` + the Ultimate
+    checkpoint serve it, or None when the native runtime is unavailable
+    (D72/D94: there is no Python/torch runtime fallback). Cached per
+    exe/weights signature by the probe.
+    """
+    if game_type == "normal":
+        return None
+    weights = rustinfer.safetensors_path("ultimate", root=ROOT)
+    exe = rustinfer.find_exe(root=ROOT)
+    if exe is None or not os.path.isfile(weights):
+        return None
+    return rustinfer.runtime_info(weights, exe=exe)
+
+
+def alphazero_engine_label(game_type="ultimate"):
+    """One-line identity of the engine that runs AlphaZero's network, e.g.
+    'Vulkan · AMD Radeon RX 7900 XTX · fp16 CoopMat' or 'burn/wgpu'.
+    None when AlphaZero is unavailable."""
+    info = alphazero_runtime(game_type)
+    if info is None:
+        return None
+    backend = _BACKEND_LABELS.get(info.get("backend"), info.get("backend") or "native")
+    parts = [backend]
+    if info.get("device"):
+        parts.append(info["device"])
+    if info.get("coopmat"):
+        parts.append("fp16 CoopMat")
+    return " · ".join(parts)
+
+
+def alphazero_benchmark(sims=800):
+    """Measure the native AlphaZero worker on this GPU (median ms per priors
+    round trip and per fresh search at `sims`). See rustinfer.benchmark."""
+    weights = rustinfer.safetensors_path("ultimate", root=ROOT)
+    return rustinfer.benchmark(weights, sims=sims)
+
+
+def aznet_flops_per_sample(channels=128, blocks=5):
+    """Analytic FLOPs of one 9x9 AzNet forward (one multiply-add = 2 FLOPs):
+    4->ch conv_in, `blocks` x two ch->ch 3x3 convs, two ch->ch 1x1 heads, and
+    the three linear layers (648->81, 648->64, 64->1)."""
+    ch = int(channels)
+    flops = 81 * 2 * 4 * ch * 9  # conv_in (3x3, 4 -> ch)
+    flops += 2 * int(blocks) * 81 * 2 * ch * ch * 9  # backbone 3x3 convs
+    flops += 2 * 81 * 2 * ch * ch  # pol_conv + val_conv (1x1)
+    flops += 2 * 81 * 648  # pol_fc
+    flops += 2 * 64 * 648  # val_fc1
+    flops += 2 * 64  # val_fc2
+    return flops
+
+
+def aznet_param_count(channels=128, blocks=5):
+    """Parameter count (weights + biases; BatchNorm is folded away) of AzNet."""
+    ch = int(channels)
+    n = 4 * ch * 9 + ch  # conv_in
+    n += 2 * int(blocks) * (ch * ch * 9 + ch)  # two 3x3 convs per block
+    n += 2 * (ch * ch + ch)  # pol_conv + val_conv
+    n += (81 * 648 + 81) + (64 * 648 + 64) + (64 + 1)  # pol_fc, val_fc1, val_fc2
+    return n
+
+
+def alphazero_telemetry(sims=800, batches=(1, 16, 64, 256), profile_batch=256):
+    """Live profile of the native engine for the Engine Lab page.
+
+    Measures the forward (median ms per batch + GPU-timestamp per-op breakdown
+    at `profile_batch`), then times priors and a fresh `sims`-search. Returns
+    None when no native worker serves AlphaZero here.
+    """
+    info = alphazero_runtime("ultimate")
+    if info is None:
+        return None
+    weights = rustinfer.safetensors_path("ultimate", root=ROOT)
+    prof = rustinfer.profile(weights, batches=batches, profile_batch=profile_batch)
+    bench = rustinfer.benchmark(weights, sims=sims)
+    ch = info.get("channels") or 128
+    blk = info.get("blocks") or 5
+    flops = aznet_flops_per_sample(ch, blk)
+    rows = []
+    for item in prof:
+        ms = item["ms"]
+        rows.append(
+            {
+                "batch": item["batch"],
+                "ms": ms,
+                "tflops": (flops * item["batch"]) / (ms * 1e-3) / 1e12 if ms > 0 else 0.0,
+                "ops": item["ops"],
+            }
+        )
+    search_ms = bench["search_ms"]
+    return {
+        "engine": alphazero_engine_label("ultimate"),
+        "info": info,
+        "channels": int(ch),
+        "blocks": int(blk),
+        "params": aznet_param_count(ch, blk),
+        "flops_per_sample": flops,
+        "batches": rows,
+        "priors_ms": bench["priors_ms"],
+        "search_ms": search_ms,
+        "sims": bench["sims"],
+        "sims_per_sec": (bench["sims"] / (search_ms / 1e3)) if search_ms > 0 else 0.0,
+    }
 
 
 def side_label(kind):
@@ -811,12 +948,11 @@ def main(argv=None):
         sys.exit(tui_tools.run_train(args))
     if "--bench" in args:
         game_type = "normal" if "--normal" in args else "ultimate"
-        # Ultimate needs both libraries before the first position exists; Normal
-        # only needs the C engine for the Minimax/MCTS families, so Basic vs
-        # Random must still run in a bare checkout.
-        if game_type == "ultimate" and (
-            not rustbridge.available() or not cengine.available(engine=True)
-        ):
+        # Ultimate needs both libraries before the first position exists. On
+        # Normal only Random-vs-Random survives a bare checkout (D97: Basic and
+        # the tablebase live in sba_engine too), and a missing engine there
+        # surfaces as the usual clear RuntimeError on the first move.
+        if game_type == "ultimate" and (not rustbridge.available() or not native.available()):
             print(native_report()["text"], file=sys.stderr)
             return 2
         sys.exit(

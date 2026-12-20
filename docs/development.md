@@ -10,8 +10,10 @@ flags so you do not have to maintain separate command lines.
 ## Prerequisites
 
 - **Python 3.12+** in a `.venv` at the repo root (`pip install -r
-  requirements.txt -r requirements-dev.txt`; CI runs on Python 3.12; `torch` is
-  optional — see [README.md](../README.md)).
+  requirements.txt -r requirements-train.txt -r requirements-dev.txt`; CI runs
+  on Python 3.12; `requirements.txt` is the slim player runtime,
+  `requirements-train.txt` adds `numpy`/`safetensors` for training and the test
+  suite, and `torch` stays optional — see [README.md](../README.md)).
 - **C and Rust toolchains**: `src/tools/build.py` checks `PATH` for `gcc` /
   `clang` and `cargo` first, then falls back to WSL (`mingw-w64-gcc` + `cargo`
   with the `x86_64-pc-windows-gnu` target). Compiled libraries land in `bin/`
@@ -42,24 +44,23 @@ flags so you do not have to maintain separate command lines.
 | `lint` | Run `ruff check .` (rules configured in `pyproject.toml`) |
 | `format` | Check Python formatting (`ruff format --check .`; `format-write` fixes) |
 | `fmt` | Check Rust formatting (`cargo fmt --all -- --check`; `fmt-write` fixes) |
-| `mypy` | Type-check FFI boundary modules (`src/engines/cengine.py`, `src/az/rustbridge.py`) |
+| `mypy` | Type-check FFI boundary modules (`src/engines/native.py`, `src/az/rustbridge.py`) |
 | `clippy` | Run `cargo clippy -D warnings` on `sba_game` |
-| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` backend) |
+| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` + native Vulkan features) |
 | `cgate` | Check all five C files with `-std=c11 -Wall -Wextra -Werror` |
 | `complexity` | Print warn-only `C901` (`src/ui/`) and >50-line function report (`src/`) |
 | `coverage` | Run `pytest --cov` (minimum 65% configured in `pyproject.toml`) |
-| `bench-selfplay` | Compare Python self-play against `sba_selfplay` throughput |
 
 Before committing, run `python dev.py check` (which executes `lint`, `format`,
 `fmt`, `mypy`, `cgate`, `clippy`, `clippy-core`, `test-rust`, `test`, and
 `self-test` in order and stops on the first failure). `clippy-core` compiles
-the default `wgpu` backend without needing a GPU, and `test-rust` already
+the default `wgpu` + native Vulkan features without needing a GPU, and `test-rust` already
 switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,
 `sba_selfplay`, `bench_burn`) for exe-dependent `pytest` tests, pass
 `--no-default-features --features cpu` (default builds enable native Vulkan
 and need a Vulkan driver at runtime). The native Vulkan compute inference
-backend (D76–D78, embedded `.spv`, no build-time Vulkan SDK / `glslc` needed)
+backend (D76–D79, embedded `.spv`, no build-time Vulkan SDK / `glslc` needed)
 is enabled by default:
 
 ```bash
@@ -70,7 +71,10 @@ With the default features, `sba_debug`, `bench_burn`, and `sba_selfplay`
 (via `worker::BatchNet`, D77) all run on the native Vulkan engine. Pass
 `--no-default-features --features cpu` for a CPU-only build (free of `ash` /
 Vulkan, used by headless CI), or `--no-default-features --features wgpu` for
-burn/wgpu-only.
+burn/wgpu-only. On devices exposing `VK_KHR_cooperative_matrix` (subgroup 64,
+16×16×16 fp16→fp32) the channels=128 3×3 convs run on cooperative matrices;
+other devices keep the fp32 kernels, and `SBA_VK_FP32_CONV=1` forces the fp32
+path at runtime for parity checks.
 
 CI enforces the same gates across Linux and Windows.
 
@@ -92,20 +96,21 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
 ## Repository Layout
 
 - `src/core/`: Normal 3×3 game rules and constants (`game.py`)
-- `src/engines/`: Engine dispatch facade (`ai.py`), unified C ctypes bridge
-  (`cengine.py`), and C search backends (`sba_*.c`, `sba_ultt.h`) compiled into
-  `bin/sba_engine.dll`/`.so` and statically linked into `sba-core`
+- `src/engines/`: Engine dispatch facade (`ai.py`), the JSON boundary to the
+  native engine (`native.py`), and C search backends (`sba_*.c`, `sba_ultt.h`)
+  compiled into `bin/sba_engine.dll`/`.so` and statically linked into `sba-core`
 - `src/az/`: AlphaZero training/self-play (`alphazero.py`), Rust self-play runner
   (`rustselfplay.py`), persistent Rust inference client (`rustinfer.py`), and
   ctypes state wrapper (`rustbridge.py`) for `bin/sba_game.dll`/`.so`
-- `src/analysis/`: Position evaluation, win-rate hints, 3×3 tablebase, and
-  opening book (`analysis.py`, `tablebase.py`, `books.py`)
 - `src/ui/`: PySide6 desktop app (`qtui.py`), Textual TUI (`tui.py`,
   `tui_tools.py`), and console output helper (`cli_output.py`)
 - `src/session/`: Session state and entry routing (`SBA.py`, wrapped by root
   `sba.py`)
-- `src/sba-game/`, `src/sba-core/`: Workspace Cargo crates sharing root
-  `Cargo.toml`, `Cargo.lock`, and `target/`
+- `src/sba-game/`, `src/sba-core/`, `src/sba-engine/`: Workspace Cargo crates
+  sharing root `Cargo.toml`, `Cargo.lock`, and `target/`. `sba-engine` is the
+  native engine cdylib (D97): it links the C search kernels and owns the move
+  dispatch, tree-reuse cache, Basic heuristic, opening books, the 3×3
+  tablebase and position analysis (the retired `analysis/` package).
 - `src/tools/`: Build script (`build.py`) and benchmark/parity/golden harnesses
 - `tests/`: Pytest suite (native-library tests skip cleanly when binaries are
   not built)

@@ -13,8 +13,10 @@ import contextlib
 import json
 import os
 import queue
+import statistics
 import subprocess
 import threading
+import time
 
 from az import rustselfplay
 from config import (
@@ -53,6 +55,119 @@ def available(root=None):
     return find_exe(root=root) is not None
 
 
+_PROBE_LOCK = threading.Lock()
+_PROBE_CACHE = {}
+# Ready-banner facts (backend / device / coopmat) captured by the same probe
+# run that fills _PROBE_CACHE, so naming the engine costs no extra spawn.
+_BANNER_CACHE = {}
+_MISSING = object()
+
+
+def _probe_sig(path):
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+
+
+def _parse_banner(stdout):
+    """The ready-banner JSON object from a `serve` run's stdout, or None."""
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "ready":
+            return obj
+    return None
+
+
+def probe_runtime(weights_path, exe=None, timeout=_READY_TIMEOUT):
+    """Check that ``sba_debug serve`` can actually initialize inference.
+
+    Returns ``(True, None)`` when the server prints its ready banner and
+    exits cleanly on EOF, or ``(False, reason)`` with the cleaned stderr tail
+    (e.g. a Vulkan loader/driver failure). Results are cached per
+    (exe, weights) file signature. A spawn OSError (placeholder file that is
+    not a real executable) is reported as unknown success so diagnostics do
+    not invent a failure for a test stub.
+    """
+    exe = exe or find_exe()
+    sig = (exe, _probe_sig(exe), _probe_sig(weights_path))
+    with _PROBE_LOCK:
+        if sig in _PROBE_CACHE:
+            return _PROBE_CACHE[sig]
+    result, banner = _probe_runtime(exe, weights_path, timeout)
+    with _PROBE_LOCK:
+        _PROBE_CACHE[sig] = result
+        _BANNER_CACHE[sig] = banner
+    return result
+
+
+def _probe_runtime(exe, weights_path, timeout):
+    """Return ``((ok, reason), banner)``; banner is the parsed ready object."""
+    if not exe:
+        return (False, "sba_debug executable not built (`python dev.py build`)"), None
+    try:
+        done = subprocess.run(
+            [exe, "serve", "--weights", os.path.abspath(weights_path)],
+            input="",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return (False, f"sba_debug did not initialize within {timeout:.0f}s"), None
+    except OSError:
+        return (True, None), None
+    banner = _parse_banner(done.stdout) if done.returncode == 0 else None
+    if done.returncode == 0 and (
+        banner is not None or '"type":"ready"' in (done.stdout or "").replace(" ", "")
+    ):
+        # older binaries (or stubs) may print a banner without the new fields
+        return (True, None), (banner if banner is not None else {"type": "ready"})
+    stderr = " ".join((done.stderr or "").split())
+    if stderr:
+        return (False, stderr[-400:]), None
+    return (False, f"sba_debug exited with code {done.returncode}"), None
+
+
+def runtime_info(weights_path=None, exe=None):
+    """What actually runs the network on this machine, from the ready banner.
+
+    Returns ``{'backend', 'device', 'coopmat', 'channels', 'blocks'}`` (None
+    for fields an older binary did not report) or None when the native server
+    cannot initialize here. Populated by the cached probe — calling this after
+    a probe spawns nothing new.
+    """
+    exe = exe or find_exe()
+    if not exe or not weights_path:
+        return None
+    sig = (exe, _probe_sig(exe), _probe_sig(weights_path))
+    with _PROBE_LOCK:
+        banner = _BANNER_CACHE.get(sig, _MISSING)
+    if banner is _MISSING:
+        probe_runtime(weights_path, exe=exe)
+        with _PROBE_LOCK:
+            banner = _BANNER_CACHE.get(sig)
+    if not banner:
+        return None
+    return {
+        "backend": banner.get("backend"),
+        "device": banner.get("device"),
+        "coopmat": bool(banner.get("coopmat", False)),
+        "channels": banner.get("channels"),
+        "blocks": banner.get("blocks"),
+    }
+
+
 def _file_sig(path):
     st = os.stat(path)
     return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
@@ -78,6 +193,8 @@ def _readline_with_timeout(proc, line_q, timeout, stderr_tail_fn=None):
     if item is _STDOUT_EOF:
         rc = proc.poll()
         stderr = stderr_tail_fn() if stderr_tail_fn is not None else ""
+        if stderr:
+            stderr = " ".join(stderr.split())
         detail = f" ({stderr})" if stderr else ""
         raise RuntimeError(f"Rust inference server exited unexpectedly (rc={rc}){detail}")
     return item
@@ -123,6 +240,8 @@ class RustInferClient:
         if not isinstance(banner, dict) or banner.get("type") != "ready":
             self.close()
             raise RuntimeError(f"unexpected Rust inference banner: {banner!r}")
+        # backend / device / coopmat when the binary reports them (newer builds)
+        self.banner = banner
 
     def _pump_stdout(self):
         try:
@@ -285,3 +404,67 @@ def search_move(game, weights_path, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=
 def policy_priors(game, weights_path):
     """Query raw policy priors for ``game`` using cached persistent inference worker."""
     return get_client(weights_path).policy_priors(game)
+
+
+def profile(weights_path, batches=(1, 16, 64, 256), iters=5, profile_batch=256, client=None):
+    """Live forward profile through the native worker.
+
+    Returns a list of ``{'batch', 'ms', 'ops'}`` (one per batch size): ``ms``
+    is the median end-to-end forward latency and ``ops`` the per-dispatch GPU
+    timestamps [(op_name, ms), ...] captured for ``profile_batch`` (empty on
+    backends without timestamp support, e.g. burn).
+    """
+    if client is None:
+        client = get_client(weights_path)
+    resp = client.request(
+        {
+            "op": "bench",
+            "batches": [int(b) for b in batches],
+            "iters": int(iters),
+            "profile_batch": int(profile_batch),
+        }
+    )
+    return [
+        {
+            "batch": int(item.get("batch", 0)),
+            "ms": float(item.get("ms", 0.0)),
+            "ops": [(str(n), float(dt)) for n, dt in (item.get("ops") or [])],
+        }
+        for item in resp.get("batches") or []
+    ]
+
+
+def benchmark(weights_path, sims=800, *, priors_runs=15, search_runs=3, client=None, game=None):
+    """Measure the native worker on this machine's GPU.
+
+    Returns ``{'priors_ms', 'search_ms', 'sims', 'priors_runs', 'search_runs'}``:
+    the median wall time of one ``priors`` round trip (after 3 warm-up calls so
+    process spawn / pipeline setup are excluded) and of one deterministic
+    ``search`` request at ``sims`` with tree reuse off — the cost of a fresh
+    position. Raises RuntimeError when the worker cannot run.
+    """
+    if client is None:
+        client = get_client(weights_path)
+    if game is None:
+        from az.rustbridge import RustUltimateGame
+
+        game = RustUltimateGame()
+    for _ in range(3):
+        client.policy_priors(game)
+    priors = []
+    for _ in range(max(1, int(priors_runs))):
+        t0 = time.perf_counter()
+        client.policy_priors(game)
+        priors.append((time.perf_counter() - t0) * 1e3)
+    searches = []
+    for _ in range(max(1, int(search_runs))):
+        t0 = time.perf_counter()
+        client.search(game, sims=int(sims), tree_reuse=False)
+        searches.append((time.perf_counter() - t0) * 1e3)
+    return {
+        "priors_ms": round(statistics.median(priors), 3),
+        "search_ms": round(statistics.median(searches), 3),
+        "sims": int(sims),
+        "priors_runs": int(priors_runs),
+        "search_runs": int(search_runs),
+    }

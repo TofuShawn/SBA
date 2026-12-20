@@ -109,12 +109,56 @@ QComboBox {
 QComboBox:hover { border-color: #6a6a6a; }
 QComboBox:focus { border-color: #FFFA00; }
 QComboBox:disabled { color: #6a6a6a; border-color: #2a2a2a; }
-QComboBox::drop-down { border: none; width: 26px; }
+QComboBox::drop-down {
+    subcontrol-origin: padding; subcontrol-position: center right;
+    border: none; width: 26px;
+}
+/* hairline chevrons from static/icons/dark (@static/ is resolved to an
+ * absolute path by qtui._load_qss) — never the OS arrow bitmap */
+QComboBox::down-arrow { image: url(@static/icons/dark/down-ink.svg); width: 10px; height: 6px; }
+QComboBox::down-arrow:on { image: url(@static/icons/dark/down-signal.svg); }
+QComboBox::down-arrow:disabled { image: url(@static/icons/dark/down-muted.svg); }
 QComboBox QAbstractItemView {
     background: #222222; color: #EDEDED;
     border: 1px solid #353535;
     selection-background-color: #FFFA00; selection-color: #161616;
     outline: none; padding: 4px;
+}
+
+/* --- spin boxes (Settings: workers / assistant_sims / pro_time_ms) ------ */
+
+QSpinBox {
+    background: #2E2E2E; color: #EDEDED;
+    border: 1px solid #353535; border-radius: 0;
+    padding: 4px 26px 4px 10px; min-height: 24px; min-width: 72px;
+    font-weight: 500;
+}
+QSpinBox:hover { border-color: #6a6a6a; }
+QSpinBox:focus { border-color: #FFFA00; }
+QSpinBox:disabled { background: #1d1d1d; color: #6a6a6a; border-color: #2a2a2a; }
+QSpinBox::up-button, QSpinBox::down-button {
+    subcontrol-origin: padding; width: 22px;
+    background: #262626; border: none; border-left: 1px solid #353535;
+    border-radius: 0;
+}
+QSpinBox::up-button { subcontrol-position: top right; border-bottom: 1px solid #353535; }
+QSpinBox::down-button { subcontrol-position: bottom right; }
+QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: #3a3a3a; }
+QSpinBox::up-button:pressed, QSpinBox::down-button:pressed { background: #FFFA00; }
+QSpinBox::up-button:disabled, QSpinBox::down-button:disabled {
+    background: #1d1d1d; border-color: #2a2a2a;
+}
+QSpinBox::up-arrow { image: url(@static/icons/dark/up-ink.svg); width: 10px; height: 6px; }
+QSpinBox::down-arrow { image: url(@static/icons/dark/down-ink.svg); width: 10px; height: 6px; }
+QSpinBox::up-arrow:hover { image: url(@static/icons/dark/up-signal.svg); }
+QSpinBox::down-arrow:hover { image: url(@static/icons/dark/down-signal.svg); }
+QSpinBox::up-arrow:pressed { image: url(@static/icons/dark/up-paper.svg); }
+QSpinBox::down-arrow:pressed { image: url(@static/icons/dark/down-paper.svg); }
+QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off {
+    image: url(@static/icons/dark/up-muted.svg);
+}
+QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off {
+    image: url(@static/icons/dark/down-muted.svg);
 }
 
 /* --- sliders ------------------------------------------------------------ */
@@ -155,6 +199,14 @@ QListWidget::item:selected {
     background: #FFFA00; color: #161616; font-weight: 700;
     border-left: 2px solid #FFFA00;
 }
+
+/* --- scroll areas -------------------------------------------------------- */
+/* the Settings switch panel: panel through to the viewport, no OS frame    */
+
+QScrollArea { background: transparent; border: none; }
+QScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }
+QScrollArea > QWidget > QWidget { background: transparent; }
+QAbstractScrollArea::corner { background: transparent; border: none; }
 
 /* --- tooltip / scrollbar ------------------------------------------------ */
 

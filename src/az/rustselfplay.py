@@ -21,8 +21,6 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-import numpy as np
-
 from config import DEFAULT_C_PUCT, DEFAULT_DIRICHLET_EPS, MP_GAME_TIMEOUT, TEMP_MIN
 
 # repo root (this file lives in src/az/, so three dirnames up —
@@ -56,10 +54,11 @@ def load_records(dir_path):
     landed", not an error (a crashed round may legitimately have written 0).
 
     The one torch touchpoint lives here lazily: the bridge must import on a
-    bare install (the exe owns search + inference; torch is the training
-    side's dependency — see requirements.txt), so load_records pulls torch
-    only when records actually land.
+    bare install (the exe owns search + inference; torch/numpy/safetensors
+    are the training side's dependencies — see requirements-train.txt), so
+    load_records pulls them only when records actually land.
     """
+    import numpy as np
     import torch
 
     from safetensors.numpy import load_file
@@ -132,18 +131,18 @@ def find_bench(explicit=None):
 
 
 def resolve_engine(engine_arg, exe):
-    """Arbitrate python vs rust for one round: ('python'|'rust', exe|None).
+    """Resolve the self-play engine: always ('rust', exe|None).
 
-    'python' → python; 'rust' → rust with the given exe (found when None);
-    'auto' → rust when an exe exists, else python. Explicit exe wins over a
-    fresh find.
+    Self-play is native-only — the Python mp.Pool / alphazero.self_play_game
+    channel retired (D94). 'auto' or 'rust' both locate the exe when not
+    given; 'python' is rejected loudly instead of silently falling back.
     """
     if engine_arg == "python":
-        return "python", None
-    if engine_arg == "rust":
-        return "rust", exe or find_exe()
-    found = exe or find_exe()
-    return ("rust", found) if found else ("python", None)
+        raise ValueError(
+            "the Python self-play engine retired — self-play runs via native "
+            "sba_selfplay only (use --selfplay-engine auto or rust)"
+        )
+    return "rust", exe or find_exe()
 
 
 _STDOUT_EOF = object()  # sentinel: the stdout stream has been exhausted

@@ -21,8 +21,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen
-from PySide6.QtCharts import QChart, QChartView, QLineSeries, QScatterSeries, QValueAxis
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -41,6 +40,7 @@ from core.game import O, X, NormalGame, apply_move
 from engines.ai import analyze_position, az_policy_priors, cfg_engine, get_ai_move, move_text
 from session.SBA import (
     REASON_TEXT,
+    alphazero_engine_label,
     current_side_type,
     history_point,
     is_ai_turn,
@@ -52,7 +52,26 @@ from session.SBA import (
 )
 from ui import qtui
 from ui.qt_board import BoardWidget
+from ui.qt_chart import Chart, ChartView, LineSeries, ScatterSeries, ValueAxis
 from ui.qt_widgets import ChamferButton, EndfieldPage
+
+
+def _thinking_done_text(trace, elapsed):
+    """Post-move status line. AlphaZero names the engine that actually ran
+    its network plus the measured wall time (the native worker's latency is
+    the point); every other engine keeps the short 'engine done · Xs' form."""
+    engine = trace.get("engine", "AI")
+    if engine == "AlphaZero":
+        parts = ["AlphaZero"]
+        backend = alphazero_engine_label("ultimate")
+        if backend:
+            parts.append(backend)
+        sims = trace.get("budget")
+        if sims:
+            parts.append(f"{sims} sims")
+        parts.append(f"{elapsed:.2f} s")
+        return " · ".join(parts)
+    return f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s"
 
 
 class AIWorker(QThread):
@@ -113,8 +132,8 @@ class AnalysisWorker(QThread):
         self.heat_ready.emit(heat)
 
 
-class FrostedChartView(QChartView):
-    """Win-rate QChartView backed by a heavily blurred slice of the page backdrop."""
+class FrostedChartView(ChartView):
+    """Win-rate chart backed by a heavily blurred slice of the page backdrop."""
 
     def _page(self):
         w = self.parentWidget()
@@ -185,6 +204,13 @@ class GamePage(EndfieldPage):
         self.pvc_timer.setSingleShot(True)
         self.pvc_timer.timeout.connect(self.run_ai)
         self._pause_icon = "pause"  # the glyph apply_theme bakes into pause_btn
+        self._shortcuts = []
+        self._status_flash_text = None
+        self._status_flash_timer = QTimer(self)
+        self._status_flash_timer.setSingleShot(True)
+        self._status_flash_timer.timeout.connect(self._clear_status_flash)
+        self.keys_expanded = False
+        self.setFocusPolicy(Qt.StrongFocus)  # keyboard shortcuts need page focus
         self._build_ui()
 
     def _build_ui(self):
@@ -199,7 +225,247 @@ class GamePage(EndfieldPage):
         self.hist_chart_view = self._build_hist_chart()
         root.addLayout(self._build_body(), 1)
         root.addWidget(self._build_footer())
+        self._install_shortcuts()
         self.apply_theme()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.setFocus(Qt.OtherFocusReason)  # let the page shortcuts work on entry
+
+    # -- keyboard shortcuts (TUI parity, D90) -------------------------------
+
+    def _install_shortcuts(self):
+        """Same keys as the TUI GameScreen/Board: b revert, p CvC pause,
+        [ ] step history, Home/End first/latest step, 1-9 move the cursor to a
+        best move and highlight it, arrow keys / WASD move the board cursor,
+        Space plays it, ? toggles the key panel, Esc returns to the menu.
+        WidgetWithChildrenShortcut fires wherever focus sits inside this page,
+        so lists/buttons cannot swallow them."""
+        board = self.board
+        cursor_keys = (
+            ("W", lambda: board.move_cursor(-1, 0)),
+            ("S", lambda: board.move_cursor(1, 0)),
+            ("A", lambda: board.move_cursor(0, -1)),
+            ("D", lambda: board.move_cursor(0, 1)),
+            ("Up", lambda: board.move_cursor(-1, 0)),
+            ("Down", lambda: board.move_cursor(1, 0)),
+            ("Left", lambda: board.move_cursor(0, -1)),
+            ("Right", lambda: board.move_cursor(0, 1)),
+        )
+        bindings = [
+            ("B", self.on_revert_clicked),
+            ("P", self.on_pause_shortcut),
+            ("R", self.on_reveal_all_clicked),
+            ("[", lambda: self._hist_step(-1)),
+            ("]", lambda: self._hist_step(1)),
+            ("Home", self._hist_home),
+            ("End", self._hist_end),
+            ("Space", self.on_play_cursor),
+            ("?", self.toggle_keys_panel),
+            ("Shift+/", self.toggle_keys_panel),
+            ("Esc", self.back_requested.emit),
+            *cursor_keys,
+        ] + [(str(n), functools.partial(self.on_best_move_shortcut, n)) for n in range(1, 10)]
+        seen = set()
+        for key, slot in bindings:
+            seq = QKeySequence(key)
+            if seq.toString() in seen:
+                continue
+            seen.add(seq.toString())
+            shortcut = QShortcut(seq, self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(slot)
+            self._shortcuts.append(shortcut)
+
+    def _keys_hint(self):
+        """Full shortcut legend (rich text: keys in the accent); shown when
+        the collapsible keys panel is expanded."""
+        accent = qtui.PAL["active_outline"]
+
+        def key(label):
+            return f'<span style="color:{accent}; font-weight:700;">{label}</span>'
+
+        parts = (
+            (key("B"), t("revert", "回退")),
+            (key("P"), t("pause (CvC)", "暫停（電腦對戰）")),
+            (key("R"), t("reveal/mask all", "翻開／遮罩全部")),
+            (key("[ ]"), t("history", "歷史")),
+            (key("Home / End"), t("first / latest", "開局／最新")),
+            (key("↑↓←→ / WASD"), t("cursor", "游標")),
+            (key("Space"), t("play", "落子")),
+            (key("1-9"), t("best move + cursor", "最佳步＋游標")),
+            (key("?"), t("this panel", "本面板")),
+            (key("Esc"), t("menu", "選單")),
+        )
+        return " · ".join(f"{k} {label}" for k, label in parts)
+
+    def _update_keys_btn(self):
+        """Icon-only shortcut panel toggle: keyboard glyph, accent ink while
+        the panel is open."""
+        btn = getattr(self, "keys_btn", None)
+        if btn is None:
+            return
+        accent = qtui.PAL["btn_signal"] if self.keys_expanded else qtui.PAL["btn_text_ghost"]
+        btn.setIcon(qtui._media_icon("keys", accent))
+        btn.setText("")
+        name = t("Keyboard shortcuts", "鍵盤快捷鍵")
+        action = (
+            t("Hide keyboard shortcuts", "收起鍵盤快捷鍵")
+            if self.keys_expanded
+            else t("Show keyboard shortcuts", "顯示鍵盤快捷鍵")
+        )
+        btn.setAccessibleName(name)
+        btn.setToolTip(action + " (?)")
+
+    def toggle_keys_panel(self):
+        """? or the button: expand/collapse the full shortcut legend."""
+        self.keys_expanded = not self.keys_expanded
+        self.keys_lbl.setVisible(self.keys_expanded)
+        self._update_keys_btn()
+
+    def _hist_home(self):
+        """Home: jump to the opening position."""
+        if self.session is not None and self.game is not None:
+            self.go_to_step(0)
+
+    def _hist_end(self):
+        """End: jump to the newest recorded step."""
+        if self.session is not None and self.game is not None:
+            self.go_to_step(len(self.session.get("moves", [])))
+
+    def on_pause_shortcut(self):
+        """P: pause/resume the CvC loop (ignored outside CvC, like the TUI)."""
+        if self.session is not None and self.session.get("mode") == "cvc":
+            self.on_pause_clicked()
+
+    def _hist_step(self, delta):
+        """One-ply history step for [ ] / ← → (TUI action_hist parity)."""
+        s = self.session
+        if s is None or self.game is None:
+            return
+        target = self.step_idx + delta
+        if target < 0:
+            return
+        if target > len(s.get("moves", [])):
+            if s.get("mode") == "cvc" and not self.game.is_over():
+                self.run_ai()
+            return
+        self.go_to_step(target)
+
+    def on_reveal_all_clicked(self):
+        """Reveal all sealed chunks, or mask them all when all are open."""
+        self.board.toggle_all_reveals()
+
+    def _sync_reveal_btn(self):
+        """The reveal-all button only exists while sealed chunks do; its
+        icon flips between an open eye (reveal) and a slashed eye (mask)."""
+        btn = getattr(self, "reveal_all_btn", None)
+        if btn is None:
+            return
+        sealed = self.board.sealed_macros()
+        btn.setVisible(bool(sealed))
+        if sealed:
+            all_open = sealed.issubset(self.board.revealed_macros())
+            action = (
+                t("Mask all sealed chunks", "遮罩所有已封存小盤")
+                if all_open
+                else t("Reveal all sealed chunks", "翻開所有已封存小盤")
+            )
+            btn.setIcon(
+                qtui._media_icon(
+                    "eye_off" if all_open else "eye",
+                    qtui.PAL["btn_signal"] if all_open else qtui.PAL["btn_text_ghost"],
+                )
+            )
+            btn.setToolTip(action + " (R)")
+            btn.setAccessibleName(action)
+
+    def _drop_status_flash(self):
+        """Cancel any in-flight Space-refusal flash (position changed)."""
+        self._status_flash_timer.stop()
+        self._status_flash_text = None
+        if getattr(self, "status_text", None) is not None:
+            self.status_text.setStyleSheet("")
+
+    def _clear_status_flash(self):
+        self._drop_status_flash()
+        if self.game is not None:
+            self.refresh()
+
+    def _flash_status(self, message):
+        """Show a refusal reason in the status line for ~1.6s (accent ink)."""
+        self._status_flash_text = message
+        self.status_text.setText(message)
+        self.status_text.setStyleSheet(f"color: {qtui.PAL['active_outline']}; font-weight: 700;")
+        self._status_flash_timer.start(1600)
+
+    def _play_refusal_reason(self):
+        """Why Space would be refused at the cursor cell (None when playable)."""
+        game = self.game
+        cursor = self.board.cursor
+        if self._time_loss or game.is_over():
+            return t("Game over", "對局已結束")
+        if self.busy or is_ai_turn(self.session):
+            return t("Wait for the AI", "輪到 AI 思考")
+        if cursor is None:
+            return t("No cursor", "沒有游標")
+        if isinstance(game, RustUltimateGame):
+            m, i = cursor
+            if not game.macro_open(m):
+                return t(f"Chunk B{m + 1} is closed", f"B{m + 1} 小盤已封存")
+            active = game.active_macro
+            if active is not None and m != active:
+                return t(f"Play in chunk B{active + 1}", f"需下在 B{active + 1} 小盤")
+            if game.micro[m][i] in (X, O):
+                return t("That cell is occupied", "此格已有棋子")
+        elif game.board[cursor] in (X, O):
+            return t("That cell is occupied", "此格已有棋子")
+        return t("That cell is not playable", "此格不可落子")
+
+    def on_play_cursor(self):
+        """Space: play the cell under the board's keyboard cursor, or flash
+        why that cell is refused (occupied / wrong chunk / closed chunk)."""
+        move = self.board.cursor_move()
+        if move is not None:
+            self.on_cell_click(move)
+            return
+        reason = self._play_refusal_reason()
+        if reason:
+            self._flash_status(reason)
+
+    def on_best_move_shortcut(self, n):
+        """1-9: move the cursor onto the nth best move and highlight it
+        persistently until the next move (TUI reason_move parity)."""
+        lst = self.analysis_list
+        if not (1 <= n <= lst.count()):
+            return
+        item = lst.item(n - 1)
+        if item is None or item.data(Qt.UserRole) is None:
+            return
+        lst.setCurrentRow(n - 1)
+        move = item.data(Qt.UserRole)
+        if self.board._valid_cell(move):
+            self.board.set_cursor(move)
+        self.on_analysis_clicked(item)
+
+    def _reset_board_cursor(self):
+        """Keyboard cursor follows the position: the next recorded move when
+        rewound (so revert then Space replays it), else the first legal cell;
+        cleared on the AI's turn, after a timeout or once the game is over."""
+        s = self.session
+        board = self.board
+        if (
+            s is None
+            or self.game is None
+            or self.game.is_over()
+            or self._time_loss
+            or is_ai_turn(s)
+        ):
+            board.set_cursor(None)
+            return
+        moves = s.get("moves", [])
+        prefer = moves[self.step_idx] if self.step_idx < len(moves) else None
+        board.reset_cursor(prefer)
 
     def apply_theme(self):
         """Resolve every color this page hands to Qt outside paintEvent —
@@ -213,9 +479,17 @@ class GamePage(EndfieldPage):
             bar.setStyleSheet(f"background: {qtui.PAL[key]};")
         self._apply_chart_theme()
         self._update_transport_icons()
+        self.keys_lbl.setText(self._keys_hint())
+        self._update_keys_btn()
+        self.apply_rewind_continue()
+        self._sync_reveal_btn()
         if self.game is not None:
             self.refresh()  # re-colors the status mark
             self._update_clock_chips()
+
+    def apply_chart_direction(self):
+        """Re-read [session] chart_direction (Settings combo applies live)."""
+        self.hist_x_series.setDirectionMode(qtui.chart_direction())
 
     @staticmethod
     def _tag_sheet():
@@ -255,17 +529,17 @@ class GamePage(EndfieldPage):
         top.addSpacing(14)
 
         self.revert_btn = ChamferButton()
-        self.revert_btn.setToolTip(t("Revert", "回退"))
+        self.revert_btn.setToolTip(t("Revert", "回退") + " (B)")
         self.revert_btn.setFixedSize(40, 34)
         self.revert_btn.clicked.connect(self.on_revert_clicked)
         top.addWidget(self.revert_btn)
         self.pause_btn = ChamferButton()
-        self.pause_btn.setToolTip(t("Pause", "暫停"))
+        self.pause_btn.setToolTip(t("Pause", "暫停") + " (P)")
         self.pause_btn.setFixedSize(40, 34)
         self.pause_btn.clicked.connect(self.on_pause_clicked)
         top.addWidget(self.pause_btn)
         self.next_btn = ChamferButton()
-        self.next_btn.setToolTip(t("Next Step", "下一步"))
+        self.next_btn.setToolTip(t("Next Step", "下一步") + " (])")
         self.next_btn.setFixedSize(40, 34)
         self.next_btn.clicked.connect(self.on_step_clicked)
         top.addWidget(self.next_btn)
@@ -285,23 +559,24 @@ class GamePage(EndfieldPage):
         top.addWidget(self.byo_tag)
         top.addSpacing(8)
 
-        self.new_btn = ChamferButton("新遊戲")
+        self.new_btn = ChamferButton(t("New Game", "新遊戲"))
         self.new_btn.clicked.connect(self.new_game)
         top.addWidget(self.new_btn)
-        self.play_again_btn = ChamferButton("再玩一次", kind="primary")
+        self.play_again_btn = ChamferButton(t("Play Again", "再玩一次"), kind="primary")
         self.play_again_btn.clicked.connect(self.new_game)
         self.play_again_btn.setVisible(False)
         top.addWidget(self.play_again_btn)
-        back_btn = ChamferButton("選單", kind="ghost")
-        back_btn.clicked.connect(self.back_requested.emit)
-        top.addWidget(back_btn)
+        self.back_btn = ChamferButton(t("Menu", "選單"), kind="ghost")
+        self.back_btn.setToolTip(t("Menu", "選單") + " (Esc)")
+        self.back_btn.clicked.connect(self.back_requested.emit)
+        top.addWidget(self.back_btn)
         return bar
 
     def _build_hist_chart(self):
         """Win-rate chart (lives under the board, so the right panel spans
         the full window height); single X-win-rate line with a 50% reference."""
-        self.hist_chart = QChart()
-        self.hist_chart.setAnimationOptions(QChart.NoAnimation)
+        self.hist_chart = Chart()
+        self.hist_chart.setAnimationOptions(Chart.NoAnimation)
         self.hist_chart.legend().setVisible(False)  # the deck label carries it
         # end-of-game full-curve fit state (animated axis rescale)
         self._chart_fit = False
@@ -310,41 +585,41 @@ class GamePage(EndfieldPage):
         self._chart_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._chart_anim.valueChanged.connect(self._on_chart_fit)
         self.hist_chart.setBackgroundVisible(False)
-        self.hist_x_series = QLineSeries()
+        self.hist_x_series = LineSeries()
         self.hist_x_series.setName(t("X win rate", "X 勝率"))
-        self.hist_ref = QLineSeries()
+        self.hist_ref = LineSeries()
         self.hist_ref.setName("50%")
+        self.hist_ref.setInteractive(False)
         self.hist_chart.addSeries(self.hist_x_series)
         self.hist_chart.addSeries(self.hist_ref)
-        self.hist_axis = QValueAxis()
-        self.hist_axis_y = QValueAxis()
+        self.hist_axis = ValueAxis()
+        self.hist_axis_y = ValueAxis()
         self.hist_axis.setRange(0, 1)
         self.hist_axis.setTitleText(t("Step", "步"))
         self.hist_axis_y.setRange(0, 100)
         self.hist_axis_y.setTitleText("%")
         self.hist_chart.addAxis(self.hist_axis, Qt.AlignBottom)
         self.hist_chart.addAxis(self.hist_axis_y, Qt.AlignLeft)
-        self.hist_x_series.attachAxis(self.hist_axis)
-        self.hist_x_series.attachAxis(self.hist_axis_y)
-        self.hist_ref.attachAxis(self.hist_axis)
-        self.hist_ref.attachAxis(self.hist_axis_y)
-        self.hist_dot = QScatterSeries()
-        self.hist_dot.setName(t("Current", "目前"))
-        self.hist_dot.setMarkerSize(8.0)
-        self.hist_dot.setMarkerShape(QScatterSeries.MarkerShapeRectangle)
+        self.hist_dot = ScatterSeries()
         self.hist_chart.addSeries(self.hist_dot)
-        self.hist_dot.attachAxis(self.hist_axis)
-        self.hist_dot.attachAxis(self.hist_axis_y)
         # Endfield look: one clean 2px line, no per-point markers (the dot
         # markers made the polyline read as "broken"), integer axis labels.
         self.hist_x_series.setPointsVisible(False)
+        self.hist_x_series.setAreaFill(True)
+        self.hist_x_series.setTurningPoints(True)
+        self.hist_x_series.setDirectionMode(qtui.chart_direction())
         self.hist_axis.setLabelFormat("%d")
         self.hist_axis_y.setLabelFormat("%d")
+        self.hist_dot.setName(t("Current", "目前"))
+        self.hist_dot.setMarkerShape(ScatterSeries.MarkerShapeCircle)
         self.hist_dot.setMarkerSize(10.0)
         self.hist_chart_view = FrostedChartView(self.hist_chart)
         self.hist_chart_view.setRenderHint(QPainter.Antialiasing)
         self.hist_chart_view.setMinimumHeight(200)
         self.hist_chart_view.setBackgroundBrush(Qt.NoBrush)
+        self.hist_chart_view.set_tooltip_formatter(self._chart_tooltip)
+        self.hist_chart_view.set_swing_formatter(self._chart_swing_label)
+        self.hist_chart_view.point_clicked.connect(self.on_chart_point_clicked)
         return self.hist_chart_view
 
     def _apply_chart_theme(self):
@@ -352,7 +627,8 @@ class GamePage(EndfieldPage):
         switch has to hand them over again (apply_theme)."""
         self.hist_x_series.setColor(QColor(qtui.PAL["x"]))
         line_pen = QPen(QColor(qtui.PAL["x"]), 2)
-        line_pen.setCapStyle(Qt.FlatCap)
+        line_pen.setCapStyle(Qt.RoundCap)
+        line_pen.setJoinStyle(Qt.RoundJoin)
         self.hist_x_series.setPen(line_pen)
         ref_pen = QPen(QColor(qtui.PAL["chart_line"]))
         ref_pen.setStyle(Qt.DashLine)
@@ -379,11 +655,44 @@ class GamePage(EndfieldPage):
         status_row.addWidget(self.status_text)
         status_row.addStretch(1)
         board_col.addLayout(status_row)
+        rate_row = QHBoxLayout()
+        rate_row.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
+        rate_row.addStretch(1)
+        self.reveal_all_btn = ChamferButton("", kind="ghost")
+        self.reveal_all_btn.setFixedSize(30, 24)
+        self.reveal_all_btn.setVisible(False)
+        self.reveal_all_btn.clicked.connect(self.on_reveal_all_clicked)
+        rate_row.addWidget(self.reveal_all_btn)
         self.board = BoardWidget()
+        self.board.setToolTip(
+            t(
+                "↑↓←→ / WASD: move cursor · Space: play · b: revert · p: pause (CvC)"
+                " · r: reveal/mask all chunks · [ ]: history · Home/End: first/latest"
+                " · 1-9: best move + cursor · ?: keys · Esc: menu",
+                "↑↓←→／WASD：移動游標 · Space：落子 · b：回退 · p：暫停（電腦對戰）"
+                " · r：翻開／遮罩全部小盤 · [ ]：歷史 · Home/End：開局／最新"
+                " · 1-9：最佳步＋游標 · ?：快捷鍵 · Esc：選單",
+            )
+        )
         self.board.cell_clicked.connect(self.on_cell_click)
+        self.board.reveal_changed.connect(self._sync_reveal_btn)
         board_col.addWidget(self.board, 2)
-        board_col.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
+        board_col.addLayout(rate_row)
         board_col.addWidget(self.hist_chart_view, 1)
+        keys_row = QHBoxLayout()
+        keys_row.setContentsMargins(0, 0, 0, 0)
+        self.keys_btn = ChamferButton("", kind="ghost")
+        self.keys_btn.setFixedSize(30, 24)
+        self.keys_btn.clicked.connect(self.toggle_keys_panel)
+        keys_row.addWidget(self.keys_btn)
+        keys_row.addStretch(1)
+        board_col.addLayout(keys_row)
+        self.keys_lbl = qtui.deck_label("", size=10)
+        self.keys_lbl.setTextFormat(Qt.RichText)
+        self.keys_lbl.setWordWrap(True)
+        self.keys_lbl.setVisible(False)
+        board_col.addWidget(self.keys_lbl)
+        self._update_keys_btn()
         body.addLayout(board_col, 1)
         body.addWidget(self._build_side_panel())
         return body
@@ -439,14 +748,50 @@ class GamePage(EndfieldPage):
         hist_card = QFrame()
         hist_card.setObjectName("card")
         hist_lay = QVBoxLayout(hist_card)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
         hist_title = QLabel(t("History", "歷史"))
         hist_title.setObjectName("cardTitle")
-        hist_lay.addWidget(hist_title)
+        head.addWidget(hist_title)
+        head.addStretch(1)
+        self.rewind_btn = ChamferButton("", kind="ghost")
+        self.rewind_btn.setFixedSize(30, 26)
+        self.rewind_btn.clicked.connect(self.on_rewind_mode_clicked)
+        head.addWidget(self.rewind_btn)
+        hist_lay.addLayout(head)
         self.hist_list = QListWidget()
         self.hist_list.setMaximumHeight(160)
         self.hist_list.itemClicked.connect(self.on_history_clicked)
         hist_lay.addWidget(self.hist_list)
+        self.apply_rewind_continue()
         return hist_card
+
+    def apply_rewind_continue(self):
+        """Reflect [session] rewind_continue on the history-card icon:
+        circular arrow for Replay, magnifier for engine Re-move."""
+        btn = getattr(self, "rewind_btn", None)
+        if btn is None:
+            return
+        replay = qtui.rewind_continue() == "replay"
+        name = t("Replay", "回放") if replay else t("Re-move", "重下")
+        btn.setIcon(qtui._media_icon("replay" if replay else "search", qtui.PAL["btn_text_ghost"]))
+        btn.setText("")
+        btn.setAccessibleName(name)
+        if replay:
+            tip = t(
+                "Rewound AI turns replay the recorded moves; click to let the engine re-search instead.",
+                "回退後的 AI 回合會回放已記錄的棋步；點擊改為讓引擎重下（重搜）。",
+            )
+        else:
+            tip = t(
+                "Rewound AI turns search a new move and replace the recorded continuation; click to replay instead.",
+                "回退後的 AI 回合會重新搜尋並覆蓋已記錄的後續；點擊改為回放。",
+            )
+        btn.setToolTip(tip)
+
+    def on_rewind_mode_clicked(self):
+        other = "research" if qtui.rewind_continue() == "replay" else "replay"
+        qtui.set_rewind_continue(other)
 
     def _build_assistant_card(self):
         """Assistant card: win-rate bar, scanning rail, AI thinking line
@@ -512,7 +857,9 @@ class GamePage(EndfieldPage):
         self.az_hatch.paintEvent = functools.partial(self._paint_hatch, self.az_hatch)
         self.az_hatch.show()
         az_lay.addWidget(self.az_hatch)
-        hint = QLabel(t("Click a move to highlight it", "點擊棋步可在棋盤上標示"))
+        hint = QLabel(
+            t("Click a move or press 1-9 to highlight it", "點擊棋步或按 1-9 可在棋盤上標示")
+        )
         hint.setObjectName("muted")
         az_lay.addWidget(hint)
         return az_card
@@ -558,6 +905,7 @@ class GamePage(EndfieldPage):
         self.game_id += 1
         self.game = NormalGame() if s["game_type"] == "normal" else RustUltimateGame()
         s["game"] = self.game
+        self._drop_status_flash()
         self.play_again_btn.setVisible(False)
         self.new_btn.setVisible(True)
         # init Go-style clocks (X moves first — X's clock starts now)
@@ -603,6 +951,7 @@ class GamePage(EndfieldPage):
         self.heat_switch.blockSignals(False)
         self.board.set_game(self.game)
         self.board.reset_reveal()
+        self._reset_board_cursor()
         self.analysis_list.clear()
         self._render_history()
         self.refresh()
@@ -621,6 +970,8 @@ class GamePage(EndfieldPage):
         k = max(0, min(k, len(moves)))
         if k == self.step_idx:
             return
+        self._drop_status_flash()
+        self._chart_anim.stop()  # a rewind overrides the end-of-game fit sweep
         self.cvc_timer.stop()
         self.pvc_timer.stop()
         s["cvc_paused"] = s["mode"] == "cvc" and k < len(moves)
@@ -630,7 +981,6 @@ class GamePage(EndfieldPage):
         self.busy = False
         self.gen += 1
         self.board.set_game(self.game)
-        self.board.reset_reveal()
         if self.clock is not None:
             # rewinding leaves any timeout verdict behind: the rewound
             # position is live again, so resume the clock from now
@@ -641,6 +991,7 @@ class GamePage(EndfieldPage):
             else:
                 self._clock_timer.start(100)
             self._update_clock_chips()
+        self._reset_board_cursor()
         self._render_history()
         self.refresh()
         self.trigger_analysis()
@@ -659,6 +1010,7 @@ class GamePage(EndfieldPage):
         s = self.session
         moves = s.get("moves", [])
         history = s.get("history", [])
+        self._update_side_marks(len(moves))
         self.hist_x_series.clear()
         self.hist_ref.clear()
         self.hist_dot.clear()
@@ -674,15 +1026,19 @@ class GamePage(EndfieldPage):
         # Fixed x-scale with scrolling: the window is 30 steps wide; past
         # that it slides so the latest step stays at the right edge. Once a
         # game is over the whole recorded curve compresses into view instead
-        # (animated — see _chart_fit_all).
+        # (animated — see _chart_fit_all), and that whole-curve view stays
+        # for the rest of the session (rewind/branch/new moves refit the
+        # current curve); only new_game returns to the sliding window.
         n_steps = max(1, len(history) - 1)
         window = 30
-        if self.game is not None and self.game.is_over() and getattr(self, "_chart_fit", False):
+        if getattr(self, "_chart_fit", False):
             ax_min, ax_max = 0, max(n_steps, 12)
-        elif n_steps <= window:
-            ax_min, ax_max = 0, window
         else:
-            ax_min, ax_max = n_steps - window, n_steps
+            # the window follows the cursor: live play tracks the newest step,
+            # and a rewind drags the window back with it so the reviewed step
+            # stays inside the frame instead of being left off the left edge
+            ax_min = max(0, max(int(self.step_idx), window) - window)
+            ax_max = ax_min + window
         # 50% reference spans the whole window (2 fixed points) so the chart
         # never looks empty in the opening moves, even before the X line has
         # two points to connect.
@@ -702,6 +1058,51 @@ class GamePage(EndfieldPage):
             self.hist_list.addItem(self._hist_item(k, mv))
         self.hist_list.setCurrentRow(self.step_idx)
         self.hist_list.blockSignals(False)
+        k = self.step_idx
+        mv = moves[k - 1] if 1 <= k <= len(moves) else None
+        self.hist_chart_view.set_current(
+            k if history else None,
+            self._hist_row_text(k, mv) if history else "",
+        )
+
+    def _chart_tooltip(self, x, y):
+        """Hover card: the step's move + X win rate and its change vs the
+        previous step (a move that flipped 50% to 0% reads '(-50)')."""
+        k = int(round(x))
+        s = self.session or {}
+        moves = s.get("moves", [])
+        history = s.get("history", [])
+        if k == 0:
+            row = self._hist_row_text(0, None)
+        elif 1 <= k <= len(moves):
+            row = self._hist_row_text(k, moves[k - 1])
+        else:
+            row = f"{k:02d}"
+        val = float(y)
+        if 0 <= k < len(history) and history[k] is not None:
+            val = history[k][0] * 100.0
+        delta = ""
+        if k > 0 and k < len(history):
+            prev, cur = history[k - 1], history[k]
+            if prev is not None and cur is not None:
+                d = (cur[0] - prev[0]) * 100.0
+                if abs(d) >= 0.5:
+                    delta = f"  ({d:+.0f})"
+        return f"{row}\n{t('X win rate', 'X 勝率')} {val:.0f}%{delta}"
+
+    def _update_side_marks(self, n_moves):
+        """Move-side band under the x axis: ✕ for odd moves, ○ for even."""
+        self.hist_chart_view.set_side_marks(
+            lambda k: ("X" if k % 2 else "O") if 1 <= k <= n_moves else None
+        )
+
+    def _chart_swing_label(self, step, delta):
+        """Chart badge for the largest single-step swing: same row text as
+        the history list plus the signed delta (e.g. '05 · ✕ B3 (1,2) -100')."""
+        k = int(round(float(step)))
+        moves = (self.session or {}).get("moves", [])
+        mv = moves[k - 1] if 1 <= k <= len(moves) else None
+        return f"{self._hist_row_text(k, mv)} {delta:+.0f}"
 
     def _chart_fit_all(self):
         """Game over: compress the whole recorded curve into view (the user's
@@ -728,20 +1129,30 @@ class GamePage(EndfieldPage):
         tmin, tmax = self._chart_to
         self.hist_axis.setRange(fmin + (tmin - fmin) * t, fmax + (tmax - fmax) * t)
 
+    def _hist_row_text(self, k, mv):
+        """History row label: '07 · ✕ B2 (1,2)' — shared by the list, the
+        live-step tag on the chart and the hover card."""
+        if mv is None:
+            return f"{k:02d} · {t('start', '開局')}"
+        side = "✕" if (k - 1) % 2 == 0 else "○"
+        return f"{k:02d} · {side} {move_text(mv)}"
+
     def _hist_item(self, k, mv):
         """History card row: '07 · ✕ B2 (1,2)'; data carries the step index."""
-        if mv is None:
-            text = f"{k:02d} · {t('start', '開局')}"
-        else:
-            side = "✕" if (k - 1) % 2 == 0 else "○"
-            text = f"{k:02d} · {side} {move_text(mv)}"
-        item = QListWidgetItem(text)
+        item = QListWidgetItem(self._hist_row_text(k, mv))
         item.setData(Qt.UserRole, k)
         return item
 
     def on_history_clicked(self, item):
         k = item.data(Qt.UserRole)
         if k is not None and k != self.step_idx:
+            self.go_to_step(k)
+
+    def on_chart_point_clicked(self, k):
+        """Clicking a plotted point jumps to that history step."""
+        if self.session is None:
+            return
+        if 0 <= k <= len(self.session.get("moves", [])):
             self.go_to_step(k)
 
     def refresh(self):
@@ -795,7 +1206,13 @@ class GamePage(EndfieldPage):
             f"GRID.UTTT │ MODE {mode_text} │ X: {str(x_type).upper()} ─ O: {str(o_type).upper()}"
         )
         self.board.update()
+        self._sync_reveal_btn()
         self.update_cvc_controls()
+        if self._status_flash_text:
+            self.status_text.setText(self._status_flash_text)
+            self.status_text.setStyleSheet(
+                f"color: {qtui.PAL['active_outline']}; font-weight: 700;"
+            )
 
     # -- moves -------------------------------------------------------------
 
@@ -807,9 +1224,17 @@ class GamePage(EndfieldPage):
             return
         if move not in game.legal_moves():
             return
-        self.apply_move(move)
+        s = self.session
+        recorded = s.get("moves", [])
+        replaying = (
+            qtui.rewind_continue() == "replay"
+            and self.step_idx < len(recorded)
+            and recorded[self.step_idx] == move
+        )
+        self.apply_move(move, replay=replaying)
 
-    def apply_move(self, move):
+    def apply_move(self, move, replay=False):
+        self._drop_status_flash()
         side = self.game.current
         apply_move(self.game, move)
         log.info(
@@ -820,14 +1245,32 @@ class GamePage(EndfieldPage):
         )
         s = self.session
         moves = s["moves"]
-        if self.step_idx < len(moves):  # rewound: branch the history here
-            del moves[self.step_idx :]
-            del s["history"][self.step_idx + 1 :]
-        moves.append(move)
-        s["history"].append(self._history_point())
-        self.step_idx = len(moves)
+        if replay:
+            # continuing the recorded line from a rewind: advance the cursor
+            # without touching the stored moves/history (only if it matches)
+            if self.step_idx < len(moves) and moves[self.step_idx] == move:
+                self.step_idx += 1
+            else:
+                replay = False
+        if not replay:
+            # once a finished game has compressed the chart, the whole-curve
+            # view stays for the rest of the session (a branch simply refits
+            # the new, shorter curve); only new_game returns to the sliding
+            # window
+            self._chart_anim.stop()
+            if self.step_idx < len(moves):  # rewound: branch the history here
+                del moves[self.step_idx :]
+                del s["history"][self.step_idx + 1 :]
+            moves.append(move)
+            s["history"].append(self._history_point())
+            self.step_idx = len(moves)
         self.gen += 1
         self.board.set_game(self.game)
+        if not replay:
+            # a fresh/branched move clears any opened masks (review stepping
+            # and replaying the recorded line keep them open)
+            self.board.reset_reveal()
+        self._reset_board_cursor()
         if self.clock is not None:
             # the mover made it in time: their byo-yomi counter resets and the
             # switch gap is not charged to the next player
@@ -895,6 +1338,7 @@ class GamePage(EndfieldPage):
         """Halt active game timers and invalidate pending worker replies."""
         self.gen += 1
         self.busy = False
+        self._drop_status_flash()
         self._clock_timer.stop()
         self.cvc_timer.stop()
         self.pvc_timer.stop()
@@ -902,6 +1346,7 @@ class GamePage(EndfieldPage):
     def _flag_timeout(self, side):
         """Timeout with no byo-yomi periods left: opponent wins on time."""
         winner = "O" if side == "X" else "X"
+        self._drop_status_flash()
         self._time_loss = side
         self.gen += 1
         self.busy = False
@@ -979,10 +1424,27 @@ class GamePage(EndfieldPage):
             return
         self.run_ai()
 
+    def _try_replay_ai_move(self):
+        """Rewound + replay mode: play the recorded move for this AI turn
+        instead of searching; returns True when it replayed one."""
+        s = self.session
+        if qtui.rewind_continue() != "replay":
+            return False
+        moves = s.get("moves", [])
+        if self.step_idx >= len(moves) or not is_ai_turn(s):
+            return False
+        move = moves[self.step_idx]
+        if move not in self.game.legal_moves():
+            return False
+        self.apply_move(move, replay=True)
+        return True
+
     def run_ai(self):
         if self._time_loss:
             return
         if self.game is None or self.game.is_over() or self.busy or not is_ai_turn(self.session):
+            return
+        if self._try_replay_ai_move():
             return
         x_type, o_type = side_types(self.session)
         ai_type = x_type if self.game.current == X else o_type
@@ -1024,10 +1486,11 @@ class GamePage(EndfieldPage):
 
     def _show_thinking_trace(self):
         """Completion status (simplified): engine + wall time — enough
-        to see the AI finished and how long it took."""
-        engine = (getattr(self, "_last_trace", None) or {}).get("engine", "AI")
+        to see the AI finished and how long it took; AlphaZero also names
+        the backend that ran it."""
+        trace = getattr(self, "_last_trace", None) or {}
         elapsed = time.monotonic() - getattr(self, "_ai_started", time.monotonic())
-        self.think_lbl.setText(f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s")
+        self.think_lbl.setText(_thinking_done_text(trace, elapsed))
         self.think_lbl.setVisible(True)
 
     def on_ai_done(self, move, gen=None):
@@ -1042,7 +1505,9 @@ class GamePage(EndfieldPage):
             return
         self.busy = False
         log.error("AI move failed: %s", message)
+        self.think_lbl.setVisible(False)
         self.refresh()
+        self.status_text.setText(t("AI error: ", "AI 錯誤：") + message)
 
     def _reap_sender(self):
         worker = self.sender()
@@ -1094,7 +1559,7 @@ class GamePage(EndfieldPage):
         paused = self.session.get("cvc_paused", False)
         self._pause_icon = "play" if paused else "pause"
         self._update_transport_icons()
-        self.pause_btn.setToolTip(t("Resume", "繼續") if paused else t("Pause", "暫停"))
+        self.pause_btn.setToolTip((t("Resume", "繼續") if paused else t("Pause", "暫停")) + " (P)")
 
     def on_step_clicked(self):
         if self.step_idx < len(self.session["moves"]):
@@ -1125,6 +1590,7 @@ class GamePage(EndfieldPage):
             self.trigger_analysis()
         else:
             self.analysis_list.clear()
+            self.board.set_highlight(None)
             self.win_bar.setVisible(False)
             self.analysis_pct.setText("—")
             self.analysis_list.addItem(t("Assistant disabled", "助手已關閉"))
@@ -1266,7 +1732,8 @@ class GamePage(EndfieldPage):
         if not items:
             self.analysis_list.addItem(t("No moves to analyze", "沒有可分析的棋步"))
             return
-        for it in items[:5]:
+        highlighted_row = None
+        for idx, it in enumerate(items[:5]):
             pct = max(0.0, min(1.0, it["pct"]))
             if isinstance(self.game, NormalGame):
                 verdict = "Win" if pct == 1.0 else ("Draw" if pct == 0.5 else "Loss")
@@ -1277,11 +1744,15 @@ class GamePage(EndfieldPage):
             item = QListWidgetItem(f"{move_text(it['move'])}  {verdict}  {t(reason_en, reason_zh)}")
             item.setData(Qt.UserRole, it["move"])
             self.analysis_list.addItem(item)
+            if it["move"] == self.board.highlight:
+                highlighted_row = idx
+        if highlighted_row is not None:
+            self.analysis_list.setCurrentRow(highlighted_row)
 
     def on_analysis_clicked(self, item):
         move = item.data(Qt.UserRole)
         if move is not None:
-            self.board.flash(move)
+            self.board.set_highlight(move)
 
     # -- result ------------------------------------------------------------
 

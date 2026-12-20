@@ -1,0 +1,12 @@
+# AlphaZero training / evaluation / record-loading extras. Playing SBA
+# (desktop, TUI, C engine, Rust Vulkan AlphaZero via sba_debug) needs none
+# of these — keep them out of requirements.txt so the player install stays
+# slim (D80).
+#   numpy: record arrays handed back to the torch trainer and priors heat
+#   safetensors: weight files and the Rust self-play record format
+# torch is still installed separately (CPU wheel shown; use your GPU wheel
+# for ROCm/CUDA):
+#   pip install -r requirements-train.txt
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+numpy>=2.5.5,<3
+safetensors>=0.8.0,<2

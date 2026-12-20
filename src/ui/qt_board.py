@@ -19,9 +19,14 @@ from az.rustbridge import RustUltimateGame
 from core.game import EMPTY, O, X, NormalGame, micro_win_line
 from ui import qtui
 
+# Sealed macro-chunk states that get a flat mask over their cells: X won,
+# O won, "D" drawn (full with no winner). Clicking any of them reveals.
+_MACRO_SEALED = (X, O, "D")
+
 
 class BoardWidget(QWidget):
     cell_clicked = Signal(object)
+    reveal_changed = Signal()
 
     MARGIN = 14.0
     GAP = 3.0
@@ -30,18 +35,19 @@ class BoardWidget(QWidget):
         super().__init__(parent)
         self.game = None
         self.legal = set()
+        self.legal_order = []
+        self.cursor = None  # keyboard cursor: a legal move (int or (m, i))
+        self.highlight = None  # persistent best-move highlight (set by 1-9 / list click)
         self.flash_cell = None
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._clear_flash)
-        # Reveal a won chunk by clicking it (more reliable than pointer
-        # tracking, which fought with event delivery on some setups).
-        self._revealed_macro = None
-        self._reveal_blend = 0.0
-        self._reveal_anim = QVariantAnimation(self)
-        self._reveal_anim.setDuration(180)
-        self._reveal_anim.setEasingCurve(QEasingCurve.OutCubic)
-        self._reveal_anim.valueChanged.connect(self._on_reveal_anim)
+        # Reveal a sealed chunk (X win / O win / drawn) by clicking it; any
+        # number can stay open at once. `_revealed` is the open set and
+        # `_reveal_mix` holds only in-flight fade blends.
+        self._revealed = set()
+        self._reveal_mix = {}
+        self._reveal_anims = {}
         # mask fade-in: a newly won chunk eases its mask in instead of
         # popping (history jumps / new games set every blend to 1.0)
         self._mask_blend = {}
@@ -112,13 +118,17 @@ class BoardWidget(QWidget):
     def set_game(self, game):
         prev_won = self._won_cache
         self.game = game
-        self.legal = set(game.legal_moves())
+        self.legal_order = list(game.legal_moves())
+        self.legal = set(self.legal_order)
+        if self.cursor is not None and not self._valid_cell(self.cursor):
+            self.cursor = None
+        self.highlight = None
         self.flash_cell = None
         self._stamp_cell = None  # a new position invalidates a running stamp
         self._stamp_anim.stop()
         self._heat = {}  # stale priors never outlive their position
         if isinstance(game, RustUltimateGame):
-            won = {m for m in range(9) if game.macro[m] in (X, O)}
+            won = {m for m in range(9) if game.macro[m] in _MACRO_SEALED}
             for m in list(self._mask_anims):
                 if m not in won:
                     self._finish_mask(m)
@@ -136,7 +146,11 @@ class BoardWidget(QWidget):
         else:
             for m in list(self._mask_anims):
                 self._finish_mask(m)
-            self._reveal_anim.stop()
+            for anim in self._reveal_anims.values():
+                anim.stop()
+            self._reveal_anims.clear()
+            self._reveal_mix.clear()
+            self._revealed.clear()
             self._win_anim.stop()
             self._won_cache = set()
         self.update()
@@ -168,32 +182,85 @@ class BoardWidget(QWidget):
             anim.stop()
         self._mask_blend[m] = 1.0
 
+    def sealed_macros(self):
+        """Chunk indices currently sealed: X/O wins and full-board draws."""
+        if not isinstance(self.game, RustUltimateGame):
+            return set()
+        return {m for m in range(9) if self.game.macro[m] in _MACRO_SEALED}
+
+    def revealed_macros(self):
+        """Chunk indices whose cells are shown through their mask."""
+        return set(self._revealed)
+
     def reset_reveal(self):
-        """Clear the won-chunk reveal (used on new game / history jumps)."""
-        self._reveal_anim.stop()
-        self._revealed_macro = None
-        self._reveal_blend = 0.0
+        """Mask every revealed chunk again (new game / fresh move)."""
+        for anim in self._reveal_anims.values():
+            anim.stop()
+        self._reveal_anims.clear()
+        self._reveal_mix.clear()
+        self._revealed.clear()
+        self.reveal_changed.emit()
         self.update()
 
-    def _on_reveal_anim(self, value):
-        self._reveal_blend = float(value)
+    def _reveal_blend(self, m):
+        if m in self._reveal_mix:
+            return self._reveal_mix[m]
+        return 1.0 if m in self._revealed else 0.0
+
+    def _on_reveal_anim(self, m, value):
+        self._reveal_mix[m] = float(value)
         self.update()
 
-    def _toggle_reveal(self, m):
-        """Toggle a won chunk's reveal with one non-looping fade."""
-        self._revealed_macro = None if self._revealed_macro == m else m
-        end = 1.0 if self._revealed_macro is not None else 0.0
-        self._reveal_anim.stop()
-        if self._reveal_blend == end:
-            # Switching directly between two revealed chunks: the blend does
-            # not move, and QVariantAnimation emits nothing when start==end,
-            # so the repaint must happen here or the new chunk stays masked
-            # until the next toggle ("close the old mask first" bug).
+    def _finish_reveal_anim(self, m):
+        self._reveal_anims.pop(m, None)
+        self._reveal_mix.pop(m, None)
+        self.update()
+
+    def _animate_reveal(self, m):
+        target = 1.0 if m in self._revealed else 0.0
+        cur = self._reveal_blend(m)
+        old = self._reveal_anims.pop(m, None)
+        if old is not None:
+            old.stop()
+        if not qtui.anim_enabled() or abs(cur - target) < 1e-9:
+            self._reveal_mix.pop(m, None)
             self.update()
             return
-        self._reveal_anim.setStartValue(self._reveal_blend)
-        self._reveal_anim.setEndValue(end)
-        self._reveal_anim.start()
+        self._reveal_mix[m] = cur
+        anim = QVariantAnimation(self)
+        anim.setDuration(180)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.setStartValue(cur)
+        anim.setEndValue(target)
+        anim.valueChanged.connect(lambda v, mm=m: self._on_reveal_anim(mm, v))
+        anim.finished.connect(lambda mm=m: self._finish_reveal_anim(mm))
+        self._reveal_anims[m] = anim
+        anim.start()
+
+    def _toggle_reveal(self, m):
+        """Toggle one sealed chunk's mask; the others stay as they are."""
+        if m in self._revealed:
+            self._revealed.discard(m)
+        else:
+            self._revealed.add(m)
+        self._animate_reveal(m)
+        self.reveal_changed.emit()
+
+    def toggle_all_reveals(self):
+        """Open every sealed chunk at once, or mask them all when every
+        sealed chunk is already open. Returns True when it opened them."""
+        sealed = self.sealed_macros()
+        if not sealed:
+            return False
+        opening = not sealed.issubset(self._revealed)
+        if opening:
+            self._revealed.update(sealed)
+        else:
+            self._revealed.clear()
+        for m in sealed:
+            self._animate_reveal(m)
+        self.reveal_changed.emit()
+        return opening
 
     def _macro_at(self, px, py):
         if not isinstance(self.game, RustUltimateGame):
@@ -209,6 +276,15 @@ class BoardWidget(QWidget):
         self.flash_cell = move
         self.update()
         self._flash_timer.start(900)
+
+    def set_highlight(self, move):
+        """Persistent best-move highlight (None clears); cleared by the next
+        position change in set_game, so it lasts until the next move."""
+        if move is not None and not self._valid_cell(move):
+            return
+        if self.highlight != move:
+            self.highlight = move
+            self.update()
 
     def _clear_flash(self):
         self.flash_cell = None
@@ -250,7 +326,7 @@ class BoardWidget(QWidget):
             return
         if isinstance(self.game, RustUltimateGame):
             m = self._macro_at(event.position().x(), event.position().y())
-            if m is not None and self.game.macro[m] in (X, O):
+            if m is not None and self.game.macro[m] in _MACRO_SEALED:
                 self._toggle_reveal(m)
                 return
         if self.game.is_over():
@@ -258,6 +334,146 @@ class BoardWidget(QWidget):
         move = self._move_at(event.position().x(), event.position().y())
         if move is not None and move in self.legal:
             self.cell_clicked.emit(move)
+
+    # -- keyboard cursor ---------------------------------------------------
+
+    def _valid_cell(self, move):
+        """Any cell on the current board grid (occupied cells included)."""
+        if self.game is None:
+            return False
+        if isinstance(self.game, RustUltimateGame):
+            return (
+                isinstance(move, tuple)
+                and len(move) == 2
+                and all(isinstance(v, int) and not isinstance(v, bool) for v in move)
+                and all(0 <= v < 9 for v in move)
+            )
+        return isinstance(move, int) and not isinstance(move, bool) and 0 <= move < 9
+
+    def set_cursor(self, move):
+        """Set the keyboard cursor (None clears); off-board values are ignored.
+
+        The cursor may rest on an occupied or illegal cell — only playing it
+        is refused, so rows of stones never become walls to navigate around.
+        """
+        if move is not None and not self._valid_cell(move):
+            return
+        if self.cursor != move:
+            self.cursor = move
+            self.update()
+
+    def reset_cursor(self, prefer=None):
+        """Place the cursor on `prefer` when legal, else the first legal cell
+        (or the board's first cell when nothing is playable)."""
+        if prefer is not None and prefer in self.legal:
+            cursor = prefer
+        elif self.legal_order:
+            cursor = self.legal_order[0]
+        elif self.game is not None:
+            cursor = self._cell_move(0, 0)
+        else:
+            cursor = None
+        if self.cursor != cursor:
+            self.cursor = cursor
+            self.update()
+
+    def cursor_move(self):
+        """The legal move under the keyboard cursor, or None when Space would
+        be refused (cursor absent, or on an occupied cell / closed chunk)."""
+        return self.cursor if self.cursor in self.legal else None
+
+    def _grid_cell(self, move):
+        """(row, col) of a cell on the 3x3 (Normal) or 9x9 (Ultimate) grid."""
+        if not isinstance(self.game, RustUltimateGame):
+            return divmod(move, 3)
+        m, i = move
+        mr, mc = divmod(m, 3)
+        ir, ic = divmod(i, 3)
+        return mr * 3 + ir, mc * 3 + ic
+
+    def _cell_move(self, row, col):
+        """Inverse of `_grid_cell`: the cell at (row, col) as a game move."""
+        if not isinstance(self.game, RustUltimateGame):
+            return row * 3 + col
+        m = (row // 3) * 3 + (col // 3)
+        i = (row % 3) * 3 + (col % 3)
+        return m, i
+
+    def move_cursor(self, dr, dc):
+        """Step the keyboard cursor one grid cell (3x3 Normal / 9x9 Ultimate).
+
+        Moves over occupied cells too: every on-board cell is walkable, the
+        clamped edge simply stops at the border. Play refusal happens when the
+        cursor cell is not a legal move, not while navigating."""
+        if self.game is None:
+            return False
+        n = 9 if isinstance(self.game, RustUltimateGame) else 3
+        if self._valid_cell(self.cursor):
+            cur = self.cursor
+        elif self.legal_order:
+            cur = self.legal_order[0]
+        else:
+            cur = self._cell_move(0, 0)
+        row, col = self._grid_cell(cur)
+        row = max(0, min(n - 1, row + dr))
+        col = max(0, min(n - 1, col + dc))
+        target = self._cell_move(row, col)
+        if self.cursor != target:
+            self.cursor = target
+            self.update()
+        return True
+
+    def _paint_cursor(self, painter, cell, ox, oy):
+        """Keyboard cursor cell: solid signal-yellow frame for a legal cell,
+        dashed muted frame for an occupied / closed-chunk cell Space refuses."""
+        row, col = self._grid_cell(self.cursor)
+        rect = self._cell_rect(row, col, cell, ox, oy)
+        legal = self.cursor in self.legal
+        if legal:
+            color = QColor(qtui.PAL["bar_signal"])
+            wash = QColor(color)
+            wash.setAlpha(60)
+            pen = QPen(color, max(2.0, cell * 0.06))
+        else:
+            color = QColor(qtui.PAL["chart_axis"])
+            color.setAlpha(210)
+            wash = QColor(color)
+            wash.setAlpha(30)
+            pen = QPen(color, max(2.0, cell * 0.055))
+            pen.setStyle(Qt.DashLine)
+            pen.setDashPattern([3.0, 2.0])
+        painter.fillRect(rect, wash)
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        inset = max(1.5, cell * 0.05)
+        painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
+
+    def _paint_highlight(self, painter, rect):
+        """Persistent best-move highlight: light wash + four corner brackets
+        (distinct from the cursor frame, readable under it too)."""
+        color = QColor(qtui.PAL["flash"])
+        wash = QColor(color)
+        wash.setAlpha(34)
+        painter.fillRect(rect, wash)
+        pen = QPen(color, max(2.0, rect.width() * 0.055))
+        pen.setCapStyle(Qt.FlatCap)
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        inset = max(2.0, rect.width() * 0.05)
+        arm = rect.width() * 0.26
+        left, top = rect.left() + inset, rect.top() + inset
+        right, bottom = rect.right() - inset, rect.bottom() - inset
+        corners = (
+            (left, top, 1, 1),
+            (right, top, -1, 1),
+            (left, bottom, 1, -1),
+            (right, bottom, -1, -1),
+        )
+        for cx, cy, dx, dy in corners:
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm, cy))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
 
     def paintEvent(self, event):
         if self.game is None:
@@ -288,6 +504,8 @@ class BoardWidget(QWidget):
             self._paint_ultimate(painter)
         else:
             self._paint_normal(painter)
+        if self._valid_cell(self.cursor):
+            self._paint_cursor(painter, cell, ox, oy)
 
     # -- shared helpers -----------------------------------------------------
 
@@ -311,14 +529,33 @@ class BoardWidget(QWidget):
                 painter.restore()
             else:
                 self._paint_mark(painter, rect, mark)
+        if self.highlight is not None and cell_id == self.highlight:
+            self._paint_highlight(painter, rect)
         if is_flash:
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(qtui.PAL["flash"]), 3))
             painter.drawRect(rect.adjusted(1, 1, -1, -1))
 
     def _paint_mark(self, painter, rect, player, color=None):
-        pad = rect.width() * 0.22
         color = qtui._mark_color(player) if color is None else QColor(color)
+        if player == "D":
+            # drawn chunk badge: a hash / 3x3 grid glyph (two vertical and
+            # two horizontal strokes) in the same mechanical pen as X/O
+            inset = rect.width() * 0.12
+            x0, x1 = rect.left() + inset, rect.right() - inset
+            y0, y1 = rect.top() + inset, rect.bottom() - inset
+            pen = QPen(color, max(2.0, rect.width() * 0.11))
+            pen.setCapStyle(Qt.SquareCap)
+            pen.setJoinStyle(Qt.MiterJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            for k in (1.0 / 3.0, 2.0 / 3.0):
+                x = x0 + (x1 - x0) * k
+                y = y0 + (y1 - y0) * k
+                painter.drawLine(x, y0, x, y1)
+                painter.drawLine(x0, y, x1, y)
+            return
+        pad = rect.width() * 0.22
         pen = QPen(color, max(2.0, rect.width() * 0.09))
         pen.setCapStyle(Qt.SquareCap)
         pen.setJoinStyle(Qt.MiterJoin)
@@ -432,10 +669,13 @@ class BoardWidget(QWidget):
         """Tint each macro chunk by state: won (X/O plate) or the active one."""
         for m in range(9):
             rect = self._macro_rect(m, cell, ox, oy)
-            if self.game.macro[m] == X:
+            state = self.game.macro[m]
+            if state == X:
                 painter.setBrush(QColor(qtui.PAL["macro_won_x"]))
-            elif self.game.macro[m] == O:
+            elif state == O:
                 painter.setBrush(QColor(qtui.PAL["macro_won_o"]))
+            elif state == "D":
+                painter.setBrush(QColor(qtui.PAL["macro_won_d"]))
             elif m == self.game.active_macro and self.game.macro_open(m):
                 painter.setBrush(QColor(qtui.PAL["macro_active"]))
             else:
@@ -504,21 +744,22 @@ class BoardWidget(QWidget):
         )
 
     def _paint_won_macros(self, painter, cell, ox, oy):
-        """Won macro chunks: a flat, opaque field label (no frosted glass — the
-        blurred-under-tint composite read as dirty mottling), plus the big
-        winner badge; clicking fades it into the real cells. `whole` is the
-        macro-level winning line (the "connected" chunks) for the accent tint."""
+        """Sealed macro chunks (X/O wins and full-board draws): a flat, opaque
+        field label (no frosted glass — the blurred-under-tint composite read
+        as dirty mottling), plus the big X/O/# badge; clicking fades it into
+        the real cells. `whole` is the macro-level winning line (the
+        "connected" chunks) for the accent tint."""
         whole = micro_win_line(self.game.macro)
         for m in range(9):
-            if self.game.macro[m] not in (X, O):
+            state = self.game.macro[m]
+            if state not in _MACRO_SEALED:
                 continue
-            winner = self.game.macro[m]
             rect = self._macro_rect(m, cell, ox, oy)
-            blend = self._reveal_blend if m == self._revealed_macro else 0.0
-            mb = self._mask_blend.get(m, 1.0)  # win-moment fade-in
+            blend = self._reveal_blend(m)
+            mb = self._mask_blend.get(m, 1.0)  # win/draw-moment fade-in
             connected = whole is not None and m in whole
             if blend < 1.0:
-                self._paint_won_macro_mask(painter, rect, winner, connected, blend, mb)
+                self._paint_won_macro_mask(painter, rect, state, connected, blend, mb)
             # accent-highlight the connected winning X/O marks — shown only
             # after clicking (reveal)
             self._paint_won_macro_inner_line(painter, m, cell, ox, oy, blend)
@@ -526,8 +767,8 @@ class BoardWidget(QWidget):
             if connected:
                 self._paint_won_macro_outline(painter, rect, cell, mb)
 
-    def _paint_won_macro_mask(self, painter, rect, winner, connected, blend, mb):
-        """Masked (not yet revealed) chunk: dark base, tint and winner badge."""
+    def _paint_won_macro_mask(self, painter, rect, state, connected, blend, mb):
+        """Masked (not yet revealed) chunk: dark base, tint and X/O/# badge."""
         # flat dark base so nothing bleeds through, then the tint
         painter.setPen(Qt.NoPen)
         base = QColor(qtui.PAL["chart_base"])
@@ -537,8 +778,10 @@ class BoardWidget(QWidget):
             painter.drawRect(rect)
         if connected:
             fill = QColor(qtui.PAL["win_accent"])
+        elif state == "D":
+            fill = QColor(qtui.PAL["win_fill_d"])
         else:
-            fill = QColor(qtui.PAL["win_fill_x"] if winner == X else qtui.PAL["win_fill_o"])
+            fill = QColor(qtui.PAL["win_fill_x"] if state == X else qtui.PAL["win_fill_o"])
         fill.setAlpha(int(215 * (1.0 - blend) * mb))
         if fill.alpha() > 0:
             painter.setBrush(fill)
@@ -555,7 +798,7 @@ class BoardWidget(QWidget):
                 rect.width() - 2 * pad,
                 rect.height() - 2 * pad,
             )
-            self._paint_mark(painter, badge, winner, badge_color)
+            self._paint_mark(painter, badge, state, badge_color)
 
     def _paint_won_macro_inner_line(self, painter, m, cell, ox, oy, blend):
         """Accent-highlight the revealed chunk's own winning micro line."""

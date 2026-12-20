@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Proposal: Custom Native Inference Pipeline (Replacing `burn/wgpu`)
 
-Status: **Step 0–1 Implemented — Default `vulkan` feature（[`docs/decisions.md`](decisions.md) D76–D78）** — `weights.rs` 靜態折疊、`vulkan.rs` 單一 `CommandBuffer` + 內嵌預編譯 `.spv`（`ash 0.38`）已於 RX 7900 XTX 實測達標；Step 2（`VK_KHR_cooperative_matrix`）暫緩；`default = ["wgpu", "vulkan"]`，`sba_debug`、`bench_burn` 與 `sba_selfplay`（經 `worker::BatchNet`）預設皆走原生 Vulkan 引擎（`--no-default-features --features cpu` 維持零 `ash`/Vulkan）。
+Status: **Step 0–2 Implemented — Default `vulkan` feature（[`docs/decisions.md`](decisions.md) D76–D79）** — `weights.rs` 靜態折疊、`vulkan.rs` 單一 `CommandBuffer` + 內嵌預編譯 `.spv`（`ash 0.38`）已於 RX 7900 XTX 實測達標；Step 2 的 `VK_KHR_cooperative_matrix` 已用於 channels=128 的 3×3 主幹卷積（fp16×fp16→fp32，無此擴充的裝置靜默退回 fp32）；`default = ["wgpu", "vulkan"]`，`sba_debug`、`bench_burn` 與 `sba_selfplay`（經 `worker::BatchNet`）預設皆走原生 Vulkan 引擎（`--no-default-features --features cpu` 維持零 `ash`/Vulkan）。
 
 > [!NOTE]
 > **Step 1 實測結果（RX 7900 XTX，`AZNet(9, 128, 5)`，無 CoopMat）**：
@@ -14,6 +14,12 @@ Status: **Step 0–1 Implemented — Default `vulkan` feature（[`docs/decisions
 > - `search sims=100`：**`3.43 ms`**（`wgpu` `24.5 ms` / 舊基線 `123.97 ms`）；`search sims=800`：**`16.72 ms`**（`wgpu` `126.7 ms` / 舊基線 `372.51 ms`）
 > - 數值誤差：`test_infer_parity.py`（`9, 8, 1`, `batch=64`）`err_p = 9.31e-9`、`err_v = 1.27e-7`；真實 `(128, 5)` `softmax` ≤ `2.24e-8`、`value` ≤ `1.24e-6`（皆 `< 1e-5`）。
 > - 建置指令：`cargo build --release -p sba-core --features vulkan --bin bench_burn --bin sba_debug --bin sba_selfplay`（免 Vulkan SDK / `glslc`）。
+
+> [!NOTE]
+> **Step 2 實測結果（RX 7900 XTX，`AZNet(9, 128, 5)`，CoopMat 開啟；D79）**：
+> - 3×3 主幹卷積改走 `VK_KHR_cooperative_matrix`（fp16×fp16→fp32、16×16×16、subgroup 64、WG=128）：`batch=256` **`2.05 ms`**（原 `4.72 ms`，2.3×；每層 conv `0.380 → 0.172 ms`，約 `35.6 TFLOP/s` fp16），`batch=64` **`0.97 ms`**（原 `1.46 ms`）；`batch≤16` 維持 split-K fp32（`0.67–0.70 ms`）。
+> - `sba_selfplay`（16 局 × 800 sims × 8 執行緒，交錯 3 輪中位數）：wgpu `106.31 s` → vulkan fp32 `14.45 s` → vulkan+CoopMat **`8.52 s`**（對 wgpu **12.5×**，對上一版 vulkan **1.70×**）；8 局 seed-100 探針 `49.8 → 75.8 pos/s`，步數與結果與 fp32 路徑完全相同。
+> - 數值誤差：policy ≤ `5.33e-4`、value ≤ `1.66e-4`（對 torch fp32；fp32 路徑為 ~`1e-6`），softmax 機率誤差 ~`3e-5`，對 MCTS 先驗足夠；`SBA_VK_FP32_CONV=1` 可強制走 fp32 路徑（輸出與舊版 binary 逐位元一致）。
 
 ## 1. Why This Is Worth Doing / 動機
 
@@ -51,7 +57,7 @@ Phase 1（[`docs/decisions.md`](decisions.md) **D72**）已經打通免 `torch` 
 
 ### 核心設計重點
 1. **繞開 `wgpu`，直接走 `ash`（原生 Vulkan Compute）**：
-   - 依裝置能力偵測並啟用 `VK_KHR_cooperative_matrix`（AMD RDNA3 WMMA / NVIDIA Tensor Core）執行 `Conv2d` 與 `Linear`；無 CoopMat 的裝置走 subgroup scalar/vector fallback 或轉交 CPU 管線。
+   - 依裝置能力偵測並啟用 `VK_KHR_cooperative_matrix`（AMD RDNA3 WMMA / NVIDIA Tensor Core）；**已實作**於 channels=128 的 3×3 主幹卷積（D79），無 CoopMat 的裝置靜默退回 fp32 卷積核心；`conv_in`、兩個 1×1 頭與三個 `Linear` 仍走 fp32 核心。
 2. **載入期靜態折疊 `BatchNorm`**：
    - 讀取 `.safetensors`（`net.rs` / `export_safetensors` 合約）時將 13 層 `BatchNorm`（`weight`, `bias`, `running_mean`, `running_var` 與 `eps = 1e-5`）數學折疊進前置 `Conv2d` 權重與偏置，推論圖只剩 `Conv(+ReLU)`、Residual Add 與三個 `Linear`。
 3. **`9×9` LDS 常駐與運算融合**：
