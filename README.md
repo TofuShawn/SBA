@@ -49,11 +49,17 @@ analysis panel, and three play modes.
   **IKB** (white paper, black ink, Klein-blue elements, X in 水洗藍, O in
   yellow) — picked on the Settings page, applied to the open window at
   once and saved to `config.toml` (`[session] theme`)
+- **Draw masks**: a full drawn Ultimate chunk shows a grey mask with a hash
+  / 3×3 grid (`#`) badge, like the X/O win masks; click to reveal its cells
 - **Settings page**: every engine switch graphical, saved back to `config.toml`
 - **Win-rate chart**: scrub by x column, turning-point value chips, largest-swing
   badge, a ✕/○ move-side band and three slope-colour modes
 - **History card**: click any move to replay that position; the Replay / Re-move
   toggle decides whether a rewound AI turn replays the recorded move or re-searches
+- **Desktop keyboard shortcuts (TUI parity)**: `b` revert, `p` pause/resume
+  (CvC), `[`/`]` and `←`/`→` step through history, `1`-`9` flash a best move,
+  `hjkl` / `↑`/`↓` move the board cursor and `Space` plays its cell (after a
+  rewind the cursor sits on the next recorded move)
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
   `pytest tests --collect-only -q`)
 

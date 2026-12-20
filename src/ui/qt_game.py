@@ -21,7 +21,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -204,6 +204,8 @@ class GamePage(EndfieldPage):
         self.pvc_timer.setSingleShot(True)
         self.pvc_timer.timeout.connect(self.run_ai)
         self._pause_icon = "pause"  # the glyph apply_theme bakes into pause_btn
+        self._shortcuts = []
+        self.setFocusPolicy(Qt.StrongFocus)  # keyboard shortcuts need page focus
         self._build_ui()
 
     def _build_ui(self):
@@ -218,7 +220,99 @@ class GamePage(EndfieldPage):
         self.hist_chart_view = self._build_hist_chart()
         root.addLayout(self._build_body(), 1)
         root.addWidget(self._build_footer())
+        self._install_shortcuts()
         self.apply_theme()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.setFocus(Qt.OtherFocusReason)  # let the page shortcuts work on entry
+
+    # -- keyboard shortcuts (TUI parity, D90) -------------------------------
+
+    def _install_shortcuts(self):
+        """Same keys as the TUI GameScreen/Board: b revert, p CvC pause,
+        [ ] and ←/→ history, 1-9 flash a best move, hjkl / ↑↓ move the board
+        cursor, Space plays it. WidgetWithChildrenShortcut fires wherever
+        focus sits inside this page, so lists/buttons cannot swallow them."""
+        board = self.board
+        cursor_keys = (
+            ("H", lambda: board.move_cursor(0, -1)),
+            ("L", lambda: board.move_cursor(0, 1)),
+            ("J", lambda: board.move_cursor(1, 0)),
+            ("K", lambda: board.move_cursor(-1, 0)),
+            ("Up", lambda: board.move_cursor(-1, 0)),
+            ("Down", lambda: board.move_cursor(1, 0)),
+        )
+        bindings = [
+            ("B", self.on_revert_clicked),
+            ("P", self.on_pause_shortcut),
+            ("[", lambda: self._hist_step(-1)),
+            ("]", lambda: self._hist_step(1)),
+            ("Left", lambda: self._hist_step(-1)),
+            ("Right", lambda: self._hist_step(1)),
+            ("Space", self.on_play_cursor),
+            *cursor_keys,
+        ] + [(str(n), functools.partial(self.on_best_move_shortcut, n)) for n in range(1, 10)]
+        for key, slot in bindings:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(slot)
+            self._shortcuts.append(shortcut)
+
+    def on_pause_shortcut(self):
+        """P: pause/resume the CvC loop (ignored outside CvC, like the TUI)."""
+        if self.session is not None and self.session.get("mode") == "cvc":
+            self.on_pause_clicked()
+
+    def _hist_step(self, delta):
+        """One-ply history step for [ ] / ← → (TUI action_hist parity)."""
+        s = self.session
+        if s is None or self.game is None:
+            return
+        target = self.step_idx + delta
+        if target < 0:
+            return
+        if target > len(s.get("moves", [])):
+            if s.get("mode") == "cvc" and not self.game.is_over():
+                self.run_ai()
+            return
+        self.go_to_step(target)
+
+    def on_play_cursor(self):
+        """Space: play the cell under the board's keyboard cursor."""
+        move = self.board.cursor_move()
+        if move is not None:
+            self.on_cell_click(move)
+
+    def on_best_move_shortcut(self, n):
+        """1-9: flash the nth assistant suggestion (TUI best_move parity)."""
+        lst = self.analysis_list
+        if not (1 <= n <= lst.count()):
+            return
+        item = lst.item(n - 1)
+        if item is None or item.data(Qt.UserRole) is None:
+            return
+        lst.setCurrentRow(n - 1)
+        self.on_analysis_clicked(item)
+
+    def _reset_board_cursor(self):
+        """Keyboard cursor follows the position: the next recorded move when
+        rewound (so revert then Space replays it), else the first legal cell;
+        cleared on the AI's turn, after a timeout or once the game is over."""
+        s = self.session
+        board = self.board
+        if (
+            s is None
+            or self.game is None
+            or self.game.is_over()
+            or self._time_loss
+            or is_ai_turn(s)
+        ):
+            board.set_cursor(None)
+            return
+        moves = s.get("moves", [])
+        prefer = moves[self.step_idx] if self.step_idx < len(moves) else None
+        board.reset_cursor(prefer)
 
     def apply_theme(self):
         """Resolve every color this page hands to Qt outside paintEvent —
@@ -278,17 +372,17 @@ class GamePage(EndfieldPage):
         top.addSpacing(14)
 
         self.revert_btn = ChamferButton()
-        self.revert_btn.setToolTip(t("Revert", "回退"))
+        self.revert_btn.setToolTip(t("Revert", "回退") + " (B)")
         self.revert_btn.setFixedSize(40, 34)
         self.revert_btn.clicked.connect(self.on_revert_clicked)
         top.addWidget(self.revert_btn)
         self.pause_btn = ChamferButton()
-        self.pause_btn.setToolTip(t("Pause", "暫停"))
+        self.pause_btn.setToolTip(t("Pause", "暫停") + " (P)")
         self.pause_btn.setFixedSize(40, 34)
         self.pause_btn.clicked.connect(self.on_pause_clicked)
         top.addWidget(self.pause_btn)
         self.next_btn = ChamferButton()
-        self.next_btn.setToolTip(t("Next Step", "下一步"))
+        self.next_btn.setToolTip(t("Next Step", "下一步") + " (])")
         self.next_btn.setFixedSize(40, 34)
         self.next_btn.clicked.connect(self.on_step_clicked)
         top.addWidget(self.next_btn)
@@ -404,6 +498,14 @@ class GamePage(EndfieldPage):
         status_row.addStretch(1)
         board_col.addLayout(status_row)
         self.board = BoardWidget()
+        self.board.setToolTip(
+            t(
+                "hjkl / ↑↓: move cursor · Space: play · b: revert · p: pause (CvC)"
+                " · [ ] / ←→: history · 1-9: best move",
+                "hjkl／↑↓：移動游標 · Space：落子 · b：回退 · p：暫停（電腦對戰）"
+                " · [ ]／←→：歷史 · 1-9：最佳步",
+            )
+        )
         self.board.cell_clicked.connect(self.on_cell_click)
         board_col.addWidget(self.board, 2)
         board_col.addWidget(qtui.deck_label("WIN RATE // X ─ O", accent=True))
@@ -570,7 +672,9 @@ class GamePage(EndfieldPage):
         self.az_hatch.paintEvent = functools.partial(self._paint_hatch, self.az_hatch)
         self.az_hatch.show()
         az_lay.addWidget(self.az_hatch)
-        hint = QLabel(t("Click a move to highlight it", "點擊棋步可在棋盤上標示"))
+        hint = QLabel(
+            t("Click a move or press 1-9 to highlight it", "點擊棋步或按 1-9 可在棋盤上標示")
+        )
         hint.setObjectName("muted")
         az_lay.addWidget(hint)
         return az_card
@@ -661,6 +765,7 @@ class GamePage(EndfieldPage):
         self.heat_switch.blockSignals(False)
         self.board.set_game(self.game)
         self.board.reset_reveal()
+        self._reset_board_cursor()
         self.analysis_list.clear()
         self._render_history()
         self.refresh()
@@ -700,6 +805,7 @@ class GamePage(EndfieldPage):
             else:
                 self._clock_timer.start(100)
             self._update_clock_chips()
+        self._reset_board_cursor()
         self._render_history()
         self.refresh()
         self.trigger_analysis()
@@ -967,6 +1073,7 @@ class GamePage(EndfieldPage):
             self.step_idx = len(moves)
         self.gen += 1
         self.board.set_game(self.game)
+        self._reset_board_cursor()
         if self.clock is not None:
             # the mover made it in time: their byo-yomi counter resets and the
             # switch gap is not charged to the next player
@@ -1253,7 +1360,7 @@ class GamePage(EndfieldPage):
         paused = self.session.get("cvc_paused", False)
         self._pause_icon = "play" if paused else "pause"
         self._update_transport_icons()
-        self.pause_btn.setToolTip(t("Resume", "繼續") if paused else t("Pause", "暫停"))
+        self.pause_btn.setToolTip((t("Resume", "繼續") if paused else t("Pause", "暫停")) + " (P)")
 
     def on_step_clicked(self):
         if self.step_idx < len(self.session["moves"]):

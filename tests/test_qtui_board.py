@@ -193,3 +193,125 @@ def test_stale_analysis_result_resets_busy_and_drains_pending(monkeypatch):
         assert triggered == [True]
     finally:
         win.close()
+
+
+# Legal 51-ply Ultimate game whose chunk 3 is filled without a line (draw).
+_DRAW_GAME = [
+    (0, 6),
+    (6, 6),
+    (6, 0),
+    (0, 4),
+    (4, 8),
+    (8, 7),
+    (7, 6),
+    (6, 8),
+    (8, 4),
+    (4, 7),
+    (7, 5),
+    (5, 3),
+    (3, 8),
+    (8, 1),
+    (1, 4),
+    (4, 1),
+    (1, 1),
+    (1, 6),
+    (6, 3),
+    (3, 2),
+    (2, 4),
+    (4, 0),
+    (0, 7),
+    (7, 0),
+    (0, 8),
+    (8, 3),
+    (3, 4),
+    (4, 6),
+    (6, 1),
+    (1, 3),
+    (3, 5),
+    (5, 6),
+    (6, 4),
+    (4, 5),
+    (5, 4),
+    (4, 4),
+    (6, 5),
+    (5, 0),
+    (1, 8),
+    (8, 0),
+    (1, 0),
+    (8, 8),
+    (8, 6),
+    (8, 2),
+    (2, 8),
+    (3, 3),
+    (3, 1),
+    (3, 7),
+    (7, 3),
+    (3, 0),
+    (3, 6),
+]
+
+
+def test_drawn_chunk_gets_gray_hash_mask_and_click_reveals(monkeypatch):
+    """A full drawn chunk is masked like a won one: opaque grey plate with
+    the hash (#) grid badge; clicking it reveals the cells underneath."""
+    _qapp()
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QColor, QMouseEvent
+
+    from az.rustbridge import RustUltimateGame
+    from core.game import apply_move
+    from ui import qtui
+
+    monkeypatch.setattr(qtui, "anim_enabled", lambda: False)
+    g = RustUltimateGame()
+    for mv in _DRAW_GAME:
+        apply_move(g, mv)
+    assert g.macro[3] == "D"
+    w = qtui.BoardWidget()
+    w.resize(540, 540)
+    w.set_game(g)
+    masked = w.grab().toImage()
+    _n, cell, ox, oy = w._grid()
+    rect = w._macro_rect(3, cell, ox, oy)
+
+    # the plate near a chunk corner is chart_base + win_fill_d @ alpha 215
+    fill = QColor(qtui.PAL["win_fill_d"])
+    base = QColor(qtui.PAL["chart_base"])
+    channels = ("red", "green", "blue")
+    expected = [
+        round(getattr(fill, ch)() * 215 / 255 + getattr(base, ch)() * 40 / 255) for ch in channels
+    ]
+    corner = masked.pixelColor(int(rect.left()) + 3, int(rect.top()) + 3)
+    got = [getattr(corner, ch)() for ch in channels]
+    assert all(abs(a - b) <= 12 for a, b in zip(got, expected, strict=True))
+
+    # the hash badge strokes use win_mark ink inside the chunk
+    ink = QColor(qtui.PAL["win_mark"])
+    ink_px = []
+    for yy in range(int(rect.top()) + 8, int(rect.bottom()) - 8, 2):
+        for xx in range(int(rect.left()) + 8, int(rect.right()) - 8, 2):
+            p = masked.pixelColor(xx, yy)
+            dist = abs(p.red() - ink.red()) + abs(p.green() - ink.green())
+            dist += abs(p.blue() - ink.blue())
+            if dist < 60:
+                ink_px.append((xx, yy))
+    assert ink_px  # hash grid is painted
+
+    # clicking the masked chunk toggles the reveal to the real cells
+    center = rect.center().toPoint()
+    press = QMouseEvent(
+        QEvent.MouseButtonPress,
+        center,
+        center,
+        Qt.LeftButton,
+        Qt.LeftButton,
+        Qt.NoModifier,
+    )
+    w.mousePressEvent(press)
+    assert w._revealed_macro == 3
+    w._reveal_blend = 1.0
+    w.update()
+    revealed = w.grab().toImage()
+    assert revealed != masked
+    w.deleteLater()
+    _qapp().processEvents()

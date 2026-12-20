@@ -36,11 +36,20 @@ def _config_file(tmp_path, monkeypatch):
 def _restore_dark():
     """Direct module rebind (no persist) — a test must never leave the
     suite in another theme, and must never write the real config.toml on
-    the way out."""
+    the way out. The application-wide sheet is cleared too: the suite starts
+    without one, and leaving the IKB sheet installed changes default widget
+    fonts (and metrics) for later Qt tests."""
     yield
     qtui.ACTIVE_THEME = "DARK"
     qtui.PAL = qtui.PALETTE["DARK"]
     qtui.QSS = qtui._load_qss("DARK")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        return
+    app = QApplication.instance()
+    if app is not None:
+        app.setStyleSheet("")
 
 
 def _qapp():

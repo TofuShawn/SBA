@@ -19,6 +19,10 @@ from az.rustbridge import RustUltimateGame
 from core.game import EMPTY, O, X, NormalGame, micro_win_line
 from ui import qtui
 
+# Sealed macro-chunk states that get a flat mask over their cells: X won,
+# O won, "D" drawn (full with no winner). Clicking any of them reveals.
+_MACRO_SEALED = (X, O, "D")
+
 
 class BoardWidget(QWidget):
     cell_clicked = Signal(object)
@@ -30,6 +34,8 @@ class BoardWidget(QWidget):
         super().__init__(parent)
         self.game = None
         self.legal = set()
+        self.legal_order = []
+        self.cursor = None  # keyboard cursor: a legal move (int or (m, i))
         self.flash_cell = None
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
@@ -112,13 +118,16 @@ class BoardWidget(QWidget):
     def set_game(self, game):
         prev_won = self._won_cache
         self.game = game
-        self.legal = set(game.legal_moves())
+        self.legal_order = list(game.legal_moves())
+        self.legal = set(self.legal_order)
+        if self.cursor not in self.legal:
+            self.cursor = None
         self.flash_cell = None
         self._stamp_cell = None  # a new position invalidates a running stamp
         self._stamp_anim.stop()
         self._heat = {}  # stale priors never outlive their position
         if isinstance(game, RustUltimateGame):
-            won = {m for m in range(9) if game.macro[m] in (X, O)}
+            won = {m for m in range(9) if game.macro[m] in _MACRO_SEALED}
             for m in list(self._mask_anims):
                 if m not in won:
                     self._finish_mask(m)
@@ -250,7 +259,7 @@ class BoardWidget(QWidget):
             return
         if isinstance(self.game, RustUltimateGame):
             m = self._macro_at(event.position().x(), event.position().y())
-            if m is not None and self.game.macro[m] in (X, O):
+            if m is not None and self.game.macro[m] in _MACRO_SEALED:
                 self._toggle_reveal(m)
                 return
         if self.game.is_over():
@@ -258,6 +267,82 @@ class BoardWidget(QWidget):
         move = self._move_at(event.position().x(), event.position().y())
         if move is not None and move in self.legal:
             self.cell_clicked.emit(move)
+
+    # -- keyboard cursor ---------------------------------------------------
+
+    def set_cursor(self, move):
+        """Set the keyboard cursor (None clears); illegal moves are ignored."""
+        if move is not None and move not in self.legal:
+            return
+        if self.cursor != move:
+            self.cursor = move
+            self.update()
+
+    def reset_cursor(self, prefer=None):
+        """Place the cursor on `prefer` when legal, else the first legal cell."""
+        if prefer is not None and prefer in self.legal:
+            cursor = prefer
+        else:
+            cursor = self.legal_order[0] if self.legal_order else None
+        if self.cursor != cursor:
+            self.cursor = cursor
+            self.update()
+
+    def cursor_move(self):
+        """The move under the keyboard cursor, or None when it is absent."""
+        return self.cursor if self.cursor in self.legal else None
+
+    def _grid_cell(self, move):
+        """(row, col) of a move on the 3x3 (Normal) or 9x9 (Ultimate) grid."""
+        if not isinstance(self.game, RustUltimateGame):
+            return divmod(move, 3)
+        m, i = move
+        mr, mc = divmod(m, 3)
+        ir, ic = divmod(i, 3)
+        return mr * 3 + ir, mc * 3 + ic
+
+    def move_cursor(self, dr, dc):
+        """Move the keyboard cursor one legal cell in a grid direction.
+
+        Picks the nearest legal cell in the requested direction on the shared
+        3x3 / 9x9 grid (so Ultimate moves across chunk borders naturally),
+        and materialises the cursor on the first legal cell if it was unset."""
+        if not self.legal_order or self.game is None:
+            return False
+        cur = self.cursor if self.cursor in self.legal else self.legal_order[0]
+        row, col = self._grid_cell(cur)
+        best = None
+        best_dist = None
+        for move in self.legal_order:
+            r, c = self._grid_cell(move)
+            if dr and c == col and (r - row) * dr > 0:
+                dist = abs(r - row)
+            elif dc and r == row and (c - col) * dc > 0:
+                dist = abs(c - col)
+            else:
+                continue
+            if best_dist is None or dist < best_dist:
+                best, best_dist = move, dist
+        target = cur if best is None else best
+        if self.cursor != target:
+            self.cursor = target
+            self.update()
+        return True
+
+    def _paint_cursor(self, painter, cell, ox, oy):
+        """Signal-yellow outline + wash over the keyboard cursor cell."""
+        row, col = self._grid_cell(self.cursor)
+        rect = self._cell_rect(row, col, cell, ox, oy)
+        accent = QColor(qtui.PAL["bar_signal"])
+        wash = QColor(accent)
+        wash.setAlpha(60)
+        painter.fillRect(rect, wash)
+        pen = QPen(accent, max(2.0, cell * 0.06))
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        inset = max(1.5, cell * 0.05)
+        painter.drawRect(rect.adjusted(inset, inset, -inset, -inset))
 
     def paintEvent(self, event):
         if self.game is None:
@@ -288,6 +373,8 @@ class BoardWidget(QWidget):
             self._paint_ultimate(painter)
         else:
             self._paint_normal(painter)
+        if self.cursor in self.legal:
+            self._paint_cursor(painter, cell, ox, oy)
 
     # -- shared helpers -----------------------------------------------------
 
@@ -317,8 +404,25 @@ class BoardWidget(QWidget):
             painter.drawRect(rect.adjusted(1, 1, -1, -1))
 
     def _paint_mark(self, painter, rect, player, color=None):
-        pad = rect.width() * 0.22
         color = qtui._mark_color(player) if color is None else QColor(color)
+        if player == "D":
+            # drawn chunk badge: a hash / 3x3 grid glyph (two vertical and
+            # two horizontal strokes) in the same mechanical pen as X/O
+            inset = rect.width() * 0.12
+            x0, x1 = rect.left() + inset, rect.right() - inset
+            y0, y1 = rect.top() + inset, rect.bottom() - inset
+            pen = QPen(color, max(2.0, rect.width() * 0.11))
+            pen.setCapStyle(Qt.SquareCap)
+            pen.setJoinStyle(Qt.MiterJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            for k in (1.0 / 3.0, 2.0 / 3.0):
+                x = x0 + (x1 - x0) * k
+                y = y0 + (y1 - y0) * k
+                painter.drawLine(x, y0, x, y1)
+                painter.drawLine(x0, y, x1, y)
+            return
+        pad = rect.width() * 0.22
         pen = QPen(color, max(2.0, rect.width() * 0.09))
         pen.setCapStyle(Qt.SquareCap)
         pen.setJoinStyle(Qt.MiterJoin)
@@ -432,10 +536,13 @@ class BoardWidget(QWidget):
         """Tint each macro chunk by state: won (X/O plate) or the active one."""
         for m in range(9):
             rect = self._macro_rect(m, cell, ox, oy)
-            if self.game.macro[m] == X:
+            state = self.game.macro[m]
+            if state == X:
                 painter.setBrush(QColor(qtui.PAL["macro_won_x"]))
-            elif self.game.macro[m] == O:
+            elif state == O:
                 painter.setBrush(QColor(qtui.PAL["macro_won_o"]))
+            elif state == "D":
+                painter.setBrush(QColor(qtui.PAL["macro_won_d"]))
             elif m == self.game.active_macro and self.game.macro_open(m):
                 painter.setBrush(QColor(qtui.PAL["macro_active"]))
             else:
@@ -504,21 +611,22 @@ class BoardWidget(QWidget):
         )
 
     def _paint_won_macros(self, painter, cell, ox, oy):
-        """Won macro chunks: a flat, opaque field label (no frosted glass — the
-        blurred-under-tint composite read as dirty mottling), plus the big
-        winner badge; clicking fades it into the real cells. `whole` is the
-        macro-level winning line (the "connected" chunks) for the accent tint."""
+        """Sealed macro chunks (X/O wins and full-board draws): a flat, opaque
+        field label (no frosted glass — the blurred-under-tint composite read
+        as dirty mottling), plus the big X/O/# badge; clicking fades it into
+        the real cells. `whole` is the macro-level winning line (the
+        "connected" chunks) for the accent tint."""
         whole = micro_win_line(self.game.macro)
         for m in range(9):
-            if self.game.macro[m] not in (X, O):
+            state = self.game.macro[m]
+            if state not in _MACRO_SEALED:
                 continue
-            winner = self.game.macro[m]
             rect = self._macro_rect(m, cell, ox, oy)
             blend = self._reveal_blend if m == self._revealed_macro else 0.0
-            mb = self._mask_blend.get(m, 1.0)  # win-moment fade-in
+            mb = self._mask_blend.get(m, 1.0)  # win/draw-moment fade-in
             connected = whole is not None and m in whole
             if blend < 1.0:
-                self._paint_won_macro_mask(painter, rect, winner, connected, blend, mb)
+                self._paint_won_macro_mask(painter, rect, state, connected, blend, mb)
             # accent-highlight the connected winning X/O marks — shown only
             # after clicking (reveal)
             self._paint_won_macro_inner_line(painter, m, cell, ox, oy, blend)
@@ -526,8 +634,8 @@ class BoardWidget(QWidget):
             if connected:
                 self._paint_won_macro_outline(painter, rect, cell, mb)
 
-    def _paint_won_macro_mask(self, painter, rect, winner, connected, blend, mb):
-        """Masked (not yet revealed) chunk: dark base, tint and winner badge."""
+    def _paint_won_macro_mask(self, painter, rect, state, connected, blend, mb):
+        """Masked (not yet revealed) chunk: dark base, tint and X/O/# badge."""
         # flat dark base so nothing bleeds through, then the tint
         painter.setPen(Qt.NoPen)
         base = QColor(qtui.PAL["chart_base"])
@@ -537,8 +645,10 @@ class BoardWidget(QWidget):
             painter.drawRect(rect)
         if connected:
             fill = QColor(qtui.PAL["win_accent"])
+        elif state == "D":
+            fill = QColor(qtui.PAL["win_fill_d"])
         else:
-            fill = QColor(qtui.PAL["win_fill_x"] if winner == X else qtui.PAL["win_fill_o"])
+            fill = QColor(qtui.PAL["win_fill_x"] if state == X else qtui.PAL["win_fill_o"])
         fill.setAlpha(int(215 * (1.0 - blend) * mb))
         if fill.alpha() > 0:
             painter.setBrush(fill)
@@ -555,7 +665,7 @@ class BoardWidget(QWidget):
                 rect.width() - 2 * pad,
                 rect.height() - 2 * pad,
             )
-            self._paint_mark(painter, badge, winner, badge_color)
+            self._paint_mark(painter, badge, state, badge_color)
 
     def _paint_won_macro_inner_line(self, painter, m, cell, ox, oy, blend):
         """Accent-highlight the revealed chunk's own winning micro line."""
