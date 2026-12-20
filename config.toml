@@ -8,31 +8,31 @@
 # The C engine is the only search backend (the removal project retired the
 # pure-Python engines — D65).
 # --- search switches / 搜尋開關 ---
-rollout_heuristic = false    # win/block biased MCTS rollouts (A1) / 啟發式 rollout
-c_rollout_pattern = true  # fork/safe-routing rollout variant (D26) — benched 47.5% vs plain at 4.4x cost, kept off; consumed by the C MCTS tree AND the RAVE/GRAVE trace playouts / Pattern 變體——實測持平且貴 4.4 倍，預設關；C MCTS 樹與 RAVE/GRAVE 的 trace playout 都吃這個開關
+rollout_heuristic = true    # win/block biased MCTS rollouts (A1) / 啟發式 rollout
+c_rollout_pattern = false  # fork/safe-routing rollout variant (D26) — benched 47.5% vs plain at 4.4x cost, kept off; consumed by the C MCTS tree AND the RAVE/GRAVE trace playouts / Pattern 變體——實測持平且貴 4.4 倍，預設關；C MCTS 樹與 RAVE/GRAVE 的 trace playout 都吃這個開關
 tree_reuse = true           # keep the MCTS tree between moves (A2) / 樹重用
 dynamic_uct = true          # exploration factor shrinks as the search matures (A3) / 動態 UCT
 
 # --- opening book & endgame tablebase / 開局書與殘局庫 ---
-opening_book = false         # curated first plies (Normal 2 plies, Ultimate 1 ply) / 開局書
-micro_tablebase = false      # exact 3x3 micro values in the C minimax evaluator / micro 殘局表：C Minimax 的靜態評估使用
+opening_book = true         # curated first plies (Normal 2 plies, Ultimate 1 ply) / 開局書
+micro_tablebase = true      # exact 3x3 micro values in the C minimax evaluator / micro 殘局表：C Minimax 的靜態評估使用
 
 # --- search refinements / 剪枝細化 ---
 use_lmr = true              # late-move reductions in Minimax Pro (B3) / LMR
 use_killers = true          # killer-move ordering in Minimax Pro (B3) / Killer Move
 use_aspiration = true       # aspiration window at the root (B3) / Aspiration Window
 use_eval_ordering = true    # eval-based root move ordering in Minimax Pro (root only) / Minimax Pro 根節點用靜態評估排序
-pro_time_ms = 10000          # wall-clock cap per Minimax Pro move, ms (D51; C backend) / Minimax Pro 每步時限（毫秒）
+pro_time_ms = 8000          # wall-clock cap per Minimax Pro move, ms (D51; C backend) / Minimax Pro 每步時限（毫秒）
 
 # --- performance / 效能 ---
-symmetry = false            # D4 root dedup on the canonical resulting position (C1) — C tree / 對稱性消除：C 樹根節點生效（D37），key 為落子後盤面的正則形
-multithreaded = true        # C tree root parallelization / C 樹根節點並行
+symmetry = true            # D4 root dedup on the canonical resulting position (C1) — C tree / 對稱性消除：C 樹根節點生效（D37），key 為落子後盤面的正則形
+multithreaded = false        # C tree root parallelization / C 樹根節點並行
 
 # --- parameters / 參數 ---
 uct_c = 1.4                 # UCT exploration constant (A3) / UCT 探索常數
 rave_k = 150                # RAVE/GRAVE bias decay constant / RAVE k
 tt_max = 300000             # Minimax Pro transposition table cap / 置換表上限
-workers = 16                 # threads used by the multithreaded C tree / 執行緒數
+workers = 8                 # threads used by the multithreaded C tree / 執行緒數
 assistant_sims = 2000       # AI assistant (Best Moves) search budget / AI 助手分析模擬數
 
 # Ultimate opening book: X's first move -> O's response cells in the routed
@@ -56,4 +56,3 @@ assistant_sims = 2000       # AI assistant (Best Moves) search budget / AI 助�
 mcts_budget = 800          # default MCTS iterations per move / 預設 MCTS 迭代數
 minimax_depth = 4           # default Minimax depth (Ultimate) / 預設 Minimax 深度
 theme = "DARK"              # desktop UI skin: DARK or IKB / 桌面主題：DARK 或 IKB
-chart_direction = "green_red"
