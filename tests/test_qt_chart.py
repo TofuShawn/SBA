@@ -497,3 +497,89 @@ def test_chart_max_swing_highlights_largest_step_and_colors_direction():
     line.append(0, 50)
     line.append(1, 50)
     assert view.maxSwing() is None
+
+
+def test_finished_game_whole_curve_view_persists_until_new_game(monkeypatch):
+    """Once a finished game compresses the chart, rewinding and branching
+    keep the whole-curve fit (the branch refits its new curve); only a new
+    game returns to the sliding window."""
+    _qapp()
+    monkeypatch.setattr(qtui, "anim_enabled", lambda: False)
+    from core.game import NormalGame, apply_move
+    from session.SBA import history_point, new_session, replay_to
+
+    page = qtui.GamePage()
+    try:
+        s = new_session()
+        s["game_type"] = "normal"
+        s["mode"] = "pvp"
+        s["first_player"] = "human"
+        s["assistant_enabled"] = False
+        moves = [0, 3, 1, 4, 2]  # X completes the top row on step 5
+        g = NormalGame()
+        history = [history_point(g)]
+        for mv in moves:
+            apply_move(g, mv)
+            history.append(history_point(g))
+        assert g.is_over()
+        s["moves"] = list(moves)
+        s["history"] = history
+        game, k = replay_to(s, len(moves))
+        s["game"] = game
+        page.session = s
+        page.game = game
+        page.step_idx = k
+        page._render_history()
+        page._chart_fit_all()
+        assert page._chart_fit is True
+        assert (page.hist_axis.min(), page.hist_axis.max()) == (0, 12)
+
+        page.go_to_step(2)  # back inside the recorded game
+        assert page.step_idx == 2 and not page.game.is_over()
+        assert page._chart_fit is True
+        assert (page.hist_axis.min(), page.hist_axis.max()) == (0, 12)
+
+        page.on_cell_click(8)  # differs from recorded moves[2] == 1: branch
+        assert s["moves"] == [0, 3, 8]
+        assert page._chart_fit is True
+        assert (page.hist_axis.min(), page.hist_axis.max()) == (0, 12)
+
+        page.new_game()
+        assert page._chart_fit is False
+        assert (page.hist_axis.min(), page.hist_axis.max()) == (0, 30)
+    finally:
+        page.deleteLater()
+        _qapp().processEvents()
+
+
+def test_sliding_window_follows_the_rewind_cursor():
+    """A long recorded game keeps its 30-step window glued to the cursor, so
+    scrubbing back past the window's left edge scrolls the chart with it."""
+    _qapp()
+    from core.game import NormalGame
+    from session.SBA import new_session
+
+    page = qtui.GamePage()
+    try:
+        s = new_session()
+        s["game_type"] = "normal"
+        s["mode"] = "pvp"
+        s["assistant_enabled"] = False
+        s["moves"] = [0] * 50
+        s["history"] = [(0.5, 0.0, 0.5)] * 51
+        page.session = s
+        page.game = NormalGame()
+        s["game"] = page.game
+        expected = {
+            50: (20, 50),
+            35: (5, 35),
+            25: (0, 30),
+            5: (0, 30),
+        }
+        for step, bounds in expected.items():
+            page.step_idx = step
+            page._render_history()
+            assert (page.hist_axis.min(), page.hist_axis.max()) == bounds
+    finally:
+        page.deleteLater()
+        _qapp().processEvents()

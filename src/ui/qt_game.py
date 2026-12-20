@@ -679,6 +679,7 @@ class GamePage(EndfieldPage):
         k = max(0, min(k, len(moves)))
         if k == self.step_idx:
             return
+        self._chart_anim.stop()  # a rewind overrides the end-of-game fit sweep
         self.cvc_timer.stop()
         self.pvc_timer.stop()
         s["cvc_paused"] = s["mode"] == "cvc" and k < len(moves)
@@ -733,15 +734,19 @@ class GamePage(EndfieldPage):
         # Fixed x-scale with scrolling: the window is 30 steps wide; past
         # that it slides so the latest step stays at the right edge. Once a
         # game is over the whole recorded curve compresses into view instead
-        # (animated — see _chart_fit_all).
+        # (animated — see _chart_fit_all), and that whole-curve view stays
+        # for the rest of the session (rewind/branch/new moves refit the
+        # current curve); only new_game returns to the sliding window.
         n_steps = max(1, len(history) - 1)
         window = 30
-        if self.game is not None and self.game.is_over() and getattr(self, "_chart_fit", False):
+        if getattr(self, "_chart_fit", False):
             ax_min, ax_max = 0, max(n_steps, 12)
-        elif n_steps <= window:
-            ax_min, ax_max = 0, window
         else:
-            ax_min, ax_max = n_steps - window, n_steps
+            # the window follows the cursor: live play tracks the newest step,
+            # and a rewind drags the window back with it so the reviewed step
+            # stays inside the frame instead of being left off the left edge
+            ax_min = max(0, max(int(self.step_idx), window) - window)
+            ax_max = ax_min + window
         # 50% reference spans the whole window (2 fixed points) so the chart
         # never looks empty in the opening moves, even before the X line has
         # two points to connect.
@@ -949,6 +954,11 @@ class GamePage(EndfieldPage):
             else:
                 replay = False
         if not replay:
+            # once a finished game has compressed the chart, the whole-curve
+            # view stays for the rest of the session (a branch simply refits
+            # the new, shorter curve); only new_game returns to the sliding
+            # window
+            self._chart_anim.stop()
             if self.step_idx < len(moves):  # rewound: branch the history here
                 del moves[self.step_idx :]
                 del s["history"][self.step_idx + 1 :]
