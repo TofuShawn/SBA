@@ -242,6 +242,10 @@ def test_game_page_chart_tag_and_tooltip_follow_history():
     assert page.hist_x_series.turningPointsEnabled() is True
     assert page.hist_x_series.directionMode() == qtui.chart_direction()
     assert page.hist_chart_view.current() == (2.0, "02 · ○ (1,3)")
+    mover = page.hist_chart_view.sideMarks()
+    assert callable(mover)
+    assert [mover(k) for k in (0, 1, 2, 3)] == [None, "X", "O", None]
+    assert page._chart_swing_label(2, -100.0) == "02 · ○ (1,3) -100"
     tip = page._chart_tooltip(2, 100.0)
     assert tip.startswith("02 · ○ (1,3)\n")
     assert "100%" in tip and "(+40)" in tip
@@ -346,3 +350,143 @@ def test_chart_hover_tooltip_and_click_emit_step():
 
     view.leaveEvent(QEvent(QEvent.Leave))
     assert view._hover is None
+
+
+def test_chart_side_band_reserves_a_row_and_paints_movers():
+    """Move-side band: ✕/○ per recorded step under the baseline, and the
+    tick labels shift down so nothing overlaps the new row."""
+    _qapp()
+    view, _line, _dot = _view()
+    plot_before, _ = view._layout()
+    sides = {1: "X", 2: "O", 3: "X", 4: "O"}
+    view.set_side_marks(sides.get)
+    assert view.sideMarks() == sides.get
+    plot, geom = view._layout()
+    assert plot.bottom() <= plot_before.bottom() - geom.side_h + 1e-6
+    steps = view._side_steps(plot)
+    assert [(k, side) for k, side, _x in steps] == [
+        (1, "X"),
+        (2, "O"),
+        (3, "X"),
+        (4, "O"),
+    ]
+    assert steps[0][2] < steps[1][2] < steps[2][2] < steps[3][2]
+    img = view.grab().toImage()
+    cy = int(round(plot.bottom() + 3.0 + geom.side_h / 2.0))
+    for _k, side, x in steps[:2]:
+        target = QColor(qtui.PAL["x_ink"] if side == "X" else qtui.PAL["o_ink"])
+        probes = (QPointF(int(round(x)), cy + dy) for dy in range(-3, 4))
+        assert min(_best_color_distance(img, p, target) for p in probes) <= 180
+    # the current-step glyph uses the accent tone
+    view.set_current(2, "02 · ○")
+    img2 = view.grab().toImage()
+    accent = QColor(qtui.PAL["hist_dot"])
+    probes = (QPointF(int(round(steps[1][2])), cy + dy) for dy in range(-3, 4))
+    assert min(_best_color_distance(img2, p, accent) for p in probes) <= 180
+    # clearing the provider restores the old plot rect
+    view.set_side_marks(None)
+    assert view._layout()[0].bottom() > plot.bottom() + geom.side_h - 1e-6
+
+
+def _turn_chart():
+    _qapp()
+    from PySide6.QtGui import QPen
+
+    chart = Chart()
+    xs = ValueAxis()
+    xs.setRange(0, 10)
+    xs.setTickCount(11)
+    ys = ValueAxis()
+    ys.setRange(0, 100)
+    chart.addAxis(xs, Qt.AlignBottom)
+    chart.addAxis(ys, Qt.AlignLeft)
+    line = LineSeries()
+    line.setPen(QPen(QColor("#888888"), 2))
+    for x, y in ((0, 50), (1, 100), (2, 0), (3, 100), (4, 0)):
+        line.append(x, y)
+    line.setTurningPoints(True, min_swing=15.0)
+    chart.addSeries(line)
+    view = ChartView(chart)
+    view.resize(420, 240)
+    return view, line
+
+
+def test_chart_turning_point_labels_show_value_chips():
+    """Peaks/valleys get a value chip inside the plot: peaks label below the
+    diamond, valleys above, all clamped inside the plot rect."""
+    view, line = _turn_chart()
+    view._card_rects = []
+    labels = view.turningLabels()
+    assert [text for text, _rect in labels] == ["100%", "0%", "100%"]
+    plot, _geom = view._layout()
+    for (text, rect), (x, y, kind) in zip(labels, line.turningPoints(), strict=True):
+        assert text == f"{y:.0f}%"
+        assert plot.left() <= rect.left() and rect.right() <= plot.right() + 0.01
+        assert plot.top() <= rect.top() and rect.bottom() <= plot.bottom() + 0.01
+        pt = view._map_point(x, y, plot)
+        if kind == "max":
+            assert rect.top() >= pt.y() + 4.0
+        else:
+            assert rect.bottom() <= pt.y() - 4.0
+    img = view.grab().toImage()
+    assert not img.isNull()
+    assert len(view._card_rects) == 3  # the three chips were recorded
+
+
+def test_chart_max_swing_highlights_largest_step_and_colors_direction():
+    """maxSwing picks the largest consecutive-step |Δ| (not whole-span gaps)
+    and the badge + halo use chart_up / chart_down by sign."""
+    _qapp()
+    from PySide6.QtGui import QPen
+
+    chart = Chart()
+    xs = ValueAxis()
+    xs.setRange(0, 10)
+    ys = ValueAxis()
+    ys.setRange(0, 100)
+    chart.addAxis(xs, Qt.AlignBottom)
+    chart.addAxis(ys, Qt.AlignLeft)
+    line = LineSeries()
+    line.setPen(QPen(QColor("#888888"), 2))
+    for x, y in ((0, 50), (1, 60), (2, 10), (3, 95), (4, 90)):
+        line.append(x, y)
+    chart.addSeries(line)
+    view = ChartView(chart)
+    view.resize(420, 240)
+    assert view.maxSwing() == (2.0, 10.0, 3.0, 95.0, 85.0)
+    plain = view.grab().toImage()  # formatter unset: no badge/halo painted
+    calls = []
+
+    def _fmt(step, delta):
+        calls.append((step, delta))
+        return f"{int(step):02d} {delta:+.0f}"
+
+    view.set_swing_formatter(_fmt)
+    assert view.swingFormatter() is _fmt
+    img = view.grab().toImage()
+    assert calls and calls[0] == (3.0, 85.0)
+    plot = view._plot_rect()
+    dest = view._map_point(3, 95, plot)
+    assert _best_color_distance(img, dest, QColor(qtui.PAL["chart_up"])) <= 90
+    assert _best_color_distance(plain, dest, QColor(qtui.PAL["chart_up"])) > 90
+
+    # a falling swing paints chart_down at its destination
+    calls.clear()
+    line.clear()
+    for x, y in ((0, 90), (1, 10), (2, 5)):
+        line.append(x, y)
+    assert view.maxSwing() == (0.0, 90.0, 1.0, 10.0, -80.0)
+    img2 = view.grab().toImage()
+    assert calls and calls[0] == (1.0, -80.0)
+    down_pt = view._map_point(1, 10, plot)
+    assert _best_color_distance(img2, down_pt, QColor(qtui.PAL["chart_down"])) <= 90
+
+    # non-consecutive points (skipped steps) and flat lines yield no swing
+    line.clear()
+    line.append(0, 10)
+    line.append(3, 90)
+    assert view.maxSwing() is None
+    line.clear()
+    line.append(0, 50)
+    line.append(1, 50)
+    assert view.maxSwing() is None

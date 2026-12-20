@@ -422,8 +422,9 @@ class SettingsPage(EndfieldPage):
         lay.addLayout(head)
         hint = QLabel(
             t(
-                "Theme and chart slope colours switch live and are saved to config.toml.",
-                "佈景主題與曲線方向配色即時切換，並保存到 config.toml。",
+                "Theme, chart slope colours and rewind continuation switch live "
+                "and are saved to config.toml.",
+                "佈景主題、曲線方向配色與回退後續行方式即時切換，並保存到 config.toml。",
             )
         )
         hint.setObjectName("muted")
@@ -444,12 +445,19 @@ class SettingsPage(EndfieldPage):
         self.chart_dir_combo.activated.connect(self._on_chart_dir_chosen)
         row2.addWidget(self.chart_dir_combo, 1)
         lay.addLayout(row2)
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel(t("After rewind", "回退後續行")))
+        self.rewind_combo = qtui._deck_combo()
+        self.rewind_combo.activated.connect(self._on_rewind_chosen)
+        row3.addWidget(self.rewind_combo, 1)
+        lay.addLayout(row3)
         self.az_model_label = QLabel(_az_model_status_text())
         self.az_model_label.setObjectName("muted")
         self.az_model_label.setWordWrap(True)
         lay.addWidget(self.az_model_label)
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
+        self.sync_rewind_combo()
         return card
 
     def _build_inference_card(self):
@@ -574,6 +582,26 @@ class SettingsPage(EndfieldPage):
         if not qtui.set_chart_direction(mode):
             self.sync_chart_dir_combo()  # refused: show the live mode
 
+    def sync_rewind_combo(self):
+        """List the two rewind-continuation modes with the live one selected."""
+        combo = self.rewind_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for mode in qtui.REWIND_CONTINUE_MODES:
+            combo.addItem(t(*qtui.REWIND_CONTINUE_LABELS[mode]), mode)
+        combo.setCurrentIndex(max(0, combo.findData(qtui.rewind_continue())))
+        combo.blockSignals(False)
+
+    def _on_rewind_chosen(self, index):
+        mode = self.rewind_combo.itemData(index)
+        if not qtui.set_rewind_continue(mode):
+            self.sync_rewind_combo()  # refused: show the live mode
+
+    def apply_rewind_continue(self):
+        """Live-refresh the combo when another page toggled the mode."""
+        if hasattr(self, "rewind_combo"):
+            self.sync_rewind_combo()
+
     def _build_switch_panel(self):
         """Scrollable panel: one card per GROUPS deck. The numeric knobs
         (workers / assistant_sims / pro_time_ms) ride inside their decks."""
@@ -697,6 +725,7 @@ class SettingsPage(EndfieldPage):
     def refresh_values(self):
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
+        self.sync_rewind_combo()
         for key, cb in self._checks.items():
             cb.setChecked(bool(cfg_engine(key, False)))
         self.workers_spin.setValue(int(cfg_engine("workers", 8)))
@@ -712,6 +741,7 @@ class SettingsPage(EndfieldPage):
         save_engine_config()  # scalar defaults; hand-managed tables are kept
         self.refresh_values()
         qtui.refresh_chart_direction()
+        qtui.refresh_rewind_continue()
         self.status_lbl.setText(t("Defaults restored", "已恢復預設"))
 
     def _collect(self):

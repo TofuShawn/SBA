@@ -50,7 +50,10 @@ analysis panel, and three play modes.
   yellow) — picked on the Settings page, applied to the open window at
   once and saved to `config.toml` (`[session] theme`)
 - **Settings page**: every engine switch graphical, saved back to `config.toml`
-- **History card**: click any move to replay that position
+- **Win-rate chart**: scrub by x column, turning-point value chips, largest-swing
+  badge, a ✕/○ move-side band and three slope-colour modes
+- **History card**: click any move to replay that position; the Replay / Re-move
+  toggle decides whether a rewound AI turn replays the recorded move or re-searches
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
   `pytest tests --collect-only -q`)
 

@@ -21,7 +21,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -366,6 +366,7 @@ class GamePage(EndfieldPage):
         self.hist_chart_view.setMinimumHeight(200)
         self.hist_chart_view.setBackgroundBrush(Qt.NoBrush)
         self.hist_chart_view.set_tooltip_formatter(self._chart_tooltip)
+        self.hist_chart_view.set_swing_formatter(self._chart_swing_label)
         self.hist_chart_view.point_clicked.connect(self.on_chart_point_clicked)
         return self.hist_chart_view
 
@@ -462,14 +463,48 @@ class GamePage(EndfieldPage):
         hist_card = QFrame()
         hist_card.setObjectName("card")
         hist_lay = QVBoxLayout(hist_card)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
         hist_title = QLabel(t("History", "歷史"))
         hist_title.setObjectName("cardTitle")
-        hist_lay.addWidget(hist_title)
+        head.addWidget(hist_title)
+        head.addStretch(1)
+        self.rewind_btn = ChamferButton("", kind="ghost")
+        self.rewind_btn.setFixedHeight(26)
+        self.rewind_btn.clicked.connect(self.on_rewind_mode_clicked)
+        head.addWidget(self.rewind_btn)
+        hist_lay.addLayout(head)
         self.hist_list = QListWidget()
         self.hist_list.setMaximumHeight(160)
         self.hist_list.itemClicked.connect(self.on_history_clicked)
         hist_lay.addWidget(self.hist_list)
+        self.apply_rewind_continue()
         return hist_card
+
+    def apply_rewind_continue(self):
+        """Reflect [session] rewind_continue on the history-card toggle."""
+        btn = getattr(self, "rewind_btn", None)
+        if btn is None:
+            return
+        replay = qtui.rewind_continue() == "replay"
+        text = t("Replay", "回放") if replay else t("Re-move", "重下")
+        btn.setText(text)
+        btn.setFixedWidth(max(58, QFontMetrics(btn.font()).horizontalAdvance(text) + 24))
+        if replay:
+            tip = t(
+                "Rewound AI turns replay the recorded moves; click to let the engine re-search instead.",
+                "回退後的 AI 回合會回放已記錄的棋步；點擊改為讓引擎重下（重搜）。",
+            )
+        else:
+            tip = t(
+                "Rewound AI turns search a new move and replace the recorded continuation; click to replay instead.",
+                "回退後的 AI 回合會重新搜尋並覆蓋已記錄的後續；點擊改為回放。",
+            )
+        btn.setToolTip(tip)
+
+    def on_rewind_mode_clicked(self):
+        other = "research" if qtui.rewind_continue() == "replay" else "replay"
+        qtui.set_rewind_continue(other)
 
     def _build_assistant_card(self):
         """Assistant card: win-rate bar, scanning rail, AI thinking line
@@ -682,6 +717,7 @@ class GamePage(EndfieldPage):
         s = self.session
         moves = s.get("moves", [])
         history = s.get("history", [])
+        self._update_side_marks(len(moves))
         self.hist_x_series.clear()
         self.hist_ref.clear()
         self.hist_dot.clear()
@@ -756,6 +792,20 @@ class GamePage(EndfieldPage):
                 if abs(d) >= 0.5:
                     delta = f"  ({d:+.0f})"
         return f"{row}\n{t('X win rate', 'X 勝率')} {val:.0f}%{delta}"
+
+    def _update_side_marks(self, n_moves):
+        """Move-side band under the x axis: ✕ for odd moves, ○ for even."""
+        self.hist_chart_view.set_side_marks(
+            lambda k: ("X" if k % 2 else "O") if 1 <= k <= n_moves else None
+        )
+
+    def _chart_swing_label(self, step, delta):
+        """Chart badge for the largest single-step swing: same row text as
+        the history list plus the signed delta (e.g. '05 · ✕ B3 (1,2) -100')."""
+        k = int(round(float(step)))
+        moves = (self.session or {}).get("moves", [])
+        mv = moves[k - 1] if 1 <= k <= len(moves) else None
+        return f"{self._hist_row_text(k, mv)} {delta:+.0f}"
 
     def _chart_fit_all(self):
         """Game over: compress the whole recorded curve into view (the user's
@@ -871,9 +921,16 @@ class GamePage(EndfieldPage):
             return
         if move not in game.legal_moves():
             return
-        self.apply_move(move)
+        s = self.session
+        recorded = s.get("moves", [])
+        replaying = (
+            qtui.rewind_continue() == "replay"
+            and self.step_idx < len(recorded)
+            and recorded[self.step_idx] == move
+        )
+        self.apply_move(move, replay=replaying)
 
-    def apply_move(self, move):
+    def apply_move(self, move, replay=False):
         side = self.game.current
         apply_move(self.game, move)
         log.info(
@@ -884,12 +941,20 @@ class GamePage(EndfieldPage):
         )
         s = self.session
         moves = s["moves"]
-        if self.step_idx < len(moves):  # rewound: branch the history here
-            del moves[self.step_idx :]
-            del s["history"][self.step_idx + 1 :]
-        moves.append(move)
-        s["history"].append(self._history_point())
-        self.step_idx = len(moves)
+        if replay:
+            # continuing the recorded line from a rewind: advance the cursor
+            # without touching the stored moves/history (only if it matches)
+            if self.step_idx < len(moves) and moves[self.step_idx] == move:
+                self.step_idx += 1
+            else:
+                replay = False
+        if not replay:
+            if self.step_idx < len(moves):  # rewound: branch the history here
+                del moves[self.step_idx :]
+                del s["history"][self.step_idx + 1 :]
+            moves.append(move)
+            s["history"].append(self._history_point())
+            self.step_idx = len(moves)
         self.gen += 1
         self.board.set_game(self.game)
         if self.clock is not None:
@@ -1043,10 +1108,27 @@ class GamePage(EndfieldPage):
             return
         self.run_ai()
 
+    def _try_replay_ai_move(self):
+        """Rewound + replay mode: play the recorded move for this AI turn
+        instead of searching; returns True when it replayed one."""
+        s = self.session
+        if qtui.rewind_continue() != "replay":
+            return False
+        moves = s.get("moves", [])
+        if self.step_idx >= len(moves) or not is_ai_turn(s):
+            return False
+        move = moves[self.step_idx]
+        if move not in self.game.legal_moves():
+            return False
+        self.apply_move(move, replay=True)
+        return True
+
     def run_ai(self):
         if self._time_loss:
             return
         if self.game is None or self.game.is_over() or self.busy or not is_ai_turn(self.session):
+            return
+        if self._try_replay_ai_move():
             return
         x_type, o_type = side_types(self.session)
         ai_type = x_type if self.game.current == X else o_type

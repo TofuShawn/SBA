@@ -35,6 +35,7 @@ from core.game import (
     micro_win_line,
 )
 from az.rustbridge import RustUltimateGame
+from config import rewind_continue_mode
 from engines import cengine
 from engines.ai import (
     get_ai_move,
@@ -1123,10 +1124,16 @@ class GameScreen(Screen):
         if move not in game.legal_moves():
             self.notify(t("Illegal move", "不合法的棋步"), timeout=2)
             return
-        self._apply_move(move)
+        moves = s["moves"]
+        replaying = (
+            rewind_continue_mode() == "replay"
+            and s["step"] < len(moves)
+            and moves[s["step"]] == move
+        )
+        self._apply_move(move, replay=replaying)
         self.query_one("#board", Board).focus()
 
-    def _apply_move(self, move):
+    def _apply_move(self, move, replay=False):
         s = self.session
         game = self._game()
         if move not in game.legal_moves():
@@ -1135,12 +1142,18 @@ class GameScreen(Screen):
         apply_move(game, move)
         log.info("Move: %s -> %s", side, move_text(move))
         moves = s["moves"]
-        if s["step"] < len(moves):  # rewound: branch the history here
-            del moves[s["step"] :]
-            del s["history"][s["step"] + 1 :]
-        moves.append(move)
-        s["history"].append(history_point(game))
-        s["step"] = len(moves)
+        if replay:
+            if s["step"] < len(moves) and moves[s["step"]] == move:
+                s["step"] += 1
+            else:
+                replay = False
+        if not replay:
+            if s["step"] < len(moves):  # rewound: branch the history here
+                del moves[s["step"] :]
+                del s["history"][s["step"] + 1 :]
+            moves.append(move)
+            s["history"].append(history_point(game))
+            s["step"] = len(moves)
         s["analysis_gen"] += 1
         s["reason_move"] = None
         self._last_move = time.monotonic()
@@ -1154,6 +1167,10 @@ class GameScreen(Screen):
         game = s["game"]
         if game is None or game.is_over() or self._ai_busy or not is_ai_turn(s):
             return False
+        if rewind_continue_mode() == "replay" and s["step"] < len(s["moves"]):
+            recorded = s["moves"][s["step"]]
+            if recorded in game.legal_moves():
+                return self._apply_move(recorded, replay=True)
         x_type, o_type = side_types(s)
         ai_type = x_type if game.current == X else o_type
         snapshot = game.clone()

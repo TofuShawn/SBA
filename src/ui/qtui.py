@@ -595,6 +595,42 @@ def set_chart_direction(mode):
     return True
 
 
+# After a rewind stops on an AI turn: replay the recorded move (keeps the
+# recorded line intact) or make the engine search a new move (branches).
+REWIND_CONTINUE_MODES = ("replay", "research")
+REWIND_CONTINUE_DEFAULT = "replay"
+REWIND_CONTINUE_LABELS = {
+    "replay": ("Replay recorded moves", "回放已記錄步"),
+    "research": ("Engine re-searches (re-move)", "引擎重下（重新搜尋）"),
+}
+
+
+def rewind_continue():
+    """The live rewind-continuation mode ([session] rewind_continue)."""
+    mode = cfg_session("rewind_continue", REWIND_CONTINUE_DEFAULT)
+    return mode if mode in REWIND_CONTINUE_MODES else REWIND_CONTINUE_DEFAULT
+
+
+def refresh_rewind_continue():
+    """Let every open widget showing the mode re-read it (Settings / toggle)."""
+    app = QApplication.instance()
+    if app is not None:
+        for w in app.allWidgets():
+            apply = getattr(w, "apply_rewind_continue", None)
+            if apply is not None:
+                apply()
+
+
+def set_rewind_continue(mode):
+    """Switch how a rewound game continues and persist to config.toml."""
+    if mode not in REWIND_CONTINUE_MODES:
+        log.warning("set_rewind_continue: unknown mode %r", mode)
+        return False
+    save_engine_config({"session": {"rewind_continue": mode}})
+    refresh_rewind_continue()
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Combo factory (plain QComboBox; the theme does the rest via QSS)
 # ---------------------------------------------------------------------------
