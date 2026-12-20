@@ -1,0 +1,147 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Split-K slice of the channels=128 3x3 conv for small batches (n <= 16).
+// Same 4x4 register tile / 32x32 tile / 64 threads as conv3x3_c128.comp, but
+// each dispatch computes ONE of the 9 filter taps (K = 128 channels = 8 k
+// tiles) into its own slice of the partial buffer:
+//   partial4[tap * stride_vec4 + mg * 32 + col_vec]
+// The 9 tap dispatches are independent and run concurrently across the GPU,
+// then conv3x3_c128_reduce.comp sums them (+ bias, optional residual, ReLU).
+// Why: for tiny batches the 12-workgroup small kernel is a single-wave serial
+// chain per layer (72 k tiles x 16 steps); slicing K cuts that chain 9x and
+// fills the GPU (n = 1: 12 -> 108 workgroups).
+// Push constants: p0 = weight offset of this tap (floats), p1 = partial base
+// (vec4 units), p2 = total_m, p3 = unused, p4 = tap index (0..8).
+#version 460
+
+layout(local_size_x = 64) in;
+
+#define TILE_M 32u
+#define K_TILE 16u
+#define NUM_KT 8u
+#define A_STRIDE 9u
+#define B_STRIDE 9u
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { vec4 src4[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { vec4 dst4[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { vec4 res4[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { vec4 w4[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // weight float offset (this tap's 128 rows)
+    uint p1; // partial vec4 offset for this tap
+    uint p2; // total_m = N * 81
+    uint p3;
+    uint p4; // tap index 0..8 (ky = tap/3 - 1, kx = tap%3 - 1)
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+shared vec4 sA[2][K_TILE][A_STRIDE];
+shared vec4 sB[2][K_TILE][B_STRIDE];
+
+vec4 load_a_pixel(uint mg, int ky, int kx, uint ic_vec) {
+    if (mg >= pc.p2) return vec4(0.0);
+    uint n = mg / 81u;
+    uint p = mg - n * 81u;
+    int y = int(p / 9u);
+    int x = int(p - uint(y) * 9u);
+    int iy = y + ky;
+    int ix = x + kx;
+    if (iy < 0 || iy > 8 || ix < 0 || ix > 8) return vec4(0.0);
+    uint pixel = n * 81u + uint(iy * 9 + ix);
+    return src4[pixel * 32u + ic_vec];
+}
+
+void prefetch_a(uint kt, uint tile_m, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3) {
+    uint tid = gl_LocalInvocationIndex;
+    uint mvec = tid >> 2;
+    uint icg = tid & 3u;
+    uint ic_vec = ((kt & 7u) << 2) + icg;
+    int tap = int(pc.p4);
+    int ky = tap / 3 - 1;
+    int kx = tap - (tap / 3) * 3 - 1;
+    uint base = tile_m + (mvec << 2);
+    r0 = load_a_pixel(base + 0u, ky, kx, ic_vec);
+    r1 = load_a_pixel(base + 1u, ky, kx, ic_vec);
+    r2 = load_a_pixel(base + 2u, ky, kx, ic_vec);
+    r3 = load_a_pixel(base + 3u, ky, kx, ic_vec);
+}
+
+void store_a(uint buf, vec4 r0, vec4 r1, vec4 r2, vec4 r3) {
+    uint tid = gl_LocalInvocationIndex;
+    uint mvec = tid >> 2;
+    uint kb = (tid & 3u) << 2;
+    sA[buf][kb + 0u][mvec] = vec4(r0.x, r1.x, r2.x, r3.x);
+    sA[buf][kb + 1u][mvec] = vec4(r0.y, r1.y, r2.y, r3.y);
+    sA[buf][kb + 2u][mvec] = vec4(r0.z, r1.z, r2.z, r3.z);
+    sA[buf][kb + 3u][mvec] = vec4(r0.w, r1.w, r2.w, r3.w);
+}
+
+vec4 prefetch_b(uint kt, uint unit) {
+    uint k_local = unit >> 3;
+    uint n_vec = unit & 7u;
+    uint kg = kt * K_TILE + k_local;
+    uint n_base = gl_WorkGroupID.y * 8u;
+    return w4[(pc.p0 >> 2) + kg * 32u + n_base + n_vec];
+}
+
+void store_b(uint buf, uint unit, vec4 v) {
+    sB[buf][unit >> 3][unit & 7u] = v;
+}
+
+#define STEP(K) { \
+    vec4 b = sB[buf][K][ty]; \
+    vec4 a0 = sA[buf][K][tx]; \
+    acc0 = fma(vec4(a0.x), b, acc0); \
+    acc1 = fma(vec4(a0.y), b, acc1); \
+    acc2 = fma(vec4(a0.z), b, acc2); \
+    acc3 = fma(vec4(a0.w), b, acc3); }
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint tx = tid & 7u;
+    uint ty = tid >> 3;
+    uint tile_m = gl_WorkGroupID.x * TILE_M;
+    uint col_vec = gl_WorkGroupID.y * 8u + ty;
+
+    vec4 acc0 = vec4(0.0), acc1 = vec4(0.0), acc2 = vec4(0.0), acc3 = vec4(0.0);
+
+    vec4 r0 = vec4(0.0), r1 = vec4(0.0), r2 = vec4(0.0), r3 = vec4(0.0);
+    if (tid < 32u) prefetch_a(0u, tile_m, r0, r1, r2, r3);
+    vec4 bv0 = prefetch_b(0u, tid);
+    vec4 bv1 = prefetch_b(0u, tid + 64u);
+    if (tid < 32u) store_a(0u, r0, r1, r2, r3);
+    store_b(0u, tid, bv0);
+    store_b(0u, tid + 64u, bv1);
+    barrier();
+
+    for (uint kt = 0u; kt < NUM_KT; ++kt) {
+        uint buf = kt & 1u;
+        if (kt + 1u < NUM_KT) {
+            if (tid < 32u) prefetch_a(kt + 1u, tile_m, r0, r1, r2, r3);
+            bv0 = prefetch_b(kt + 1u, tid);
+            bv1 = prefetch_b(kt + 1u, tid + 64u);
+        }
+        STEP(0) STEP(1) STEP(2) STEP(3)
+        STEP(4) STEP(5) STEP(6) STEP(7)
+        STEP(8) STEP(9) STEP(10) STEP(11)
+        STEP(12) STEP(13) STEP(14) STEP(15)
+        barrier();
+        if (kt + 1u < NUM_KT) {
+            uint nbuf = buf ^ 1u;
+            if (tid < 32u) store_a(nbuf, r0, r1, r2, r3);
+            store_b(nbuf, tid, bv0);
+            store_b(nbuf, tid + 64u, bv1);
+            barrier();
+        }
+    }
+
+    // Raw partial (no bias / residual / ReLU here; the reduce pass applies them).
+#define EMIT(ROW, ACC) { \
+    uint mg = tile_m + (tx << 2) + (ROW); \
+    if (mg < pc.p2) dst4[pc.p1 + mg * 32u + col_vec] = (ACC); }
+    EMIT(0u, acc0) EMIT(1u, acc1) EMIT(2u, acc2) EMIT(3u, acc3)
+}

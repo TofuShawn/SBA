@@ -1,20 +1,22 @@
 // Copyright (c) 2026 TofuShawn
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Policy linear head: head[N,648] x weight[648,81] + bias -> raw logits[N,81]
-// written at the start of the out buffer (no softmax).
+// Policy linear head: head[N,648] x weight[81][648] (torch row-major) + bias
+// -> raw logits[N,81] written at the start of the out buffer (no softmax).
+// One thread per output; vec4 loads over K: 162 steps of 4-wide FMA instead of
+// 648 serial scalar loads/steps.
 #version 460
 
 layout(local_size_x = 64) in;
 
-layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(std430, set = 0, binding = 0) readonly buffer Src { vec4 src4[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
 layout(std430, set = 0, binding = 2) readonly buffer Res { float res[]; };
-layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { vec4 w4[]; };
 
 layout(push_constant) uniform Params {
-    uint p0; // weight float offset ([648][81])
-    uint p1; // bias float offset
+    uint p0; // weight float offset ([81][648], vec4 aligned)
+    uint p1; // bias float offset (81 floats, vec4 aligned)
     uint p2; // N batch
     uint p3;
     uint p4;
@@ -28,9 +30,12 @@ void main() {
     if (idx >= pc.p2 * 81u) return;
     uint o = idx % 81u;
     uint n = idx / 81u;
-    float acc = w[pc.p1 + o];
-    for (uint k = 0u; k < 648u; ++k) {
-        acc += src[n * 648u + k] * w[pc.p0 + k * 81u + o];
+    uint sb = n * 162u;
+    uint wb = (pc.p0 >> 2) + o * 162u;
+    vec4 acc = vec4(0.0);
+    for (uint k = 0u; k < 162u; ++k) {
+        acc = fma(src4[sb + k], w4[wb + k], acc);
     }
-    dst[idx] = acc;
+    vec4 bv = w4[(pc.p1 >> 2) + (o >> 2)];
+    dst[idx] = acc.x + acc.y + acc.z + acc.w + bv[o & 3u];
 }

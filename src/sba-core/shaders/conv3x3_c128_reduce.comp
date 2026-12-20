@@ -1,0 +1,40 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Split-K reduction for the channels=128 3x3 conv (small batches, n <= 16):
+// sums the 9 tap partial slices of conv3x3_c128_splitk.comp, then applies
+// bias + optional residual add + optional ReLU and stores NHWC vec4.
+// One thread per output vec4 (mg * 32 + col_vec), 64 threads per workgroup.
+// Push constants: p0 = tap stride (vec4 units), p1 = bias float offset,
+// p2 = total output vec4 count (total_m * 32), p3 = flags, p4 = tap count (9).
+#version 460
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Part { vec4 part4[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { vec4 dst4[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { vec4 res4[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { vec4 w4[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // tap stride in vec4
+    uint p1; // bias float offset
+    uint p2; // total output vec4 count
+    uint p3; // flags: bit0 relu, bit1 residual add
+    uint p4; // tap count
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.p2) return;
+    vec4 acc = vec4(0.0);
+    for (uint t = 0u; t < pc.p4; ++t) acc += part4[t * pc.p0 + idx];
+    uint col = idx & 31u;
+    acc += w4[(pc.p1 >> 2) + col];
+    if ((pc.p3 & 2u) != 0u) acc += res4[idx];
+    if ((pc.p3 & 1u) != 0u) acc = max(acc, vec4(0.0));
+    dst4[idx] = acc;
+}

@@ -434,7 +434,7 @@ All three share one playout policy: the plain win/block heuristic kernel
 - [PyTorch](https://github.com/pytorch/pytorch) — neural networks for the AlphaZero trainer
 - [NumPy](https://github.com/numpy/numpy) — tensor utilities in the AlphaZero trainer
 - [safetensors](https://github.com/huggingface/safetensors) — the self-play record format, and the weight handoff to the Rust exe
-- [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind the self-play exe (wgpu/Vulkan backends)
+- [burn + cubecl](https://github.com/tracel-ai/burn) — the pure-Rust inference engine behind default self-play exe builds (wgpu/Vulkan backends; `--features vulkan` uses the native engine below)
 - and the Rust crates that keep the exe small: [ash](https://github.com/ash-rs/ash) (opt-in native Vulkan compute backend), [clap](https://github.com/clap-rs/clap), [rand/rand_distr](https://github.com/rust-random/rand), [serde_json](https://github.com/serde-rs/json), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### Algorithm sources

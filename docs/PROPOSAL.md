@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Proposal: Custom Native Inference Pipeline (Replacing `burn/wgpu`)
 
-Status: **Step 0–1 Implemented — Opt-in `--features vulkan`（[`docs/decisions.md`](decisions.md) D76）** — `weights.rs` 靜態折疊、`vulkan.rs` 單一 `CommandBuffer` + 內嵌預編譯 `.spv`（`ash 0.38`）已於 RX 7900 XTX 實測達標；Step 2（`VK_KHR_cooperative_matrix`）暫緩，預設 feature 維持 `wgpu`，`sba_selfplay`/`worker::spawn` 尚未切換。
+Status: **Step 0–1 Implemented — Opt-in `--features vulkan`（[`docs/decisions.md`](decisions.md) D76、D77）** — `weights.rs` 靜態折疊、`vulkan.rs` 單一 `CommandBuffer` + 內嵌預編譯 `.spv`（`ash 0.38`）已於 RX 7900 XTX 實測達標；Step 2（`VK_KHR_cooperative_matrix`）暫緩，預設 feature 維持 `wgpu`；`--features vulkan` 下 `sba_debug`、`bench_burn` 與 `sba_selfplay`（經 `worker::BatchNet`）皆走原生 Vulkan 引擎。
 
 > [!NOTE]
 > **Step 1 實測結果（RX 7900 XTX，`AZNet(9, 128, 5)`，無 CoopMat）**：
@@ -13,7 +13,7 @@ Status: **Step 0–1 Implemented — Opt-in `--features vulkan`（[`docs/decisio
 > - `batch=16`：**`0.86 ms`**（ROCm `1.51 ms`）；`batch=64`：**`1.49 ms`**（ROCm `2.02 ms`）；`batch=256`：**`4.72 ms`**（`wgpu` `35.38 ms`、ROCm `3.75 ms`）
 > - `search sims=100`：**`3.43 ms`**（`wgpu` `24.5 ms` / 舊基線 `123.97 ms`）；`search sims=800`：**`16.72 ms`**（`wgpu` `126.7 ms` / 舊基線 `372.51 ms`）
 > - 數值誤差：`test_infer_parity.py`（`9, 8, 1`, `batch=64`）`err_p = 9.31e-9`、`err_v = 1.27e-7`；真實 `(128, 5)` `softmax` ≤ `2.24e-8`、`value` ≤ `1.24e-6`（皆 `< 1e-5`）。
-> - 建置指令：`cargo build --release --features vulkan --bin bench_burn --bin sba_debug`（免 Vulkan SDK / `glslc`）。
+> - 建置指令：`cargo build --release -p sba-core --features vulkan --bin bench_burn --bin sba_debug --bin sba_selfplay`（免 Vulkan SDK / `glslc`）。
 
 ## 1. Why This Is Worth Doing / 動機
 

@@ -63,8 +63,12 @@ compute inference backend (D76, embedded `.spv`, no build-time Vulkan SDK /
 `glslc` needed), build with:
 
 ```bash
-cargo build --release -p sba-core --features vulkan --bin bench_burn --bin sba_debug
+cargo build --release -p sba-core --features vulkan --bin bench_burn --bin sba_debug --bin sba_selfplay
 ```
+
+With `--features vulkan`, `sba_selfplay` swaps the burn/wgpu model for the
+native Vulkan engine inside the same batching worker (`worker::BatchNet`,
+D77); the default build keeps burn/wgpu.
 
 CI enforces the same gates across Linux and Windows.
 
