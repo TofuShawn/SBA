@@ -12,11 +12,12 @@ import pytest  # noqa: E402
 try:
     pytest.importorskip("PySide6")
     from PySide6.QtCore import QEvent, Qt  # noqa: E402
-    from PySide6.QtGui import QMouseEvent  # noqa: E402
+    from PySide6.QtGui import QColor, QMouseEvent  # noqa: E402
     from PySide6.QtWidgets import QApplication  # noqa: E402
 except ImportError as exc:  # pragma: no cover - GL-less environments
     pytest.skip(f"PySide6/OpenGL stack unavailable: {exc}", allow_module_level=True)
 
+from ui import qtui  # noqa: E402
 from ui.qt_chart import Chart, ChartView, LineSeries, ScatterSeries, ValueAxis  # noqa: E402
 
 _QAPP = None
@@ -99,11 +100,47 @@ def test_chart_layout_reserves_rows_for_titles_and_labels():
     view.resize(340, 200)
     plot, geom = view._layout()
     # bottom: tick-label row + title row + gaps stay below the plot
-    assert 200 - plot.bottom() >= 5 + 2 * geom.label_h + 3
+    assert 200 - plot.bottom() >= 7 + 2 * geom.label_h + 3
     # left: rotated y title strip + widest y label stay left of the plot
     assert plot.left() >= 4 + geom.label_h + 4 + geom.metrics.horizontalAdvance("100") + 6
     # top: half a tick label fits above the plot so "100" is never clipped
     assert plot.top() >= geom.label_h / 2
+
+
+def test_chart_area_fill_tints_pixels_under_the_line():
+    """setAreaFill paints the gradient wash between the polyline and x axis."""
+    _qapp()
+    chart = Chart()
+    xs = ValueAxis()
+    xs.setRange(0, 10)
+    ys = ValueAxis()
+    ys.setRange(0, 100)
+    chart.addAxis(xs, Qt.AlignBottom)
+    chart.addAxis(ys, Qt.AlignLeft)
+    line = LineSeries()
+    line.append(0, 80)
+    line.append(10, 80)
+    chart.addSeries(line)
+    view = ChartView(chart)
+    view.resize(320, 200)
+    before = view.grab().toImage()
+    line.setAreaFill(True)
+    assert line.areaFill() is True
+    after = view.grab().toImage()
+    plot, _geom = view._layout()
+    probe = view._map_point(5, 60, plot)
+    px, py = int(probe.x()), int(probe.y())
+    assert before.pixelColor(px, py) != after.pixelColor(px, py)
+
+
+def test_scatter_circle_marker_paints_solid_dot():
+    _qapp()
+    view, _line, dot = _view()
+    dot.setMarkerShape(ScatterSeries.MarkerShapeCircle)
+    img = view.grab().toImage()
+    plot = view._plot_rect()
+    c = view._map_point(10, 62, plot)
+    assert img.pixelColor(int(round(c.x())), int(round(c.y()))) == QColor(qtui.PAL["hist_dot"])
 
 
 def test_chart_paints_series_and_axes():

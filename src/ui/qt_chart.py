@@ -18,7 +18,17 @@ import weakref
 from collections import namedtuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import QWidget
 
 from ui import qtui
@@ -48,6 +58,7 @@ class LineSeries(_Notifier):
         self._pen = QPen(QColor("#888888"))
         self._points_visible = False
         self._interactive = True
+        self._area_fill = False
 
     def setName(self, name):
         self._name = name
@@ -65,6 +76,14 @@ class LineSeries(_Notifier):
 
     def points(self):
         return list(self._points)
+
+    def setAreaFill(self, on):
+        """Fill the area between the polyline and the axis with a gradient."""
+        self._area_fill = bool(on)
+        self._notify()
+
+    def areaFill(self):
+        return self._area_fill
 
     def setPen(self, pen):
         self._pen = QPen(pen)
@@ -388,7 +407,7 @@ class ChartView(QWidget):
         left = 4.0 + ((lab_h + 4.0) if y_title else 0.0) + y_lab_w + 6.0
         top = max(6.0, lab_h / 2.0 + 4.0)
         right = max(10.0, last_w / 2.0 + 6.0)
-        bottom = 5.0 + lab_h + ((3.0 + lab_h) if x_title else 0.0) + 4.0
+        bottom = 7.0 + lab_h + ((3.0 + lab_h) if x_title else 0.0) + 4.0
         w, h = max(1, self.width()), max(1, self.height())
         left = min(left, max(0.0, w - right - 8.0))
         bottom = min(bottom, max(0.0, h - top - 8.0))
@@ -451,6 +470,8 @@ class ChartView(QWidget):
         p.end()
 
     def _paint_grid(self, p, plot):
+        """Horizontal hairlines at the inner y ticks + tiny ruler ticks on the
+        baseline: enough structure to read values without a full grid cage."""
         p.save()
         p.setClipRect(plot)
         x_axis, y_axis = self._x_axis(), self._y_axis()
@@ -459,17 +480,20 @@ class ChartView(QWidget):
             pen.setStyle(Qt.DashLine)
             p.setPen(pen)
             x0 = x_axis.min() if x_axis else 0.0
+            lo, hi = y_axis.min(), y_axis.max()
             for v in self._tick_values(y_axis):
+                if v <= lo or v >= hi:
+                    continue  # bottom is the baseline; top is open air
                 y = self._map_point(x0, v, plot).y()
                 p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
         if x_axis is not None:
-            pen = QPen(x_axis.gridLinePen())
-            pen.setStyle(Qt.DashLine)
-            p.setPen(pen)
+            tick = QColor(qtui.PAL["chart_axis"])
+            tick.setAlpha(105)
+            p.setPen(QPen(tick, 1))
             y0 = y_axis.min() if y_axis else 0.0
             for v in self._tick_values(x_axis):
                 x = self._map_point(v, y0, plot).x()
-                p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+                p.drawLine(QPointF(x, plot.bottom()), QPointF(x, plot.bottom() - 4.0))
         p.restore()
 
     def _paint_axes(self, p, plot, geom):
@@ -480,14 +504,12 @@ class ChartView(QWidget):
             p.drawLine(plot.bottomLeft(), plot.bottomRight())
             self._paint_x_labels(p, plot, x_axis, geom)
         if y_axis is not None:
-            p.setPen(QPen(y_axis.linePen()))
-            p.drawLine(plot.bottomLeft(), plot.topLeft())
             self._paint_y_labels(p, plot, y_axis, geom)
 
     def _paint_x_labels(self, p, plot, axis, geom):
         fm = geom.metrics
         p.setPen(QPen(axis.labelsColor()))
-        top = plot.bottom() + 5.0
+        top = plot.bottom() + 7.0
         for v in self._tick_values(axis):
             text = self._format_tick(axis, v)
             x = self._map_point(v, 0.0, plot).x()
@@ -526,10 +548,47 @@ class ChartView(QWidget):
         # 1px slack keeps a centred pen on y=0 / y=max from being half-clipped
         p.setClipRect(plot.adjusted(-1.0, -1.0, 1.0, 1.0))
         for series in self._chart.series():
+            if isinstance(series, LineSeries) and series.areaFill():
+                self._paint_area(p, plot, series)
+        for series in self._chart.series():
             if isinstance(series, LineSeries):
                 self._paint_line(p, plot, series)
-            elif isinstance(series, ScatterSeries):
+        p.restore()
+        # markers are centred on the data point; give them room to show in
+        # full when the point sits on 0% / 100%
+        p.save()
+        p.setClipRect(plot.adjusted(-14.0, -14.0, 14.0, 14.0))
+        for series in self._chart.series():
+            if isinstance(series, ScatterSeries):
                 self._paint_scatter(p, plot, series)
+        p.restore()
+
+    def _paint_area(self, p, plot, series):
+        pts = [self._map_point(x, y, plot) for x, y in series.points()]
+        if len(pts) < 2:
+            return
+        top = min(pt.y() for pt in pts)
+        if plot.bottom() - top < 1.0:
+            return
+        path = QPainterPath()
+        path.moveTo(pts[0])
+        for pt in pts[1:]:
+            path.lineTo(pt)
+        path.lineTo(pts[-1].x(), plot.bottom())
+        path.lineTo(pts[0].x(), plot.bottom())
+        path.closeSubpath()
+        base = QColor(qtui.PAL["x"])
+        top_color = QColor(base)
+        top_color.setAlpha(78)
+        bottom_color = QColor(base)
+        bottom_color.setAlpha(0)
+        grad = QLinearGradient(0.0, top, 0.0, plot.bottom())
+        grad.setColorAt(0.0, top_color)
+        grad.setColorAt(1.0, bottom_color)
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(grad))
+        p.drawPath(path)
         p.restore()
 
     def _paint_line(self, p, plot, series):
@@ -549,15 +608,24 @@ class ChartView(QWidget):
         if not border.isValid():
             border = color
         size = max(3.0, float(series.markerSize()))
-        p.setBrush(QBrush(color))
-        p.setPen(QPen(border, 1.0))
-        square = series.markerShape() == ScatterSeries.MarkerShapeRectangle
+        if series.markerShape() == ScatterSeries.MarkerShapeRectangle:
+            p.setBrush(QBrush(color))
+            p.setPen(QPen(border, 1.0))
+            for x, y in series.points():
+                pt = self._map_point(x, y, plot)
+                p.drawRect(QRectF(pt.x() - size / 2.0, pt.y() - size / 2.0, size, size))
+            return
+        halo = QColor(color)
+        halo.setAlpha(58)
+        rim = QColor(qtui.PAL["chart_base"])
         for x, y in series.points():
             pt = self._map_point(x, y, plot)
-            if square:
-                p.drawRect(QRectF(pt.x() - size / 2.0, pt.y() - size / 2.0, size, size))
-            else:
-                p.drawEllipse(pt, size / 2.0, size / 2.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(halo))
+            p.drawEllipse(pt, size * 0.72, size * 0.72)
+            p.setPen(QPen(rim, 1.6))
+            p.setBrush(QBrush(color))
+            p.drawEllipse(pt, size * 0.5, size * 0.5)
 
     # ------------------------------------------------------ hover / click
 
@@ -585,39 +653,56 @@ class ChartView(QWidget):
         if self._hover is None:
             return
         _, x, y, wp = self._hover
+        accent = QColor(qtui.PAL["hist_dot"])
         p.save()
         p.setClipRect(plot)
-        line_color = QColor(qtui.PAL["chart_axis"])
-        line_color.setAlpha(120)
-        p.setPen(QPen(line_color, 1, Qt.DashLine))
+        guide = QColor(qtui.PAL["chart_axis"])
+        guide.setAlpha(95)
+        p.setPen(QPen(guide, 1, Qt.DashLine))
         p.drawLine(QPointF(wp.x(), plot.top()), QPointF(wp.x(), plot.bottom()))
         p.restore()
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(qtui.PAL["hist_dot"]), 2))
-        p.drawEllipse(wp, 5.0, 5.0)
-        self._paint_tooltip(p, wp, self._hover_text(x, y), geom)
+        p.setPen(QPen(accent, 2))
+        p.drawEllipse(wp, 6.5, 6.5)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(accent))
+        p.drawEllipse(wp, 2.6, 2.6)
+        self._paint_tooltip(p, wp, self._hover_text(x, y), geom, plot)
 
-    def _paint_tooltip(self, p, anchor, text, geom):
+    def _paint_tooltip(self, p, anchor, text, geom, plot):
         if not text:
             return
         p.setFont(geom.font)
         fm = geom.metrics
-        w = fm.horizontalAdvance(text) + 12
-        h = geom.label_h + 6
-        x = anchor.x() + 10
-        if x + w > self.width() - 4:
-            x = anchor.x() - 10 - w
-        x = max(4.0, min(x, max(4.0, self.width() - 4.0 - w)))
-        y = anchor.y() - h - 8
-        if y < 4:
-            y = anchor.y() + 8
-        y = min(y, max(4.0, self.height() - 4.0 - h))
+        dot_r, pad_x, pad_y, gap = 3.0, 9.0, 5.0, 6.0
+        text_w = fm.horizontalAdvance(text)
+        w = pad_x + dot_r * 2 + gap + text_w + pad_x
+        h = geom.label_h + pad_y * 2
+        x = anchor.x() + 12.0
+        if x + w > plot.right() - 4.0:
+            x = anchor.x() - 12.0 - w
+        x = max(plot.left() + 4.0, min(x, plot.right() - 4.0 - w))
+        y = anchor.y() - h - 10.0
+        if y < plot.top() + 4.0:
+            y = anchor.y() + 10.0
+        y = max(plot.top() + 4.0, min(y, plot.bottom() - 4.0 - h))
         rect = QRectF(x, y, w, h)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(QColor(0, 0, 0, 46)))
+        p.drawRoundedRect(rect.translated(0.0, 2.0), 4.0, 4.0)
         p.setPen(QPen(QColor(qtui.PAL["chart_grid"]), 1))
         p.setBrush(QBrush(QColor(qtui.PAL["chart_base"])))
-        p.drawRoundedRect(rect, 3, 3)
+        p.drawRoundedRect(rect, 4.0, 4.0)
+        cy = rect.center().y()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(QColor(qtui.PAL["hist_dot"])))
+        p.drawEllipse(QPointF(x + pad_x + dot_r, cy), dot_r, dot_r)
         p.setPen(QPen(QColor(qtui.PAL["chart_axis"])))
-        p.drawText(rect, Qt.AlignCenter, text)
+        p.drawText(
+            QRectF(x + pad_x + dot_r * 2 + gap, y, text_w + 2.0, h),
+            Qt.AlignVCenter | Qt.AlignLeft,
+            text,
+        )
 
     def mouseMoveEvent(self, event):
         hit = self._nearest_point(event.position())

@@ -330,10 +330,11 @@ class GamePage(EndfieldPage):
         # Endfield look: one clean 2px line, no per-point markers (the dot
         # markers made the polyline read as "broken"), integer axis labels.
         self.hist_x_series.setPointsVisible(False)
+        self.hist_x_series.setAreaFill(True)
         self.hist_axis.setLabelFormat("%d")
         self.hist_axis_y.setLabelFormat("%d")
         self.hist_dot.setName(t("Current", "目前"))
-        self.hist_dot.setMarkerShape(ScatterSeries.MarkerShapeRectangle)
+        self.hist_dot.setMarkerShape(ScatterSeries.MarkerShapeCircle)
         self.hist_dot.setMarkerSize(10.0)
         self.hist_chart_view = FrostedChartView(self.hist_chart)
         self.hist_chart_view.setRenderHint(QPainter.Antialiasing)
@@ -350,7 +351,8 @@ class GamePage(EndfieldPage):
         switch has to hand them over again (apply_theme)."""
         self.hist_x_series.setColor(QColor(qtui.PAL["x"]))
         line_pen = QPen(QColor(qtui.PAL["x"]), 2)
-        line_pen.setCapStyle(Qt.FlatCap)
+        line_pen.setCapStyle(Qt.RoundCap)
+        line_pen.setJoinStyle(Qt.RoundJoin)
         self.hist_x_series.setPen(line_pen)
         ref_pen = QPen(QColor(qtui.PAL["chart_line"]))
         ref_pen.setStyle(Qt.DashLine)
