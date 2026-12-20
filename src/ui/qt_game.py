@@ -217,6 +217,10 @@ class GamePage(EndfieldPage):
             self.refresh()  # re-colors the status mark
             self._update_clock_chips()
 
+    def apply_chart_direction(self):
+        """Re-read [session] chart_direction (Settings combo applies live)."""
+        self.hist_x_series.setDirectionMode(qtui.chart_direction())
+
     @staticmethod
     def _tag_sheet():
         return (
@@ -332,6 +336,7 @@ class GamePage(EndfieldPage):
         self.hist_x_series.setPointsVisible(False)
         self.hist_x_series.setAreaFill(True)
         self.hist_x_series.setTurningPoints(True)
+        self.hist_x_series.setDirectionMode(qtui.chart_direction())
         self.hist_axis.setLabelFormat("%d")
         self.hist_axis_y.setLabelFormat("%d")
         self.hist_dot.setName(t("Current", "目前"))

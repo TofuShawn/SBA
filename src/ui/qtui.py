@@ -340,6 +340,8 @@ PALETTE = {
         "chart_axis": "#333333",
         "chart_grid": "#C6C8CC",
         "chart_minor": "#0D242424",
+        "chart_up": "#2E7D32",
+        "chart_down": "#C62828",
         "chart_line": "#8A8400",
         "hist_dot": "#8A8400",
         "hatch_base": "#ECEDEE",
@@ -397,6 +399,8 @@ PALETTE = {
         "chart_axis": "#C6C9CE",
         "chart_grid": "#35373C",
         "chart_minor": "#0CFFFFFF",
+        "chart_up": "#43C27E",
+        "chart_down": "#F0644C",
         "chart_line": "#585858",
         "hist_dot": "#FFFA00",
         "hatch_base": "#1D1D1D",
@@ -458,6 +462,8 @@ PALETTE = {
         "chart_axis": "#333A4D",
         "chart_grid": "#C3CEE3",
         "chart_minor": "#14002FA7",
+        "chart_up": "#1E8E5E",
+        "chart_down": "#C0392B",
         "chart_line": "#8A94AB",
         "hist_dot": "#002FA7",
         "hatch_base": "#F1F4FA",
@@ -550,6 +556,43 @@ def switchable_themes():
     if ACTIVE_THEME not in names:
         names.append(ACTIVE_THEME)
     return names
+
+
+# Win-rate chart slope colouring: off / theme tones / green up-red down.
+CHART_DIRECTION_MODES = ("none", "theme", "green_red")
+CHART_DIRECTION_DEFAULT = "theme"
+CHART_DIRECTION_LABELS = {
+    "none": ("Off (single colour)", "無標識（單色）"),
+    "theme": ("Theme tones (up X / down O)", "主題色（升 X 色／跌 O 色）"),
+    "green_red": ("Green up / Red down", "綠升紅跌"),
+}
+
+
+def chart_direction():
+    """The live chart slope-colour mode ([session] chart_direction)."""
+    mode = cfg_session("chart_direction", CHART_DIRECTION_DEFAULT)
+    return mode if mode in CHART_DIRECTION_MODES else CHART_DIRECTION_DEFAULT
+
+
+def refresh_chart_direction():
+    """Re-read the mode on every open widget that owns a win-rate chart."""
+    app = QApplication.instance()
+    if app is not None:
+        for w in app.allWidgets():
+            apply = getattr(w, "apply_chart_direction", None)
+            if apply is not None:
+                apply()
+
+
+def set_chart_direction(mode):
+    """Switch chart slope colouring live (Settings combo) and persist to
+    config.toml ([session] chart_direction)."""
+    if mode not in CHART_DIRECTION_MODES:
+        log.warning("set_chart_direction: unknown mode %r", mode)
+        return False
+    save_engine_config({"session": {"chart_direction": mode}})
+    refresh_chart_direction()
+    return True
 
 
 # ---------------------------------------------------------------------------

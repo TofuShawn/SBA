@@ -88,7 +88,12 @@ _CFG_DEFAULTS = {
         "workers": 8,
         "assistant_sims": 2000,  # AI assistant (Best Moves) search budget
     },
-    "session": {"mcts_budget": 800, "minimax_depth": 4, "theme": "DARK"},
+    "session": {
+        "mcts_budget": 800,
+        "minimax_depth": 4,
+        "theme": "DARK",
+        "chart_direction": "theme",  # none | theme | green_red
+    },
 }
 
 # Shared visit threshold for "best move" so the UI hint and the engine agree.

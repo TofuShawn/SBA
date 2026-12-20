@@ -366,8 +366,8 @@ class SettingsPage(EndfieldPage):
         lay.addLayout(head)
         hint = QLabel(
             t(
-                "The theme switches live and is saved to config.toml.",
-                "佈景主題即時切換，並保存到 config.toml。",
+                "Theme and chart slope colours switch live and are saved to config.toml.",
+                "佈景主題與曲線方向配色即時切換，並保存到 config.toml。",
             )
         )
         hint.setObjectName("muted")
@@ -382,10 +382,17 @@ class SettingsPage(EndfieldPage):
         self.theme_combo.activated.connect(self._on_theme_chosen)
         row.addWidget(self.theme_combo, 1)
         lay.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel(t("Chart slope", "曲線方向配色")))
+        self.chart_dir_combo = qtui._deck_combo()
+        self.chart_dir_combo.activated.connect(self._on_chart_dir_chosen)
+        row2.addWidget(self.chart_dir_combo, 1)
+        lay.addLayout(row2)
         self.az_model_label = QLabel(_az_model_status_text())
         self.az_model_label.setObjectName("muted")
         lay.addWidget(self.az_model_label)
         self.sync_theme_combo()
+        self.sync_chart_dir_combo()
         return card
 
     def sync_theme_combo(self):
@@ -401,6 +408,21 @@ class SettingsPage(EndfieldPage):
     def _on_theme_chosen(self, index):
         if not qtui.set_theme(self.theme_combo.itemData(index)):
             self.sync_theme_combo()  # refused: show the theme still active
+
+    def sync_chart_dir_combo(self):
+        """List the three slope-colouring modes with the live one selected."""
+        combo = self.chart_dir_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for mode in qtui.CHART_DIRECTION_MODES:
+            combo.addItem(t(*qtui.CHART_DIRECTION_LABELS[mode]), mode)
+        combo.setCurrentIndex(max(0, combo.findData(qtui.chart_direction())))
+        combo.blockSignals(False)
+
+    def _on_chart_dir_chosen(self, index):
+        mode = self.chart_dir_combo.itemData(index)
+        if not qtui.set_chart_direction(mode):
+            self.sync_chart_dir_combo()  # refused: show the live mode
 
     def _build_switch_panel(self):
         """Scrollable panel: one card per GROUPS deck. The numeric knobs
@@ -524,6 +546,7 @@ class SettingsPage(EndfieldPage):
 
     def refresh_values(self):
         self.sync_theme_combo()
+        self.sync_chart_dir_combo()
         for key, cb in self._checks.items():
             cb.setChecked(bool(cfg_engine(key, False)))
         self.workers_spin.setValue(int(cfg_engine("workers", 8)))
@@ -537,6 +560,7 @@ class SettingsPage(EndfieldPage):
     def _on_reset(self):
         save_engine_config()  # scalar defaults; hand-managed tables are kept
         self.refresh_values()
+        qtui.refresh_chart_direction()
         self.status_lbl.setText(t("Defaults restored", "已恢復預設"))
 
     def _collect(self):

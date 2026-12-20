@@ -96,6 +96,9 @@ class LineSeries(_Notifier):
         self._area_fill = False
         self._turn_points = False
         self._turn_swing = 15.0
+        self._direction_mode = "none"
+
+    DIRECTION_MODES = ("none", "theme", "green_red")
 
     def setName(self, name):
         self._name = name
@@ -121,6 +124,19 @@ class LineSeries(_Notifier):
 
     def areaFill(self):
         return self._area_fill
+
+    def setDirectionMode(self, mode):
+        """Slope colouring: 'none' (series pen), 'theme' (X rising / O
+        falling) or 'green_red' (``chart_up`` rising / ``chart_down``
+        falling)."""
+        mode = "none" if mode is None else str(mode)
+        if mode not in self.DIRECTION_MODES:
+            raise ValueError(f"unknown direction mode: {mode!r}")
+        self._direction_mode = mode
+        self._notify()
+
+    def directionMode(self):
+        return self._direction_mode
 
     def setTurningPoints(self, on, min_swing=15.0):
         """Mark confirmed peaks/valleys (reversals of at least min_swing %)."""
@@ -643,10 +659,51 @@ class ChartView(QWidget):
                 self._paint_scatter(p, plot, series)
         p.restore()
 
+    @staticmethod
+    def _direction_tones(mode):
+        """(up, down) colours for a slope-colouring mode, or None for the
+        single-tone 'none' mode."""
+        if mode == "theme":
+            return QColor(qtui.PAL["x"]), QColor(qtui.PAL["o"])
+        if mode == "green_red":
+            return QColor(qtui.PAL["chart_up"]), QColor(qtui.PAL["chart_down"])
+        return None
+
     def _paint_area(self, p, plot, series):
-        pts = [self._map_point(x, y, plot) for x, y in series.points()]
+        data = series.points()
+        pts = [self._map_point(x, y, plot) for x, y in data]
         if len(pts) < 2:
             return
+        tones = self._direction_tones(series.directionMode())
+        if tones is not None:
+            dirs = self._segment_dirs(data)
+            i = 0
+            n = len(dirs)
+            while i < n:
+                j = i
+                while j + 1 < n and dirs[j + 1] == dirs[i]:
+                    j += 1
+                self._fill_under(p, plot, pts[i : j + 2], tones[0 if dirs[i] > 0 else 1], 68)
+                i = j + 1
+            return
+        self._fill_under(p, plot, pts, QColor(qtui.PAL["x"]), 78)
+
+    @staticmethod
+    def _segment_dirs(data):
+        """Per-segment direction: 1 rising, -1 falling, flat carries the
+        previous leg (up before the first real move)."""
+        dirs = []
+        direction = 1
+        for i in range(len(data) - 1):
+            dy = data[i + 1][1] - data[i][1]
+            if dy > 1e-9:
+                direction = 1
+            elif dy < -1e-9:
+                direction = -1
+            dirs.append(direction)
+        return dirs
+
+    def _fill_under(self, p, plot, pts, base, alpha):
         top = min(pt.y() for pt in pts)
         if plot.bottom() - top < 1.0:
             return
@@ -657,9 +714,8 @@ class ChartView(QWidget):
         path.lineTo(pts[-1].x(), plot.bottom())
         path.lineTo(pts[0].x(), plot.bottom())
         path.closeSubpath()
-        base = QColor(qtui.PAL["x"])
         top_color = QColor(base)
-        top_color.setAlpha(78)
+        top_color.setAlpha(alpha)
         bottom_color = QColor(base)
         bottom_color.setAlpha(0)
         grad = QLinearGradient(0.0, top, 0.0, plot.bottom())
@@ -672,12 +728,24 @@ class ChartView(QWidget):
         p.restore()
 
     def _paint_line(self, p, plot, series):
-        pts = [self._map_point(x, y, plot) for x, y in series.points()]
-        p.setPen(QPen(series.pen()))
+        data = series.points()
+        pts = [self._map_point(x, y, plot) for x, y in data]
+        pen = QPen(series.pen())
         p.setBrush(Qt.NoBrush)
         if len(pts) >= 2:
-            p.drawPolyline(QPolygonF(pts))
+            tones = self._direction_tones(series.directionMode())
+            if tones is not None:
+                dirs = self._segment_dirs(data)
+                for i in range(len(pts) - 1):
+                    seg_pen = QPen(pen)
+                    seg_pen.setColor(tones[0 if dirs[i] > 0 else 1])
+                    p.setPen(seg_pen)
+                    p.drawLine(pts[i], pts[i + 1])
+            else:
+                p.setPen(pen)
+                p.drawPolyline(QPolygonF(pts))
         elif len(pts) == 1 and series.pointsVisible():
+            p.setPen(pen)
             p.drawEllipse(pts[0], 2.0, 2.0)
 
     def _paint_scatter(self, p, plot, series):

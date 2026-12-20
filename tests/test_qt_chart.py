@@ -240,6 +240,7 @@ def test_game_page_chart_tag_and_tooltip_follow_history():
     page.step_idx = 2
     page._render_history()
     assert page.hist_x_series.turningPointsEnabled() is True
+    assert page.hist_x_series.directionMode() == qtui.chart_direction()
     assert page.hist_chart_view.current() == (2.0, "02 · ○ (1,3)")
     tip = page._chart_tooltip(2, 100.0)
     assert tip.startswith("02 · ○ (1,3)\n")
@@ -248,6 +249,74 @@ def test_game_page_chart_tag_and_tooltip_follow_history():
     assert page._chart_tooltip(99, 50.0).splitlines()[0] == "99"
     page.deleteLater()
     _qapp().processEvents()
+
+
+def _best_color_distance(img, pt, target):
+    best = 10**9
+    for dx in range(-2, 3):
+        for dy in range(-2, 3):
+            c = img.pixelColor(int(round(pt.x())) + dx, int(round(pt.y())) + dy)
+            d = (
+                abs(c.red() - target.red())
+                + abs(c.green() - target.green())
+                + abs(c.blue() - target.blue())
+            )
+            best = min(best, d)
+    return best
+
+
+def test_chart_direction_modes_paint_theme_and_green_red():
+    """'none' keeps the series pen; 'theme' paints rising X / falling O;
+    'green_red' paints rising chart_up / falling chart_down (and the wash
+    follows the leg colour)."""
+    _qapp()
+    from PySide6.QtGui import QPen
+
+    chart = Chart()
+    xs = ValueAxis()
+    xs.setRange(0, 20)
+    ys = ValueAxis()
+    ys.setRange(0, 100)
+    chart.addAxis(xs, Qt.AlignBottom)
+    chart.addAxis(ys, Qt.AlignLeft)
+    line = LineSeries()
+    line.setPen(QPen(QColor("#888888"), 2))
+    for x, y in ((0, 20), (10, 80), (20, 20)):
+        line.append(x, y)
+    chart.addSeries(line)
+    view = ChartView(chart)
+    view.resize(360, 220)
+    plot = view._plot_rect()
+    up_pt = view._map_point(5, 50, plot)
+    down_pt = view._map_point(15, 50, plot)
+    assert line.directionMode() == "none"
+    plain = view.grab().toImage()
+    assert _best_color_distance(plain, up_pt, QColor("#888888")) < _best_color_distance(
+        plain, up_pt, QColor(qtui.PAL["x"])
+    )
+    assert _best_color_distance(plain, up_pt, QColor("#888888")) < _best_color_distance(
+        plain, up_pt, QColor(qtui.PAL["chart_up"])
+    )
+    for mode, up_key, down_key in (
+        ("theme", "x", "o"),
+        ("green_red", "chart_up", "chart_down"),
+    ):
+        line.setDirectionMode(mode)
+        assert line.directionMode() == mode
+        img = view.grab().toImage()
+        assert _best_color_distance(img, up_pt, QColor(qtui.PAL[up_key])) <= 90
+        assert _best_color_distance(img, down_pt, QColor(qtui.PAL[down_key])) <= 90
+    with pytest.raises(ValueError):
+        line.setDirectionMode("bogus")
+    line.setDirectionMode(None)
+    assert line.directionMode() == "none"
+
+
+def test_segment_directions_carry_over_flat_steps():
+    dirs = ChartView._segment_dirs(
+        [(0, 50.0), (1, 50.0), (2, 80.0), (3, 80.0), (4, 20.0), (5, 20.0), (6, 90.0)]
+    )
+    assert dirs == [1, 1, 1, -1, -1, 1]
 
 
 def test_chart_paints_series_and_axes():
