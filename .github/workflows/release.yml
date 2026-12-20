@@ -154,7 +154,6 @@ jobs:
           print('packed: generated start.bat + engines')
           PY
           fi
-          (cd dist && sha256sum "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
 
       # The report promises verbatim code quotes with file names and line
       # numbers. Both checks exit 1 on a mismatch, so a report that drifted
@@ -318,7 +317,6 @@ jobs:
               add_exec(tf, 'bin/sba_debug', 'bin/sba_debug')
           PY
           gzip -9 -n "$TAR"
-          (cd dist && sha256sum "$(basename "$TGZ")" > "$(basename "$TGZ").sha256")
 
       - uses: actions/upload-artifact@v7
         with:
