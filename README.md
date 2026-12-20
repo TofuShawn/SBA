@@ -58,9 +58,10 @@ analysis panel, and three play modes.
   toggle decides whether a rewound AI turn replays the recorded move or re-searches
 - **Desktop keyboard shortcuts (TUI parity)**: `b` revert, `p` pause/resume
   (CvC), `[`/`]` step through history, `1`-`9` flash a best move, the arrow
-  keys / `WASD` move the board cursor and `Space` plays its cell (after a
-  rewind the cursor sits on the next recorded move); a legend under the chart
-  always lists the keys
+  keys / `WASD` move the board cursor over every grid cell (occupied cells
+  are standable — only playing one is refused) and `Space` plays its cell
+  (after a rewind the cursor sits on the next recorded move); a legend under
+  the chart always lists the keys
 - **Headless pytest suite** (rules, engines, UI smoke, ABI contracts; size via
   `pytest tests --collect-only -q`)
 

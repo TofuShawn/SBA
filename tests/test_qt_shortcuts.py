@@ -85,14 +85,49 @@ def test_board_cursor_moves_on_grid_and_paints():
     apply_move(g, (0, 0))
     apply_move(g, (0, 4))  # next player is routed into macro 4
     w.set_game(g)
-    assert w.cursor is None  # previous cursor is not legal in the new position
+    assert w.cursor is None  # an int cursor is not a cell on the 9x9 grid
     w.reset_cursor((4, 4))
     assert w.cursor == (4, 4)
-    w.set_cursor((0, 1))  # not legal here: ignored
+    w.set_cursor((0, 1))  # any board cell is walkable, even outside legal moves
+    assert w.cursor == (0, 1) and w.cursor_move() is None
+    w.reset_cursor((4, 4))
     assert w.cursor == (4, 4)
     assert w.move_cursor(0, 1) and w.cursor == (4, 5)
     assert w.move_cursor(1, 0) and w.cursor == (4, 8)
-    assert w.move_cursor(0, 1) and w.cursor == (4, 8)  # right edge clamps
+    # steps continue across the 9x9 grid, including into the next chunk
+    assert w.move_cursor(0, 1) and w.cursor == (5, 6)
+    w.set_cursor((8, 8))  # bottom-right corner clamps at the board edge
+    assert w.move_cursor(0, 1) and w.cursor == (8, 8)
+    assert w.move_cursor(1, 0) and w.cursor == (8, 8)
+    w.set_cursor((0, 0))  # occupied cell can hold the cursor too
+    assert w.cursor == (0, 0) and w.cursor_move() is None
+    w.deleteLater()
+    _qapp().processEvents()
+
+
+def test_cursor_crosses_occupied_cells_but_cannot_play_them():
+    _qapp()
+    from core.game import NormalGame, apply_move
+    from ui import qtui
+
+    g = NormalGame()
+    apply_move(g, 0)  # X at 0
+    apply_move(g, 4)  # O at 4
+    w = qtui.BoardWidget()
+    w.resize(360, 360)
+    w.set_game(g)
+    w.reset_cursor()
+    assert w.cursor == 1 and w.cursor_move() == 1
+    assert w.move_cursor(1, 0) and w.cursor == 4  # onto the occupied centre
+    assert w.cursor_move() is None  # Space would refuse this cell
+    lit_occupied = w.grab().toImage()
+    w.set_cursor(None)
+    assert w.grab().toImage() != lit_occupied  # cursor still paints on it
+    w.set_cursor(4)
+    assert w.move_cursor(1, 0) and w.cursor == 7  # steps past it
+    assert w.cursor_move() == 7
+    assert w.move_cursor(0, -1) and w.cursor == 6
+    assert w.move_cursor(0, -1) and w.cursor == 6  # left edge clamps
     w.deleteLater()
     _qapp().processEvents()
 
@@ -130,21 +165,36 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
         _key(page, Qt.Key_Space)
         assert page.step_idx == 2 and s["moves"] == [0, 4]
 
-        # WASD walk the legal cells geometrically from the first legal cell
+        # WASD walk every grid cell (occupied cells included) — arrows too
         assert page.board.cursor == 1
         _key(page, Qt.Key_D)
         assert page.board.cursor == 2
         _key(page, Qt.Key_S)
         assert page.board.cursor == 5
         _key(page, Qt.Key_A)
-        assert page.board.cursor == 3
+        assert page.board.cursor == 4  # occupied centre is walkable
         _key(page, Qt.Key_W)
-        assert page.board.cursor == 3  # above cell 3 is the occupied cell 0
+        assert page.board.cursor == 1
+        _key(page, Qt.Key_A)
+        assert page.board.cursor == 0  # occupied corner is walkable too
         _key(page, Qt.Key_BracketLeft)
         _key(page, Qt.Key_BracketLeft)
         assert page.step_idx == 0 and page.board.cursor == 0
         _key(page, Qt.Key_Down)
-        assert page.board.cursor == 3  # arrow keys also move the cursor
+        assert page.board.cursor == 3  # arrow keys move the cursor too
+
+        # standing on occupied cell 4 refuses Space; stepping past it and
+        # pressing Space plays the legal cell 7
+        page.go_to_step(2)
+        page._reset_board_cursor()
+        _key(page, Qt.Key_S)
+        assert page.board.cursor == 4 and page.step_idx == 2
+        _key(page, Qt.Key_Space)
+        assert page.step_idx == 2 and s["moves"] == [0, 4]
+        _key(page, Qt.Key_S)
+        assert page.board.cursor == 7
+        _key(page, Qt.Key_Space)
+        assert page.step_idx == 3 and s["moves"] == [0, 4, 7]
     finally:
         page.close()
         page.deleteLater()

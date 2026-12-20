@@ -120,7 +120,7 @@ class BoardWidget(QWidget):
         self.game = game
         self.legal_order = list(game.legal_moves())
         self.legal = set(self.legal_order)
-        if self.cursor not in self.legal:
+        if self.cursor is not None and not self._valid_cell(self.cursor):
             self.cursor = None
         self.flash_cell = None
         self._stamp_cell = None  # a new position invalidates a running stamp
@@ -270,30 +270,53 @@ class BoardWidget(QWidget):
 
     # -- keyboard cursor ---------------------------------------------------
 
+    def _valid_cell(self, move):
+        """Any cell on the current board grid (occupied cells included)."""
+        if self.game is None:
+            return False
+        if isinstance(self.game, RustUltimateGame):
+            return (
+                isinstance(move, tuple)
+                and len(move) == 2
+                and all(isinstance(v, int) and not isinstance(v, bool) for v in move)
+                and all(0 <= v < 9 for v in move)
+            )
+        return isinstance(move, int) and not isinstance(move, bool) and 0 <= move < 9
+
     def set_cursor(self, move):
-        """Set the keyboard cursor (None clears); illegal moves are ignored."""
-        if move is not None and move not in self.legal:
+        """Set the keyboard cursor (None clears); off-board values are ignored.
+
+        The cursor may rest on an occupied or illegal cell — only playing it
+        is refused, so rows of stones never become walls to navigate around.
+        """
+        if move is not None and not self._valid_cell(move):
             return
         if self.cursor != move:
             self.cursor = move
             self.update()
 
     def reset_cursor(self, prefer=None):
-        """Place the cursor on `prefer` when legal, else the first legal cell."""
+        """Place the cursor on `prefer` when legal, else the first legal cell
+        (or the board's first cell when nothing is playable)."""
         if prefer is not None and prefer in self.legal:
             cursor = prefer
+        elif self.legal_order:
+            cursor = self.legal_order[0]
+        elif self.game is not None:
+            cursor = self._cell_move(0, 0)
         else:
-            cursor = self.legal_order[0] if self.legal_order else None
+            cursor = None
         if self.cursor != cursor:
             self.cursor = cursor
             self.update()
 
     def cursor_move(self):
-        """The move under the keyboard cursor, or None when it is absent."""
+        """The legal move under the keyboard cursor, or None when Space would
+        be refused (cursor absent, or on an occupied cell / closed chunk)."""
         return self.cursor if self.cursor in self.legal else None
 
     def _grid_cell(self, move):
-        """(row, col) of a move on the 3x3 (Normal) or 9x9 (Ultimate) grid."""
+        """(row, col) of a cell on the 3x3 (Normal) or 9x9 (Ultimate) grid."""
         if not isinstance(self.game, RustUltimateGame):
             return divmod(move, 3)
         m, i = move
@@ -301,29 +324,33 @@ class BoardWidget(QWidget):
         ir, ic = divmod(i, 3)
         return mr * 3 + ir, mc * 3 + ic
 
-    def move_cursor(self, dr, dc):
-        """Move the keyboard cursor one legal cell in a grid direction.
+    def _cell_move(self, row, col):
+        """Inverse of `_grid_cell`: the cell at (row, col) as a game move."""
+        if not isinstance(self.game, RustUltimateGame):
+            return row * 3 + col
+        m = (row // 3) * 3 + (col // 3)
+        i = (row % 3) * 3 + (col % 3)
+        return m, i
 
-        Picks the nearest legal cell in the requested direction on the shared
-        3x3 / 9x9 grid (so Ultimate moves across chunk borders naturally),
-        and materialises the cursor on the first legal cell if it was unset."""
-        if not self.legal_order or self.game is None:
+    def move_cursor(self, dr, dc):
+        """Step the keyboard cursor one grid cell (3x3 Normal / 9x9 Ultimate).
+
+        Moves over occupied cells too: every on-board cell is walkable, the
+        clamped edge simply stops at the border. Play refusal happens when the
+        cursor cell is not a legal move, not while navigating."""
+        if self.game is None:
             return False
-        cur = self.cursor if self.cursor in self.legal else self.legal_order[0]
+        n = 9 if isinstance(self.game, RustUltimateGame) else 3
+        if self._valid_cell(self.cursor):
+            cur = self.cursor
+        elif self.legal_order:
+            cur = self.legal_order[0]
+        else:
+            cur = self._cell_move(0, 0)
         row, col = self._grid_cell(cur)
-        best = None
-        best_dist = None
-        for move in self.legal_order:
-            r, c = self._grid_cell(move)
-            if dr and c == col and (r - row) * dr > 0:
-                dist = abs(r - row)
-            elif dc and r == row and (c - col) * dc > 0:
-                dist = abs(c - col)
-            else:
-                continue
-            if best_dist is None or dist < best_dist:
-                best, best_dist = move, dist
-        target = cur if best is None else best
+        row = max(0, min(n - 1, row + dr))
+        col = max(0, min(n - 1, col + dc))
+        target = self._cell_move(row, col)
         if self.cursor != target:
             self.cursor = target
             self.update()
@@ -373,7 +400,7 @@ class BoardWidget(QWidget):
             self._paint_ultimate(painter)
         else:
             self._paint_normal(painter)
-        if self.cursor in self.legal:
+        if self._valid_cell(self.cursor):
             self._paint_cursor(painter, cell, ox, oy)
 
     # -- shared helpers -----------------------------------------------------
