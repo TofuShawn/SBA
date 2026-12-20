@@ -730,7 +730,16 @@ class ChartView(QWidget):
     # ------------------------------------------------------ hover / click
 
     def _nearest_point(self, pos):
+        """Column scrub: the plotted step closest in x to the cursor, valid
+        anywhere inside the plot rect (the cursor's y is ignored, so the
+        pointer never has to sit on the polyline itself)."""
         plot = self._plot_rect()
+        if not plot.contains(pos):
+            return None
+        axis = self._x_axis()
+        lo, hi = (axis.min(), axis.max()) if axis is not None else (-1e18, 1e18)
+        if lo == hi:
+            return None
         best = None
         for series in self._chart.series():
             if not isinstance(series, (LineSeries, ScatterSeries)):
@@ -738,9 +747,11 @@ class ChartView(QWidget):
             if not series.interactive():
                 continue
             for x, y in series.points():
+                if not lo <= x <= hi:
+                    continue  # outside the current window / axis range
                 wp = self._map_point(x, y, plot)
-                d2 = (wp.x() - pos.x()) ** 2 + (wp.y() - pos.y()) ** 2
-                if d2 <= 14 * 14 and (best is None or d2 < best[0]):
+                d2 = (wp.x() - pos.x()) ** 2
+                if best is None or d2 < best[0]:
                     best = (d2, series, x, y, wp)
         return best
 

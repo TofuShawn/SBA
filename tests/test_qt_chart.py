@@ -11,7 +11,7 @@ import pytest  # noqa: E402
 
 try:
     pytest.importorskip("PySide6")
-    from PySide6.QtCore import QEvent, Qt  # noqa: E402
+    from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
     from PySide6.QtGui import QColor, QMouseEvent  # noqa: E402
     from PySide6.QtWidgets import QApplication  # noqa: E402
 except ImportError as exc:  # pragma: no cover - GL-less environments
@@ -143,6 +143,32 @@ def test_scatter_circle_marker_paints_solid_dot():
     assert img.pixelColor(int(round(c.x())), int(round(c.y()))) == QColor(qtui.PAL["hist_dot"])
 
 
+def test_chart_hover_scrubs_by_x_column_anywhere_in_plot():
+    """Hover/click read only the cursor's x inside the plot rect, not the
+    distance to the line."""
+    _qapp()
+    view, _line, _dot = _view()
+    plot = view._plot_rect()
+    target = view._map_point(10, 62, plot)
+    # cursor far above the point vertically, same x column
+    top = QPointF(target.x(), plot.top() + 2.0)
+    hit = view._nearest_point(top)
+    assert hit is not None and hit[2] == 10
+    view.mouseMoveEvent(_mouse(QEvent.MouseMove, top))
+    assert view._hover is not None and view._hover[1] == 10
+    clicked = []
+    view.point_clicked.connect(clicked.append)
+    view.mousePressEvent(_mouse(QEvent.MouseButtonPress, top, Qt.LeftButton, Qt.LeftButton))
+    assert clicked == [10]
+    # between two steps, whichever x column is closer wins
+    x5 = view._map_point(5, 0, plot).x()
+    assert view._nearest_point(QPointF(x5 - 1, plot.center().y()))[2] == 0
+    assert view._nearest_point(QPointF(x5 + 1, plot.center().y()))[2] == 10
+    # outside the plot frame nothing is picked
+    assert view._nearest_point(QPointF(plot.left() - 8, plot.center().y())) is None
+    assert view._nearest_point(QPointF(plot.center().x(), plot.bottom() + 12)) is None
+
+
 def test_series_turning_points_ignore_small_wiggles():
     line = LineSeries()
     line.setTurningPoints(True, min_swing=15.0)
@@ -210,6 +236,7 @@ def test_game_page_chart_tag_and_tooltip_follow_history():
     s["history"] = [(0.5, 0.0, 0.5), (0.6, 0.0, 0.4), (1.0, 0.0, 0.0)]
     page.session = s
     page.game = NormalGame()
+    s["game"] = page.game  # later theme switches call apply_theme -> refresh()
     page.step_idx = 2
     page._render_history()
     assert page.hist_x_series.turningPointsEnabled() is True
@@ -219,6 +246,8 @@ def test_game_page_chart_tag_and_tooltip_follow_history():
     assert "100%" in tip and "(+40)" in tip
     assert page._chart_tooltip(0, 50.0).startswith("00 · ")
     assert page._chart_tooltip(99, 50.0).splitlines()[0] == "99"
+    page.deleteLater()
+    _qapp().processEvents()
 
 
 def test_chart_paints_series_and_axes():
