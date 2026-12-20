@@ -143,6 +143,84 @@ def test_scatter_circle_marker_paints_solid_dot():
     assert img.pixelColor(int(round(c.x())), int(round(c.y()))) == QColor(qtui.PAL["hist_dot"])
 
 
+def test_series_turning_points_ignore_small_wiggles():
+    line = LineSeries()
+    line.setTurningPoints(True, min_swing=15.0)
+    for x, y in (
+        (0, 50),
+        (1, 100),
+        (2, 0),
+        (3, 95),  # peak 100 -> 95 below 0? no: rise 95 from 0 >= 15 -> min confirmed first
+        (4, 100),
+        (5, 90),  # 100 -> 90 is only 10: not a confirmed reversal
+        (6, 0),
+    ):
+        line.append(x, y)
+    turns = line.turningPoints()
+    assert turns == [
+        (1, 100.0, "max"),
+        (2, 0.0, "min"),
+        (4, 100.0, "max"),
+    ]  # the drop to 0 at x=6 is still the open leg, so not confirmed yet
+    assert line.turningPointsEnabled() is True
+    line.setTurningPoints(False)
+    assert line.turningPointsEnabled() is False
+    assert line.turningPoints() == []
+    assert line.turningPoints(min_swing=15.0)[0] == (1, 100.0, "max")
+
+
+def test_chart_current_marker_repaints_and_anchors_tag():
+    _qapp()
+    view, _line, _dot = _view()
+    before = view.grab().toImage()
+    calls = []
+    view.update = lambda *a, **k: calls.append(1)
+    view.set_current(10, "10 · ✕ B2 (1,2)")
+    assert view.current() == (10.0, "10 · ✕ B2 (1,2)")
+    assert calls == [1]
+    assert view._find_current_point(view._plot_rect()) is not None
+    mark = view.grab().toImage()
+    assert mark != before  # tag card + accent axis tick paint
+
+
+def test_chart_tooltip_draws_multiline_text():
+    _qapp()
+    view, _line, _dot = _view()
+    view.set_tooltip_formatter(lambda x, y: "10 · ✕ B2 (1,2)\nX win rate 62%  (+12)")
+    plot = view._plot_rect()
+    pos = view._map_point(10, 62, plot)
+    view.mouseMoveEvent(_mouse(QEvent.MouseMove, pos))
+    assert view._hover is not None
+    assert "\n" in view._hover_text(10, 62)
+    assert not view.grab().toImage().isNull()
+
+
+def test_game_page_chart_tag_and_tooltip_follow_history():
+    """The live step tag / hover card reuse the history row text and add the
+    per-move win-rate delta (so a move that flips the eval is readable)."""
+    _qapp()
+    from core.game import NormalGame
+    from session.SBA import new_session
+
+    page = qtui.GamePage()
+    s = new_session()
+    s["game_type"] = "normal"
+    s["mode"] = "pvp"
+    s["moves"] = [4, 2]
+    s["history"] = [(0.5, 0.0, 0.5), (0.6, 0.0, 0.4), (1.0, 0.0, 0.0)]
+    page.session = s
+    page.game = NormalGame()
+    page.step_idx = 2
+    page._render_history()
+    assert page.hist_x_series.turningPointsEnabled() is True
+    assert page.hist_chart_view.current() == (2.0, "02 · ○ (1,3)")
+    tip = page._chart_tooltip(2, 100.0)
+    assert tip.startswith("02 · ○ (1,3)\n")
+    assert "100%" in tip and "(+40)" in tip
+    assert page._chart_tooltip(0, 50.0).startswith("00 · ")
+    assert page._chart_tooltip(99, 50.0).splitlines()[0] == "99"
+
+
 def test_chart_paints_series_and_axes():
     _qapp()
     view, _line, _dot = _view()

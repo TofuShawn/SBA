@@ -38,6 +38,41 @@ from ui import qtui
 _Geom = namedtuple("_Geom", "font metrics label_h x_title y_title")
 
 
+def _zigzag(points, min_swing):
+    """Confirmed turning points of a polyline ``(x, y)`` with a minimum swing.
+
+    A peak/valley is only confirmed once the curve reverses by at least
+    ``min_swing`` in y from that extreme; smaller wiggles are treated as noise
+    and never reported. Returns ``[(x, y, "max" | "min"), ...]``.
+    """
+    if len(points) < 3:
+        return []
+    wait = max(1e-9, float(min_swing))
+    turns = []
+    direction = 0  # 0 = no leg yet, 1 = up (looking for a peak), -1 = down
+    cand = 0
+    for i in range(1, len(points)):
+        y = points[i][1]
+        cy = points[cand][1]
+        if direction == 0:
+            if abs(y - cy) < wait:
+                continue
+            direction = 1 if y > cy else -1
+            cand = i
+            continue
+        up = direction > 0
+        still_extending = y > cy if up else y < cy
+        if still_extending:
+            cand = i
+            continue
+        swing = cy - y if up else y - cy
+        if swing >= wait:
+            turns.append((points[cand][0], cy, "max" if up else "min"))
+            direction = -direction
+            cand = i
+    return turns
+
+
 class _Notifier:
     """Lets a series/axis tell its chart that it changed."""
 
@@ -59,6 +94,8 @@ class LineSeries(_Notifier):
         self._points_visible = False
         self._interactive = True
         self._area_fill = False
+        self._turn_points = False
+        self._turn_swing = 15.0
 
     def setName(self, name):
         self._name = name
@@ -84,6 +121,22 @@ class LineSeries(_Notifier):
 
     def areaFill(self):
         return self._area_fill
+
+    def setTurningPoints(self, on, min_swing=15.0):
+        """Mark confirmed peaks/valleys (reversals of at least min_swing %)."""
+        self._turn_points = bool(on)
+        self._turn_swing = float(min_swing)
+        self._notify()
+
+    def turningPointsEnabled(self):
+        return self._turn_points
+
+    def turningPoints(self, min_swing=None):
+        """Confirmed turning points of the current points: [(x, y, kind)]."""
+        if not self._turn_points and min_swing is None:
+            return []
+        swing = self._turn_swing if min_swing is None else float(min_swing)
+        return _zigzag(self._points, swing)
 
     def setPen(self, pen):
         self._pen = QPen(pen)
@@ -342,6 +395,8 @@ class ChartView(QWidget):
         self._background_brush = None
         self._hover = None
         self._tooltip_formatter = None
+        self._current_x = None
+        self._current_label = ""
         self._font_key = None
         self._label_font = QFont(self.font())
         self._fm = QFontMetrics(self._label_font)
@@ -360,6 +415,16 @@ class ChartView(QWidget):
 
     def set_tooltip_formatter(self, formatter):
         self._tooltip_formatter = formatter
+
+    def set_current(self, x, label=""):
+        """Mark the live step: accent tick on the axis, accent tick label when
+        it lands on one, and a persistent tag anchored to its point."""
+        self._current_x = None if x is None else float(x)
+        self._current_label = label or ""
+        self.update()
+
+    def current(self):
+        return self._current_x, self._current_label
 
     def viewport(self):
         """QGraphicsView-compatible accessor: callers use .update()/.width()."""
@@ -466,6 +531,7 @@ class ChartView(QWidget):
         self._paint_grid(p, plot)
         self._paint_axes(p, plot, geom)
         self._paint_series(p, plot)
+        self._paint_current(p, plot, geom)
         self._paint_hover(p, plot, geom)
         p.end()
 
@@ -503,18 +569,24 @@ class ChartView(QWidget):
             p.setPen(QPen(x_axis.linePen()))
             p.drawLine(plot.bottomLeft(), plot.bottomRight())
             self._paint_x_labels(p, plot, x_axis, geom)
+            if self._current_x is not None and x_axis.min() <= self._current_x <= x_axis.max():
+                cx = self._map_point(self._current_x, 0.0, plot).x()
+                p.setPen(QPen(QColor(qtui.PAL["hist_dot"]), 2))
+                p.drawLine(QPointF(cx, plot.bottom()), QPointF(cx, plot.bottom() + 5.0))
         if y_axis is not None:
             self._paint_y_labels(p, plot, y_axis, geom)
 
     def _paint_x_labels(self, p, plot, axis, geom):
         fm = geom.metrics
-        p.setPen(QPen(axis.labelsColor()))
+        accent = QColor(qtui.PAL["hist_dot"])
         top = plot.bottom() + 7.0
         for v in self._tick_values(axis):
             text = self._format_tick(axis, v)
             x = self._map_point(v, 0.0, plot).x()
             w = fm.horizontalAdvance(text)
             rect = QRectF(x - w / 2.0, top, w, geom.label_h)
+            is_current = self._current_x is not None and abs(v - self._current_x) < 1e-6
+            p.setPen(QPen(accent if is_current else axis.labelsColor()))
             p.drawText(rect, Qt.AlignHCenter | Qt.AlignVCenter, text)
         if geom.x_title:
             p.setPen(QPen(axis.titleBrush().color()))
@@ -553,6 +625,14 @@ class ChartView(QWidget):
         for series in self._chart.series():
             if isinstance(series, LineSeries):
                 self._paint_line(p, plot, series)
+        p.restore()
+        # turning-point diamonds sit on the stroke, so they get a little
+        # slack above/below the plot (0% and 100% turns stay whole)
+        p.save()
+        p.setClipRect(plot.adjusted(-6.0, -6.0, 6.0, 6.0))
+        for series in self._chart.series():
+            if isinstance(series, LineSeries) and series.turningPointsEnabled():
+                self._paint_turning(p, plot, series)
         p.restore()
         # markers are centred on the data point; give them room to show in
         # full when the point sits on 0% / 100%
@@ -627,6 +707,26 @@ class ChartView(QWidget):
             p.setBrush(QBrush(color))
             p.drawEllipse(pt, size * 0.5, size * 0.5)
 
+    def _paint_turning(self, p, plot, series):
+        ink = QColor(qtui.PAL["chart_axis"])
+        ink.setAlpha(195)
+        fill = QColor(qtui.PAL["chart_base"])
+        p.setPen(QPen(ink, 1.3))
+        p.setBrush(QBrush(fill))
+        r = 4.0
+        for x, y, _kind in series.turningPoints():
+            pt = self._map_point(x, y, plot)
+            p.drawPolygon(
+                QPolygonF(
+                    [
+                        QPointF(pt.x(), pt.y() - r),
+                        QPointF(pt.x() + r, pt.y()),
+                        QPointF(pt.x(), pt.y() + r),
+                        QPointF(pt.x() - r, pt.y()),
+                    ]
+                )
+            )
+
     # ------------------------------------------------------ hover / click
 
     def _nearest_point(self, pos):
@@ -669,40 +769,78 @@ class ChartView(QWidget):
         p.drawEllipse(wp, 2.6, 2.6)
         self._paint_tooltip(p, wp, self._hover_text(x, y), geom, plot)
 
-    def _paint_tooltip(self, p, anchor, text, geom, plot):
+    def _find_current_point(self, plot):
+        if self._current_x is None:
+            return None
+        cx = self._current_x
+        for cls in (ScatterSeries, LineSeries):
+            for series in self._chart.series():
+                if not isinstance(series, cls):
+                    continue
+                for x, y in series.points():
+                    if abs(x - cx) < 0.01:
+                        return self._map_point(x, y, plot)
+        return None
+
+    def _paint_current(self, p, plot, geom):
+        if self._current_x is None or not self._current_label:
+            return
+        if self._hover is not None:
+            return  # the hover card owns the overlay while pointing at data
+        anchor = self._find_current_point(plot)
+        if anchor is None:
+            return
+        self._draw_card(p, plot, geom, anchor, self._current_label, border_accent=True)
+
+    def _draw_card(self, p, plot, geom, anchor, text, border_accent=False):
+        """Rounded info card (persistent current tag or hover tooltip)."""
         if not text:
             return
         p.setFont(geom.font)
         fm = geom.metrics
-        dot_r, pad_x, pad_y, gap = 3.0, 9.0, 5.0, 6.0
-        text_w = fm.horizontalAdvance(text)
+        dot_r, pad_x, pad_y, gap, line_gap = 3.0, 9.0, 5.0, 6.0, 1.0
+        lines = text.split("\n")
+        line_h = fm.height()
+        text_w = max(fm.horizontalAdvance(line) for line in lines)
         w = pad_x + dot_r * 2 + gap + text_w + pad_x
-        h = geom.label_h + pad_y * 2
+        h = pad_y * 2 + line_h * len(lines) + line_gap * (len(lines) - 1)
         x = anchor.x() + 12.0
         if x + w > plot.right() - 4.0:
             x = anchor.x() - 12.0 - w
-        x = max(plot.left() + 4.0, min(x, plot.right() - 4.0 - w))
+        x = max(plot.left() + 4.0, min(x, max(plot.left() + 4.0, plot.right() - 4.0 - w)))
         y = anchor.y() - h - 10.0
         if y < plot.top() + 4.0:
             y = anchor.y() + 10.0
-        y = max(plot.top() + 4.0, min(y, plot.bottom() - 4.0 - h))
+        y = max(plot.top() + 4.0, min(y, max(plot.top() + 4.0, plot.bottom() - 4.0 - h)))
         rect = QRectF(x, y, w, h)
+        accent = QColor(qtui.PAL["hist_dot"])
         p.setPen(Qt.NoPen)
         p.setBrush(QBrush(QColor(0, 0, 0, 46)))
         p.drawRoundedRect(rect.translated(0.0, 2.0), 4.0, 4.0)
-        p.setPen(QPen(QColor(qtui.PAL["chart_grid"]), 1))
+        if border_accent:
+            edge = QColor(accent)
+            edge.setAlpha(190)
+        else:
+            edge = QColor(qtui.PAL["chart_grid"])
+        p.setPen(QPen(edge, 1))
         p.setBrush(QBrush(QColor(qtui.PAL["chart_base"])))
         p.drawRoundedRect(rect, 4.0, 4.0)
-        cy = rect.center().y()
+        cy = y + pad_y + line_h / 2.0
         p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(QColor(qtui.PAL["hist_dot"])))
+        p.setBrush(QBrush(accent))
         p.drawEllipse(QPointF(x + pad_x + dot_r, cy), dot_r, dot_r)
         p.setPen(QPen(QColor(qtui.PAL["chart_axis"])))
-        p.drawText(
-            QRectF(x + pad_x + dot_r * 2 + gap, y, text_w + 2.0, h),
-            Qt.AlignVCenter | Qt.AlignLeft,
-            text,
-        )
+        tx = x + pad_x + dot_r * 2 + gap
+        for i, line in enumerate(lines):
+            ly = y + pad_y + i * (line_h + line_gap)
+            p.drawText(
+                QRectF(tx, ly, text_w + 2.0, line_h),
+                Qt.AlignVCenter | Qt.AlignLeft,
+                line,
+            )
+
+    def _paint_tooltip(self, p, anchor, text, geom, plot):
+        self._draw_card(p, plot, geom, anchor, text)
 
     def mouseMoveEvent(self, event):
         hit = self._nearest_point(event.position())

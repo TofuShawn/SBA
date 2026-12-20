@@ -331,6 +331,7 @@ class GamePage(EndfieldPage):
         # markers made the polyline read as "broken"), integer axis labels.
         self.hist_x_series.setPointsVisible(False)
         self.hist_x_series.setAreaFill(True)
+        self.hist_x_series.setTurningPoints(True)
         self.hist_axis.setLabelFormat("%d")
         self.hist_axis_y.setLabelFormat("%d")
         self.hist_dot.setName(t("Current", "目前"))
@@ -340,9 +341,7 @@ class GamePage(EndfieldPage):
         self.hist_chart_view.setRenderHint(QPainter.Antialiasing)
         self.hist_chart_view.setMinimumHeight(200)
         self.hist_chart_view.setBackgroundBrush(Qt.NoBrush)
-        self.hist_chart_view.set_tooltip_formatter(
-            lambda x, y: f"{t('Step', '步')} {int(round(x))} · {y:.0f}%"
-        )
+        self.hist_chart_view.set_tooltip_formatter(self._chart_tooltip)
         self.hist_chart_view.point_clicked.connect(self.on_chart_point_clicked)
         return self.hist_chart_view
 
@@ -702,6 +701,37 @@ class GamePage(EndfieldPage):
             self.hist_list.addItem(self._hist_item(k, mv))
         self.hist_list.setCurrentRow(self.step_idx)
         self.hist_list.blockSignals(False)
+        k = self.step_idx
+        mv = moves[k - 1] if 1 <= k <= len(moves) else None
+        self.hist_chart_view.set_current(
+            k if history else None,
+            self._hist_row_text(k, mv) if history else "",
+        )
+
+    def _chart_tooltip(self, x, y):
+        """Hover card: the step's move + X win rate and its change vs the
+        previous step (a move that flipped 50% to 0% reads '(-50)')."""
+        k = int(round(x))
+        s = self.session or {}
+        moves = s.get("moves", [])
+        history = s.get("history", [])
+        if k == 0:
+            row = self._hist_row_text(0, None)
+        elif 1 <= k <= len(moves):
+            row = self._hist_row_text(k, moves[k - 1])
+        else:
+            row = f"{k:02d}"
+        val = float(y)
+        if 0 <= k < len(history) and history[k] is not None:
+            val = history[k][0] * 100.0
+        delta = ""
+        if k > 0 and k < len(history):
+            prev, cur = history[k - 1], history[k]
+            if prev is not None and cur is not None:
+                d = (cur[0] - prev[0]) * 100.0
+                if abs(d) >= 0.5:
+                    delta = f"  ({d:+.0f})"
+        return f"{row}\n{t('X win rate', 'X 勝率')} {val:.0f}%{delta}"
 
     def _chart_fit_all(self):
         """Game over: compress the whole recorded curve into view (the user's
@@ -728,14 +758,17 @@ class GamePage(EndfieldPage):
         tmin, tmax = self._chart_to
         self.hist_axis.setRange(fmin + (tmin - fmin) * t, fmax + (tmax - fmax) * t)
 
+    def _hist_row_text(self, k, mv):
+        """History row label: '07 · ✕ B2 (1,2)' — shared by the list, the
+        live-step tag on the chart and the hover card."""
+        if mv is None:
+            return f"{k:02d} · {t('start', '開局')}"
+        side = "✕" if (k - 1) % 2 == 0 else "○"
+        return f"{k:02d} · {side} {move_text(mv)}"
+
     def _hist_item(self, k, mv):
         """History card row: '07 · ✕ B2 (1,2)'; data carries the step index."""
-        if mv is None:
-            text = f"{k:02d} · {t('start', '開局')}"
-        else:
-            side = "✕" if (k - 1) % 2 == 0 else "○"
-            text = f"{k:02d} · {side} {move_text(mv)}"
-        item = QListWidgetItem(text)
+        item = QListWidgetItem(self._hist_row_text(k, mv))
         item.setData(Qt.UserRole, k)
         return item
 
