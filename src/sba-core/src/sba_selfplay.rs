@@ -7,9 +7,9 @@
 //! Stream: start -> (game_done|batch_stats)* -> (error -> nonzero exit | clean exit).
 //! Exit codes: 0 ok, 2 bad --game-type, 3 weights failure, 4 game/record/runtime failure.
 //! RAW LOGITS contract: the worker replies with raw logits; softmax is in search.
-//! Backend: burn/wgpu by default; the opt-in `vulkan` feature swaps the model
-//! for the native Vulkan engine (`sba_core::vulkan::VulkanNet`, D77) inside the
-//! same batching worker — same events, same seeded determinism.
+//! Backend: native Vulkan (`sba_core::vulkan::VulkanNet`, D77) is enabled by
+//! default inside the same batching worker; `--no-default-features --features
+//! cpu` (or `wgpu`) switches to burn — same events, same seeded determinism.
 
 use clap::{ArgAction, Parser, ValueEnum};
 use rand::SeedableRng;

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Phase-A spike: inference parity + timing vs the torch baselines (DML 1.92 ms,
-//! HIP 2.84 ms, CPU 27 ms per batch-256 forward). With the default features this
-//! drives burn/wgpu (or burn/candle); with `--features vulkan` it drives the
-//! native Vulkan compute backend instead (`--dump-out` / parity contract is
-//! identical: softmax(policy) `[n, 81]` + tanh value `[n]` raw f32 LE).
+//! HIP 2.84 ms, CPU 27 ms per batch-256 forward). With the default features
+//! (`vulkan` enabled) this drives the native Vulkan compute backend; without
+//! `vulkan` it drives burn/wgpu or burn/candle (`--dump-out` / parity contract
+//! is identical: softmax(policy) `[n, 81]` + tanh value `[n]` raw f32 LE).
 //! Usage: bench_burn <aznet.safetensors> <spike_input.bin> [<spike_policy.bin>
 //! <spike_value.bin>] [--dump-out PREFIX]. The batch size derives from the input
 //! length.

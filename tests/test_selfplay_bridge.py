@@ -407,6 +407,8 @@ def test_find_exe_probe_priority(tmp_path, monkeypatch):
         f"{rel}/release/sba_selfplay",  # no-.exe spelling: CI Linux cpu build
         f"{rel}/debug/sba_selfplay.exe",
         f"{rel}/debug/sba_selfplay",
+        "bin/sba_selfplay.exe",  # prebuilt release package fallback
+        "bin/sba_selfplay",
     ]
     paths = []
     for relp in order:

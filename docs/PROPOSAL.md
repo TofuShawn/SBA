@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Proposal: Custom Native Inference Pipeline (Replacing `burn/wgpu`)
 
-Status: **Step 0–1 Implemented — Opt-in `--features vulkan`（[`docs/decisions.md`](decisions.md) D76、D77）** — `weights.rs` 靜態折疊、`vulkan.rs` 單一 `CommandBuffer` + 內嵌預編譯 `.spv`（`ash 0.38`）已於 RX 7900 XTX 實測達標；Step 2（`VK_KHR_cooperative_matrix`）暫緩，預設 feature 維持 `wgpu`；`--features vulkan` 下 `sba_debug`、`bench_burn` 與 `sba_selfplay`（經 `worker::BatchNet`）皆走原生 Vulkan 引擎。
+Status: **Step 0–1 Implemented — Default `vulkan` feature（[`docs/decisions.md`](decisions.md) D76–D78）** — `weights.rs` 靜態折疊、`vulkan.rs` 單一 `CommandBuffer` + 內嵌預編譯 `.spv`（`ash 0.38`）已於 RX 7900 XTX 實測達標；Step 2（`VK_KHR_cooperative_matrix`）暫緩；`default = ["wgpu", "vulkan"]`，`sba_debug`、`bench_burn` 與 `sba_selfplay`（經 `worker::BatchNet`）預設皆走原生 Vulkan 引擎（`--no-default-features --features cpu` 維持零 `ash`/Vulkan）。
 
 > [!NOTE]
 > **Step 1 實測結果（RX 7900 XTX，`AZNet(9, 128, 5)`，無 CoopMat）**：

@@ -387,8 +387,8 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 - [PyTorch](https://github.com/pytorch/pytorch) — AlphaZero 的神經網路
 - [NumPy](https://github.com/numpy/numpy) — AlphaZero 訓練用的陣列工具
 - [safetensors](https://github.com/huggingface/safetensors) — 自對弈記錄格式，以及交給 Rust exe 的權重交接格式
-- [burn + cubecl](https://github.com/tracel-ai/burn) — 自對弈 exe 背後的純 Rust 推論引擎（wgpu/Vulkan 後端）
-- 以及讓 exe 保持精簡的 Rust crate：[ash](https://github.com/ash-rs/ash)（選用原生 Vulkan 推論後端）、[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
+- [burn + cubecl](https://github.com/tracel-ai/burn) — 自對弈 exe 在 burn/cpu/wgpu 建置下的純 Rust 推論引擎（預設建置改走下方的原生 Vulkan 引擎）
+- 以及讓 exe 保持精簡的 Rust crate：[ash](https://github.com/ash-rs/ash)（預設原生 Vulkan 推論後端）、[clap](https://github.com/clap-rs/clap)、[rand/rand_distr](https://github.com/rust-random/rand)、[serde_json](https://github.com/serde-rs/json)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
 
 ### 算法出處
 

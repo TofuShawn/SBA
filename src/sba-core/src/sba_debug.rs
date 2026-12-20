@@ -66,8 +66,8 @@ type Eval = worker::DirectEvaluator<DefaultBackend>;
 type Eval = sba_core::vulkan::VulkanEvaluator;
 
 /// Load the model into the single-caller direct evaluator (no 2 ms bucket
-/// wait, no 1->16 padding): Vulkan when built with `--features vulkan`, the
-/// default burn backend otherwise.
+/// wait, no 1->16 padding): native Vulkan by default, or the selected burn
+/// backend when built without `vulkan`.
 fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize), String> {
     let bytes = std::fs::read(weights)
         .map_err(|e| format!("cannot read weights {}: {e}", weights.display()))?;
