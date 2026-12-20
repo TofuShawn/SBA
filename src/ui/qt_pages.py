@@ -45,12 +45,13 @@ _NN_MEASURED = None
 
 def _az_model_status_text():
     """One-line readout of the active Ultimate AlphaZero weights + engine."""
+    label = t("AlphaZero model", "AlphaZero 模型")
     info = alphazero_model_label("ultimate")
     if info is None:
-        return t("AlphaZero model: none installed", "AlphaZero 模型：尚未安裝")
+        return f"{label}: {t('none installed', '尚未安裝')}"
     engine = alphazero_engine_label("ultimate")
     suffix = f" · {engine}" if engine else ""
-    return t(f"AlphaZero model: {info}{suffix}", f"AlphaZero 模型：{info}{suffix}")
+    return f"{label}: {info}{suffix}"
 
 
 def _engine_eyebrow_text():
@@ -354,6 +355,9 @@ class SettingsPage(EndfieldPage):
         (
             "C ENGINE BACKENDS",
             "C 引擎後端",
+            "Which algorithms use the native C implementation. Turning off c_mcts "
+            "disables the MCTS family on Ultimate; turning off c_minimax disables "
+            "Minimax / Minimax Pro (no Python fallback).",
             "哪些演算法走原生 C 實作。關閉 c_mcts 後 MCTS 家族在 Ultimate 停用；"
             "關閉 c_minimax 後 Minimax／Minimax Pro 停用（無 Python 回退）。",
             ["c_mcts", "c_minimax", "c_rollout_pattern"],
@@ -361,6 +365,9 @@ class SettingsPage(EndfieldPage):
         (
             "MCTS SEARCH",
             "MCTS 搜尋行為",
+            "Affects the C tree-search strategy and playing strength — the C engine "
+            "is the only backend. Multithreaded = C root parallelization (thread count "
+            "capped by workers).",
             "影響 C 樹搜尋策略與棋力——C 引擎是唯一後端。"
             "多執行緒 = C 樹根節點並行（threads 上限由 workers 決定）。",
             ["rollout_heuristic", "tree_reuse", "dynamic_uct", "multithreaded"],
@@ -368,12 +375,14 @@ class SettingsPage(EndfieldPage):
         (
             "SEARCH AIDS",
             "搜尋輔助結構",
+            "Opening book, endgame tablebase and symmetry reduction.",
             "開局書、殘局表與對稱性歸約。",
             ["opening_book", "micro_tablebase", "symmetry"],
         ),
         (
             "MINIMAX PRUNING",
             "MINIMAX PRO 剪枝",
+            "Only affects search acceleration for the Minimax Pro engine.",
             "僅影響 Minimax Pro 引擎的搜尋加速。",
             ["use_lmr", "use_killers", "use_aspiration", "use_eval_ordering"],
         ),
@@ -386,16 +395,18 @@ class SettingsPage(EndfieldPage):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
+        root.setContentsMargins(16, 8, 16, 12)
+        root.setSpacing(10)
         root.addWidget(qtui.make_stripe())
         top = QHBoxLayout()
         title = QLabel("Settings — 設定")
         title.setObjectName("title")
         top.addWidget(title)
         top.addStretch(1)
-        back = _deck_button(t("Back to Menu", "返回選單"))
-        back.setObjectName("ghost")
-        back.clicked.connect(self.back_requested.emit)
-        top.addWidget(back)
+        self.back_btn = _deck_button(t("Back to Menu", "返回選單"))
+        self.back_btn.setObjectName("ghost")
+        self.back_btn.clicked.connect(self.back_requested.emit)
+        top.addWidget(self.back_btn)
         root.addLayout(top)
         root.addWidget(self._build_interface_card())
         root.addWidget(self._build_inference_card())
@@ -430,27 +441,32 @@ class SettingsPage(EndfieldPage):
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)
-        row = QHBoxLayout()
-        lab = QLabel(t("Theme", "佈景主題"))
-        row.addWidget(lab)
         self.theme_combo = qtui._deck_combo()
         # activated (a user choice only): showing the live theme on page
         # entry must not re-apply it
         self.theme_combo.activated.connect(self._on_theme_chosen)
-        row.addWidget(self.theme_combo, 1)
-        lay.addLayout(row)
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel(t("Chart slope", "曲線方向配色")))
         self.chart_dir_combo = qtui._deck_combo()
         self.chart_dir_combo.activated.connect(self._on_chart_dir_chosen)
-        row2.addWidget(self.chart_dir_combo, 1)
-        lay.addLayout(row2)
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel(t("After rewind", "回退後續行")))
         self.rewind_combo = qtui._deck_combo()
         self.rewind_combo.activated.connect(self._on_rewind_chosen)
-        row3.addWidget(self.rewind_combo, 1)
-        lay.addLayout(row3)
+        rows = (
+            (t("Theme", "佈景主題"), self.theme_combo),
+            (t("Chart slope", "曲線方向配色"), self.chart_dir_combo),
+            (t("After rewind", "回退後續行"), self.rewind_combo),
+        )
+        for label, combo in rows:
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            lab = QLabel(label)
+            lab.setObjectName("muted")
+            lab.setMinimumWidth(230)
+            lab.setWordWrap(True)
+            row.addWidget(lab)
+            combo.setMinimumWidth(320)
+            combo.setMaximumWidth(520)
+            row.addWidget(combo, 1)
+            row.addStretch(0)
+            lay.addLayout(row)
         self.az_model_label = QLabel(_az_model_status_text())
         self.az_model_label.setObjectName("muted")
         self.az_model_label.setWordWrap(True)
@@ -498,31 +514,30 @@ class SettingsPage(EndfieldPage):
         info = alphazero_runtime("ultimate")
         engine = alphazero_engine_label("ultimate")
         busy = self._nn_bench_worker is not None and self._nn_bench_worker.isRunning()
+        label = t("Engine", "引擎")
         if info is not None:
-            self.nn_engine_label.setText(t(f"Engine: {engine}", f"引擎：{engine}"))
+            self.nn_engine_label.setText(f"{label}: {engine}")
             self.nn_bench_btn.setEnabled(not busy)
         elif engine is not None:
-            self.nn_engine_label.setText(
-                t(
-                    f"Engine: {engine} — native worker unavailable, torch fallback",
-                    f"引擎：{engine} — 原生 worker 不可用，退回 torch",
-                )
+            fallback = t(
+                "native worker unavailable, torch fallback", "原生 worker 不可用，退回 torch"
             )
+            self.nn_engine_label.setText(f"{label}: {engine} · {fallback}")
             self.nn_bench_btn.setEnabled(False)
         else:
-            self.nn_engine_label.setText(t("Engine: unavailable", "引擎：不可用"))
+            self.nn_engine_label.setText(f"{label}: {t('unavailable', '不可用')}")
             self.nn_bench_btn.setEnabled(False)
         self._render_nn_measure()
 
     def _render_nn_measure(self):
         r = _NN_MEASURED
+        label = t("Measured", "量測值")
         if r is None:
-            self.nn_measured_label.setText(
-                t("Measured: not yet — press Measure", "量測值：尚未量測 — 按「量測 NN 速度」")
-            )
+            state = t("not yet — press Measure", "尚未量測 — 按「量測 NN 速度」")
+            self.nn_measured_label.setText(f"{label}: {state}")
         else:
             text = f"priors {r['priors_ms']:.2f} ms · {r['sims']} sims {r['search_ms']:.2f} ms"
-            self.nn_measured_label.setText(t(f"Measured: {text}", f"量測值：{text}"))
+            self.nn_measured_label.setText(f"{label}: {text}")
 
     def _on_measure_nn(self):
         if self._nn_bench_worker is not None and self._nn_bench_worker.isRunning():
@@ -543,7 +558,7 @@ class SettingsPage(EndfieldPage):
         self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
 
     def _on_nn_bench_failed(self, message):
-        self.nn_measured_label.setText(t("Measure failed: ", "量測失敗：") + message)
+        self.nn_measured_label.setText(t("Measure failed", "量測失敗") + ": " + message)
         self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
 
     def _reap_nn_bench(self):
@@ -614,8 +629,8 @@ class SettingsPage(EndfieldPage):
         panel_lay.setSpacing(12)
 
         self._checks = {}
-        for deck, zh, hint, keys in self.GROUPS:
-            panel_lay.addWidget(self._build_group_card(deck, zh, hint, keys))
+        for deck, zh, hint_en, hint_zh, keys in self.GROUPS:
+            panel_lay.addWidget(self._build_group_card(deck, zh, (hint_en, hint_zh), keys))
 
         note = QLabel(
             t(
@@ -644,7 +659,7 @@ class SettingsPage(EndfieldPage):
         head.addWidget(sub)
         head.addStretch(1)
         lay.addLayout(head)
-        hint_lbl = QLabel(hint)
+        hint_lbl = QLabel(t(*hint))
         hint_lbl.setObjectName("muted")
         hint_lbl.setWordWrap(True)
         lay.addWidget(hint_lbl)
@@ -696,12 +711,17 @@ class SettingsPage(EndfieldPage):
         """Label + QSpinBox bound to `self.<attr>`; the three numeric engine
         knobs are the same widget with different bounds."""
         row = QHBoxLayout()
+        row.setSpacing(12)
         lbl = QLabel(text)
+        lbl.setObjectName("muted")
+        lbl.setFixedWidth(520)
+        lbl.setWordWrap(True)
         row.addWidget(lbl)
         spin = QSpinBox()
         spin.setRange(lo, hi)
         spin.setSingleStep(step)
         spin.setValue(value)
+        spin.setFixedWidth(110)
         row.addWidget(spin)
         row.addStretch(1)
         setattr(self, attr, spin)

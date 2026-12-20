@@ -362,3 +362,98 @@ def test_space_refusal_reasons_for_chunk_routing_and_closed_chunks(monkeypatch):
         page.close()
         page.deleteLater()
         _qapp().processEvents()
+
+
+def test_game_command_buttons_are_bilingual(monkeypatch):
+    """The command-bar actions carry the same English — 中文 pairing as the
+    rest of the UI (New Game / Play Again / Menu)."""
+    page, _s = _page(monkeypatch, moves=(0, 4))
+    try:
+        for btn, en, zh in (
+            (page.new_btn, "New Game", "新遊戲"),
+            (page.play_again_btn, "Play Again", "再玩一次"),
+            (page.back_btn, "Menu", "選單"),
+        ):
+            assert en in btn.text() and zh in btn.text()
+    finally:
+        page.close()
+        page.deleteLater()
+        _qapp().processEvents()
+
+
+def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
+    """Settings joins the English — 中文 convention everywhere, repeats no
+    dynamic engine string, and lays the interface combos out on one grid."""
+    _qapp()
+    import ui.qt_pages as qt_pages
+
+    monkeypatch.setattr(
+        qt_pages, "alphazero_model_label", lambda gt="ultimate": "128ch×5 · b5289b4b"
+    )
+    monkeypatch.setattr(
+        qt_pages, "alphazero_engine_label", lambda gt="ultimate": "Vulkan · RX 7900"
+    )
+    monkeypatch.setattr(qt_pages, "alphazero_runtime", lambda gt="ultimate": {"backend": "vulkan"})
+    monkeypatch.setattr(qt_pages, "_NN_MEASURED", None)
+
+    model_line = qt_pages._az_model_status_text()
+    assert model_line.count("128ch×5") == 1 and model_line.count("Vulkan · RX 7900") == 1
+    assert "AlphaZero model" in model_line and "AlphaZero 模型" in model_line
+
+    page = qt_pages.SettingsPage()
+    page.resize(1100, 820)
+    page.show()
+    _qapp().processEvents()
+    try:
+        assert page.nn_engine_label.text().count("Vulkan · RX 7900") == 1
+        assert "Vulkan · RX 7900" in page.nn_engine_label.text()
+        assert page.nn_measured_label.text().startswith("Measured — 量測值:")
+
+        labels = [lab.text() for lab in page.findChildren(qt_pages.QLabel)]
+        assert any(
+            "Which algorithms use the native C" in text and "哪些演算法走原生 C" in text
+            for text in labels
+        )
+        assert any(
+            "Opening book, endgame tablebase" in text and "開局書、殘局表" in text
+            for text in labels
+        )
+
+        combos = (page.theme_combo, page.chart_dir_combo, page.rewind_combo)
+        xs = {c.mapTo(page, c.rect().topLeft()).x() for c in combos}
+        widths = {c.width() for c in combos}
+        assert len(xs) == 1, xs
+        assert len(widths) == 1 and max(widths) <= 520, widths
+        # content sits inside a page gutter, not flush against the window edge
+        assert page.theme_combo.mapTo(page, page.theme_combo.rect().topLeft()).x() > 240
+        assert page.workers_spin.mapTo(page, page.workers_spin.rect().topLeft()).x() > 20
+    finally:
+        page.close()
+        page.deleteLater()
+        _qapp().processEvents()
+
+
+def test_dark_sheet_styles_settings_controls_and_icons_exist():
+    """DARK carries the same settings-widget coverage as IKB: spin boxes,
+    combo chevrons and scroll areas, with every referenced asset on disk."""
+    import os
+    import re
+
+    from ui import qtui
+
+    qss = qtui._load_qss("DARK")
+    for selector in (
+        "QSpinBox {",
+        "QSpinBox:focus",
+        "QSpinBox:disabled",
+        "QSpinBox::up-button",
+        "QSpinBox::down-button",
+        "QSpinBox::up-arrow",
+        "QSpinBox::down-arrow",
+        "QComboBox::down-arrow",
+        "QScrollArea {",
+        "qt_scrollarea_viewport",
+    ):
+        assert selector in qss, selector
+    urls = re.findall(r"url\(([^)]+)\)", qss)
+    assert urls and all(os.path.isfile(url) for url in urls)

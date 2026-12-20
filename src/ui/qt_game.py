@@ -536,17 +536,17 @@ class GamePage(EndfieldPage):
         top.addWidget(self.byo_tag)
         top.addSpacing(8)
 
-        self.new_btn = ChamferButton("新遊戲")
+        self.new_btn = ChamferButton(t("New Game", "新遊戲"))
         self.new_btn.clicked.connect(self.new_game)
         top.addWidget(self.new_btn)
-        self.play_again_btn = ChamferButton("再玩一次", kind="primary")
+        self.play_again_btn = ChamferButton(t("Play Again", "再玩一次"), kind="primary")
         self.play_again_btn.clicked.connect(self.new_game)
         self.play_again_btn.setVisible(False)
         top.addWidget(self.play_again_btn)
-        back_btn = ChamferButton("選單", kind="ghost")
-        back_btn.setToolTip(t("Menu", "選單") + " (Esc)")
-        back_btn.clicked.connect(self.back_requested.emit)
-        top.addWidget(back_btn)
+        self.back_btn = ChamferButton(t("Menu", "選單"), kind="ghost")
+        self.back_btn.setToolTip(t("Menu", "選單") + " (Esc)")
+        self.back_btn.clicked.connect(self.back_requested.emit)
+        top.addWidget(self.back_btn)
         return bar
 
     def _build_hist_chart(self):
