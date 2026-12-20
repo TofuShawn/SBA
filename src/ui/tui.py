@@ -36,7 +36,7 @@ from core.game import (
 )
 from az.rustbridge import RustUltimateGame
 from config import rewind_continue_mode
-from engines import cengine
+from engines import native
 from engines.ai import (
     get_ai_move,
     analyze_position,
@@ -920,10 +920,10 @@ class MenuScreen(Screen):
             )
             log.error("cannot start ultimate: %s", " ".join(report["missing"]))
             return
-        # 2. Engines that cannot run without the C core. On Normal the board
-        #    builds fine, which is why this used to slip through and raise on
-        #    the first move in the AI worker.
-        if not cengine.available(engine=True):
+        # 2. Engines that cannot run without the native engine. On Normal the
+        #    board builds fine, which is why this used to slip through and
+        #    raise on the first move in the AI worker. Only Random is exempt.
+        if not native.available():
             report = engine_dependency_report(s)
             if report is not None:
                 self.notify(

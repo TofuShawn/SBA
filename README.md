@@ -216,7 +216,7 @@ python sba.py --eval-az --games 30 --sims 200
 Training extras: `--ckpt-every 25` (checkpoint every N games),
 `--dirichlet-eps 0.25` (root exploration noise, 0 disables), `--lr 1e-3`
 (linear annealing to 1/5), `--workers 8` (self-play game threads inside
-`selfplay`), `--selfplay-engine auto|rust` (native `sba_selfplay` only —
+`sba_selfplay`), `--selfplay-engine auto|rust` (native `sba_selfplay` only —
 D74/D94: the Python mp.Pool self-play path retired), `--selfplay-procs N`
 (K exe processes splitting the
 games), `--csv` (training-curve CSV — one row per game: loss / LR / temp /
@@ -263,10 +263,9 @@ temp directory** (the same path guard covers config saves).
   |   engine modules (the native C engine IS the search  |
   |   backend — the python trees retired):               |
   |   src/config.py            ROOT, config.toml, guard  |
-  |   src/engines/cengine.py   ctypes boundary (the DLL) |
-  |   src/analysis/books.py    Basic heuristic + books   |
-  |   src/analysis/tablebase.py  Normal solve + Solver   |
-  |   src/analysis/analysis.py  assistant + win rates    |
+  |   src/engines/native.py    JSON boundary (the DLL)   |
+  |   books / tablebase / analysis live inside the       |
+  |   sba_engine cdylib (D97) — one boundary, one owner   |
   +---------+--------------------------------------------+
             |
             |  rustinfer (native play/priors; torch-free, D94)
@@ -288,10 +287,11 @@ temp directory** (the same path guard covers config saves).
 
   SIDE CAR (no layer — loads in from the side)
     config.toml -------------- > src/config.py  every engine switch + session defaults (D11)
-    src/engines/*.c + dll --- > src/engines/cengine.py  C backends (D25-D30, D37):
-                                              full MCTS tree, rollouts and the minimax
-                                              family live in bin/sba_engine.dll (~37x; built via
-                                              src/tools/build.py)
+    src/engines/*.c + dll --- > src/engines/native.py   native engine (D25-D30, D37, D97):
+                                              full MCTS tree, rollouts, the minimax family,
+                                              Basic/books and the Normal tablebase live in
+                                              bin/sba_engine.dll (Rust cdylib linking the C
+                                              kernels; built via src/tools/build.py)
     src/sba-core (Rust) --- > src/az/rustselfplay.py  self-play exe (D55-D59): stage-2 wave search +
                                               batched burn inference and stage-1 C MCTS (`--mode
                                               pure-mcts`), safetensors records; links
@@ -314,11 +314,11 @@ Reading-route highlights:
   layer `rustbridge.py` (`RustUltimateGame`, backed by `src/sba-game/`;
   pure-Python `UltimateGame` / `BitUltimateGame` retired in D65). Start with
   the "played cell routes the opponent into that macro" rule.
-- **[2] `src/engines/ai.py` (facade)** — the engines live across
-  `engines/cengine.py` (the C boundary) / `analysis/tablebase.py` /
-  `analysis/analysis.py` / `analysis/books.py`; skim in the order
-  `get_basic_move` → `minimax_*` (the C backends) → `analyze_position`.
-  The MCTS-family python trees retired with the removal project.
+- **[2] `src/engines/ai.py` (facade)** — everything below the facade is the
+  `sba_engine` cdylib, reached through `engines/native.py` (JSON in/JSON out):
+  move dispatch, the C search kernels, Basic/books and the Normal tablebase
+  all live in `src/sba-engine/` (D97). Skim the order
+  `get_ai_move` → `native.move` (engine.rs dispatch) → `analyze_position`.
 - **[3] `src/az/alphazero.py`** — if you read one function, read
   `self_play_game()`; the D75 recipe overhaul and `s1v4` equal-budget wins
   (70.0% at 800v800, 63.3% at 1600v1600 vs C MCTS) are documented in

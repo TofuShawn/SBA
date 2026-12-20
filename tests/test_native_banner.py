@@ -20,7 +20,7 @@ os.environ.setdefault("TERM", "xterm-256color")
 import pytest  # noqa: E402
 
 from az import rustbridge  # noqa: E402
-from engines import cengine  # noqa: E402
+from engines import native as native_lib  # noqa: E402
 from session import SBA  # noqa: E402
 
 
@@ -30,17 +30,16 @@ def broken_native(monkeypatch):
     the real DLLs: the loaders are short-circuited, which is what every caller
     actually reads."""
     monkeypatch.setattr(rustbridge, "available", lambda: False)
-    monkeypatch.setattr(cengine, "available", lambda engine=False: False)
+    monkeypatch.setattr(native_lib, "available", lambda engine=False: False)
     monkeypatch.setattr(rustbridge, "_LIB_PATHS", ("Z:/nope/sba_game.dll",))
-    monkeypatch.setattr(cengine, "_ENGINE_LIB", "Z:/nope/sba_engine.dll")
-    monkeypatch.setattr(cengine, "_LEGACY_LIB", "Z:/nope/sba_rollout.dll")
+    monkeypatch.setattr(native_lib, "_ENGINE_LIB", "Z:/nope/sba_engine.dll")
     monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
 
 
 @pytest.fixture
 def whole_native(monkeypatch):
     monkeypatch.setattr(rustbridge, "available", lambda: True)
-    monkeypatch.setattr(cengine, "available", lambda engine=False: True)
+    monkeypatch.setattr(native_lib, "available", lambda engine=False: True)
 
 
 def test_tui_banner_is_hidden_when_the_layer_is_whole(whole_native):
@@ -113,7 +112,7 @@ def test_qt_banner_names_the_consequence_and_can_be_rechecked(broken_native, mon
     assert "sba_game" in banner.label.text()
 
     monkeypatch.setattr(rustbridge, "available", lambda: True)
-    monkeypatch.setattr(cengine, "available", lambda engine=False: True)
+    monkeypatch.setattr(native_lib, "available", lambda engine=False: True)
     banner.refresh()
     assert banner.isHidden()
 
@@ -126,7 +125,8 @@ def test_qt_banner_names_the_consequence_and_can_be_rechecked(broken_native, mon
 # sessions. The matrix is what these tests pin:
 #
 #   sba_game   -> Ultimate boards cannot be created at all
-#   sba_engine -> Minimax / Minimax Pro / Solver(Ultimate) / the MCTS family
+#   sba_engine -> every engine beyond Random (D97: Basic, the books and the
+#                 Normal tablebase all live in the cdylib now)
 #   torch+model-> AlphaZero only
 #
 # The bug this replaced checked one of them (sba_game, and only on Ultimate),
@@ -144,7 +144,7 @@ def native(monkeypatch):
         monkeypatch.setattr(rustbridge, "available", lambda: game)
         # bind the value, not the parameter name: `lambda engine=False: engine`
         # would return True for every call because the argument shadows it
-        monkeypatch.setattr(cengine, "available", lambda engine=False, _ok=engine: _ok)
+        monkeypatch.setattr(native_lib, "available", lambda engine=False, _ok=engine: _ok)
 
     _set()
     return _set
@@ -225,33 +225,27 @@ def test_qt_ultimate_needs_sba_game_whatever_the_engines(native, az_ok, qt_probe
 
 
 def test_qt_ultimate_plays_without_sba_engine_when_no_engine_needs_it(native, az_ok, qt_probe):
-    """Random vs Basic needs no search core, so a missing sba_engine must not
-    stop an Ultimate game. The old whole-mode check refused this."""
+    """Random vs Random needs no search core, so a missing sba_engine must
+    not stop an Ultimate game. The old whole-mode check refused this."""
     native(game=True, engine=False)
-    assert qt_probe.run("ultimate", "pvc", "Random", "Basic") == ["started"]
+    assert qt_probe.run("ultimate", "pvc", "Random", "Random") == ["started"]
 
 
 # -- the engines: sba_engine, per seat --------------------------------------
 
 
-@pytest.mark.parametrize("engine", ["Minimax", "Minimax Pro"])
-def test_qt_normal_refuses_an_engine_that_needs_the_c_core(native, az_ok, qt_probe, engine):
+@pytest.mark.parametrize("engine", ["Minimax", "Minimax Pro", "Solver", "Basic"])
+def test_qt_normal_refuses_an_engine_that_needs_the_native_core(native, az_ok, qt_probe, engine):
     """The reported gap: Normal builds without any native library, so this
-    used to start and then raise on the first move."""
+    used to start and then raise on the first move. D97 widened the gate to
+    every engine but Random — the tablebase and Basic moved into the cdylib."""
     native(game=True, engine=False)
     assert qt_probe.run("normal", "pvc", "Random", engine) == ["engine"]
 
 
-def test_qt_normal_solver_is_exempt_from_the_c_core(native, az_ok, qt_probe):
-    """Normal's Solver reads the tablebase, not C. Refusing it would be the
-    opposite error — blocking something that works."""
+def test_qt_normal_random_needs_nothing(native, az_ok, qt_probe):
     native(game=True, engine=False)
-    assert qt_probe.run("normal", "pvc", "Random", "Solver") == ["started"]
-
-
-def test_qt_normal_random_and_basic_need_nothing(native, az_ok, qt_probe):
-    native(game=True, engine=False)
-    assert qt_probe.run("normal", "pvc", "Random", "Basic") == ["started"]
+    assert qt_probe.run("normal", "pvc", "Random", "Random") == ["started"]
 
 
 @pytest.mark.parametrize("ai_x,ai_o", [("Minimax", "Random"), ("Random", "Minimax")])

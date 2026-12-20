@@ -1,23 +1,21 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""ai — the engine facade (split).
+"""ai — the engine facade.
 
 Every computer opponent and the assistant surface start here:
-get_ai_move dispatches to the engines. The pure-Python search stack
-(mcts.py / minimax.py) retired with the removal project — the native C
-engine IS the search backend and the sba_engine cdylib is a hard
-prerequisite for every engine type beyond Random/Basic and the Normal
-tablebase solver; without it those types raise instead of silently
-degrading. This module keeps the cross-engine dispatch, the AlphaZero
-bridge and the cache reset; it also re-exports the config surface so
-the historical `from ai import ...` imports keep working.
+get_ai_move dispatches to the engines. The whole classic stack (MCTS /
+RAVE / GRAVE / Minimax / Basic / books / 3x3 tablebase / analysis) lives
+inside the `sba_engine` cdylib (D97) — `engines.native` is the only
+boundary. AlphaZero runs solely through the native Rust inference worker
+(rustinfer); torch is a training-only dependency (D94). This module keeps
+the cross-engine dispatch, the config snapshot each search consumes, and
+the trace / on_progress hooks the UIs read; it re-exports the config
+surface so the historical `from ai import ...` imports keep working.
 """
 
-import logging
 import os
 import random
-import threading
 
 from az import rustinfer
 
@@ -27,94 +25,30 @@ from config import (
     cfg_session,
     save_engine_config,
     set_engine_config,
+    writable_path,
 )
-from core.game import NormalGame
-from engines import cengine as _ce
-from engines.cengine import (
-    _C_PREV,
-    _TREE_REUSE_LOCK,
-    _c_mcts_move,
-    _c_minimax_pro,
-    _c_rave_grave_move,
-    _c_search_opts,
-    move_text,
-)
-from analysis.books import _BOOK_ENGINES, ULTIMATE_BOOK, get_basic_move, opening_book_move
-from analysis.tablebase import (
-    _TABLEBASE,
-    _TABLEBASE_PATH,
-    _TB_BYTE_VALUE,
-    _TB_VALUE_BYTE,
-    _board_from_key,
-    _board_key,
-    _build_tablebase_dfs,
-    _read_tablebase_file,
-    build_micro_tablebase,
-    build_tablebase,
-    solver_move,
-    write_tablebase_file,
-)
-from analysis.analysis import (
-    _c_ultt_analysis,
-    _rates_from_stats,
-    analyze_position,
-    blocks_immediate_win,
-    position_win_rate,
-    position_win_rates,
-    reason_for_move,
-)
+from core.game import NormalGame, X
+from engines import native
+from engines.native import move_text  # noqa: F401  (UI display helper)
 
-log = logging.getLogger("sba.ai")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_TABLEBASE_PATH = os.path.join(ROOT, "data", "tt_normal.bin")
+
+# The engines that consult the opening book before searching (D97: the
+# same set the native engine gates on — `engine_uses_book` in engine.rs).
+_BOOK_ENGINES = {"Basic", "Minimax", "Minimax Pro", "MCTS", "MCTS+RAVE", "MCTS+GRAVE"}
 
 
 def reset_engine_caches():
-    """Drop module-level search caches (used by self-tests/bench).
-
-    Only the C tree-reuse slot remains: the python _REUSE machinery
-    retired with the pure-Python search stack, and the C minimax keeps
-    its transposition/killer state inside the native call.
-    """
-    with _TREE_REUSE_LOCK:
-        _C_PREV.clear()
-    with _AZ_LOCK:
-        _AZ_MODELS.clear()
+    """Drop the native tree-reuse cache and the inference client cache
+    (used by self-tests/bench)."""
+    native.reset_caches()
     rustinfer.reset()
 
 
 # ---------------------------------------------------------------
 # AlphaZero bridge (the training/network module owns the recipe)
 # ---------------------------------------------------------------
-
-_AZ_MODELS = {}
-_AZ_LOCK = threading.Lock()
-
-
-def _az_module():
-    """Import the optional AlphaZero module, or None when torch/numpy are
-    not installed. They are deliberately absent from requirements.txt (so
-    Dependabot cannot drag a CUDA wheel into CI); a bare install must still
-    be able to play and to run --self-test. Other import failures propagate.
-    """
-    try:
-        from az import alphazero
-    except ModuleNotFoundError as exc:
-        root = (exc.name or "").split(".")[0]
-        if root not in ("torch", "numpy"):
-            raise
-        log.info("AlphaZero: optional dependency %s is missing", root)
-        return None
-    return alphazero
-
-
-def load_az_model(game):
-    az = _az_module()
-    if az is None:
-        return None
-    key = "normal" if isinstance(game, NormalGame) else "ultimate"
-    with _AZ_LOCK:
-        if key not in _AZ_MODELS:
-            _AZ_MODELS[key] = az.load_model(key)
-        return _AZ_MODELS[key]
 
 
 def _rust_weights_for(game):
@@ -126,92 +60,153 @@ def _rust_weights_for(game):
 
 
 def alphazero_move(game, budget=800):
-    """Pick an AlphaZero move via Rust inference (Phase 1) or torch fallback."""
+    """Pick an AlphaZero move through the native Rust inference worker."""
     weights = _rust_weights_for(game)
-    if weights is not None:
-        try:
-            return rustinfer.search_move(game, weights, sims=budget)
-        except RuntimeError:
-            # A driverless machine fails here with the real Rust/Vulkan stderr;
-            # fall back to torch only when that stack is actually installed.
-            if _az_module() is None:
-                raise
-    az = _az_module()
-    if az is None:
+    if weights is None:
+        if isinstance(game, NormalGame):
+            raise RuntimeError("AlphaZero applies to Ultimate boards only (native inference)")
         raise RuntimeError(
-            "AlphaZero needs either the Rust inference binary + az_ultimate.safetensors, "
-            "or the optional torch stack installed"
+            "AlphaZero needs the native inference binary and models/az_ultimate.safetensors "
+            "(build with `python dev.py build`, train with `python sba.py --train-az`)"
         )
-    model = load_az_model(game)
-    if model is None:
-        key = "normal" if isinstance(game, NormalGame) else "ultimate"
-        raise RuntimeError(f"AlphaZero needs a trained model (models/az_{key}.safetensors)")
-    return az.alphazero_move(game, model, budget)
+    return rustinfer.search_move(game, weights, sims=budget)
 
 
 def az_policy_priors(game):
     """AZNet policy priors over the legal moves of the current position:
-    {(m, i): p} renormalised across legal moves (mover's view). Uses Rust
-    inference when available (torch-free); falls back to torch or returns
-    None when unavailable — callers treat None as "no heat"."""
+    {(m, i): p} renormalised across legal moves (mover's view). Uses the
+    native Rust inference worker; returns None when no runtime/weights are
+    available — callers treat None as "no heat"."""
     if isinstance(game, NormalGame) or game.is_over():
         return None
     weights = _rust_weights_for(game)
-    if weights is not None:
-        try:
-            return rustinfer.policy_priors(game, weights)
-        except RuntimeError:
-            if _az_module() is None:
-                raise
-    az = _az_module()
-    if az is None:
+    if weights is None:
         return None
-    model = load_az_model(game)
-    if model is None:
-        return None
-    vec = az.policy_vector(game, model)
-    if vec is None:
-        return None
-    return {(k // 9, k % 9): float(v) for k, v in enumerate(vec) if v > 0.0}
+    return rustinfer.policy_priors(game, weights)
 
 
-def _mcts_move(game, ai_type, budget, on_progress=None, trace=None):
-    """The MCTS-family dispatch — the native C tree search IS the engine.
+# ---------------------------------------------------------------
+# Classic engines (the native cdylib IS the search backend)
+# ---------------------------------------------------------------
 
-    The pure-Python MCTS stack retired with the removal project: without
-    the engine DLL there is no MCTS backend, so this raises instead of
-    degrading to a search that no longer exists. Normal boards have no C
-    tree either (the kernels serialize Ultimate layouts only).
+
+def _search_opts():
+    """Snapshot of every switch the C backends consume — one source of
+    truth so a switch cannot be promised in config.toml and ignored."""
+    return {
+        "uct_c": float(cfg_engine("uct_c")),
+        "dynamic_uct": bool(cfg_engine("dynamic_uct")),
+        "rollout_heuristic": bool(cfg_engine("rollout_heuristic")),
+        "micro_tablebase": bool(cfg_engine("micro_tablebase")),
+        "symmetry": bool(cfg_engine("symmetry")),
+        "use_pattern": bool(cfg_engine("c_rollout_pattern")),
+    }
+
+
+def _pro_opts():
+    return {
+        "use_lmr": bool(cfg_engine("use_lmr", True)),
+        "use_killers": bool(cfg_engine("use_killers", True)),
+        "use_aspiration": bool(cfg_engine("use_aspiration", True)),
+        "use_eval_ordering": bool(cfg_engine("use_eval_ordering", True)),
+        "micro_tablebase": bool(cfg_engine("micro_tablebase", True)),
+        "tt_max": int(cfg_engine("tt_max", 300000)),
+        "time_limit_ms": int(cfg_engine("pro_time_ms", 8000)),
+    }
+
+
+def _book_payload():
+    """Wire form of a config-supplied book override, or None for the
+    native default book. Accepts tuple or 'm,i' keys."""
+    raw = cfg_engine("opening_book_ultimate", None)
+    if not raw:
+        return None
+    out = []
+    for k, v in raw.items():
+        if isinstance(k, str):
+            m, i = (int(x.strip()) for x in k.split(","))
+        else:
+            m, i = int(k[0]), int(k[1])
+        out.append([m, i, [[int(a), int(b)] for a, b in v]])
+    return out
+
+
+def get_basic_move(game):
+    """The Basic heuristic's move (None on a decided board)."""
+    return native.basic_move(game)
+
+
+def opening_book_move(game):
+    """Curated early-game move, or None when out of book."""
+    return native.opening_book_move(game, book=_book_payload())
+
+
+def solver_move(game, mcts_budget=800):
+    """Perfect play on Normal boards (Ultimate solvers route through the
+    native tree search — see _get_ai_move_impl)."""
+    if not isinstance(game, NormalGame):
+        raise RuntimeError("solver_move applies to Normal boards only")
+    return native.move(game, "Solver", budget=mcts_budget)["move"]
+
+
+def write_tablebase_file(path=None):
+    """Persist the solved Normal tablebase to data/tt_normal.bin
+    (idempotent). Returns (path, stats)."""
+    path = writable_path(path or _TABLEBASE_PATH)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    stats = native.tables(write_path=path)
+    return path, stats
+
+
+def analyze_position(game, mcts_budget):
+    """(items, rates) for the current position from ONE analysis.
+
+    ``items`` is the top-moves list used by the assistant panel and ``rates``
+    is the (X win, draw, O win) triplet used by the win-rate chart. Both are
+    derived from the same search (tablebase on Normal, one MCTS root on
+    Ultimate)."""
+    return native.analyze(game, mcts_budget)
+
+
+def position_win_rates(game, mcts_budget):
+    """(X win, draw, O win) probabilities for the current position.
+
+    Normal uses the perfect tablebase; Ultimate derives the three rates from
+    a single MCTS root search. Terminal positions are exact and never reach
+    the engine.
     """
-    if isinstance(game, NormalGame):
-        raise RuntimeError("the MCTS family applies to Ultimate boards only")
-    if not _ce.available(engine=True):
-        raise RuntimeError("the MCTS family requires the native engine (python dev.py build)")
-    if ai_type == "MCTS":
-        mv = _c_mcts_move(game, budget, on_progress, trace)
-    else:
-        mv = _c_rave_grave_move(
-            game, budget, grave=(ai_type == "MCTS+GRAVE"), on_progress=on_progress, trace=trace
-        )
-    if mv is None:
-        raise RuntimeError(f"{ai_type}: the native engine returned no move")
-    return mv
+    result = game.result()
+    if result is not None:
+        if result == X:
+            return (1.0, 0.0, 0.0)
+        if result == "D":
+            return (0.0, 1.0, 0.0)
+        return (0.0, 0.0, 1.0)
+    return native.analyze(game, mcts_budget)[1]
+
+
+def position_win_rate(game, mcts_budget):
+    """Whole-game win rate (draw counts 0.5) for the side to move, 0..1."""
+    x, d, o = position_win_rates(game, mcts_budget)
+    return (x + 0.5 * d) if game.current == X else (o + 0.5 * d)
 
 
 def get_ai_move(game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=None, trace=None):
     """Pick a move for `ai_type`.
 
     Optional hooks for showing the engine's thinking:
-    - `on_progress(info)` — called ~10x during an MCTS search with
-      {'it', 'iterations', 'best_text', 'share', 'wr'}.
+    - `on_progress(info)` — one event after the search with
+      {'it', 'iterations', 'best_text', 'share', 'wr'} (AlphaZero emits a
+      leading tick instead: one synchronous request, no per-step events).
     - `trace` — a dict the caller owns; filled after the search with
       {'engine', 'budget', 'depth', 'picked_text', 'top': [(text, share, wr)],
       'note'} so UIs can display what the engine considered.
     """
     if game.is_over():
         # no move exists on a finished board: return None instead of letting
-        # Random/Basic/Solver index an empty list, or MCTS report a misleading
-        # "Ultimate boards only". Callers already treat None as "no move".
+        # Random index an empty list. Callers already treat None as "no move".
         if trace is not None:
             trace.setdefault("engine", ai_type)
             trace["picked_text"] = ""
@@ -232,70 +227,42 @@ def _get_ai_move_impl(
     game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=None, trace=None
 ):
     # a zero/negative budget is a legal setting (the UI slider, --iters 0)
-    # but it means "no search at all": the trees would have no children.
-    # Clamp here so every engine sees a budget it can actually run.
+    # but it means "no search at all". Clamp so every engine sees a usable
+    # budget; Random never searches and stays pure Python so a checkout
+    # without the native engine can still play.
     mcts_budget = max(1, int(mcts_budget))
     minimax_depth = max(1, int(minimax_depth))
     if trace is not None:
         trace["budget"] = mcts_budget
         trace["depth"] = minimax_depth
-    if cfg_engine("opening_book", True) and ai_type in _BOOK_ENGINES:
-        book_move = opening_book_move(game)
-        if book_move is not None:
-            if trace is not None:
-                trace["note"] = "opening book"
-            return book_move
-    if ai_type == "Random":
-        return random.choice(game.legal_moves())
-    if ai_type == "Basic":
-        return get_basic_move(game)
-    if ai_type == "Minimax":
-        if not _ce.available(engine=True):
-            raise RuntimeError("Minimax requires the native engine (python dev.py build)")
-        if isinstance(game, NormalGame):
-            r = _ce.minimax_normal(game.board, game.current)
-            if r and r[0] is not None:
-                return r[0]
-            return None
-        return _ce.minimax_ultimate(game, minimax_depth, opts=_c_search_opts())
-    if ai_type == "Minimax Pro":
-        # the C backend (negamax + TT + killers + LMR + ID) serves both
-        # board sizes: on Normal minimax_normal IS the full solve, so the
-        # python full-solve fallback retired with minimax.py
-        if not _ce.available(engine=True):
-            raise RuntimeError("Minimax Pro requires the native engine (python dev.py build)")
-        if isinstance(game, NormalGame):
-            r = _ce.minimax_normal(game.board, game.current)
-            if r and r[0] is not None:
-                return r[0]
-            return None
-        return _c_minimax_pro(game, minimax_depth)
-    if ai_type in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE"):
-        return _mcts_move(game, ai_type, mcts_budget, on_progress, trace)
-    if ai_type == "Flat MCTS":
-        # the C flat kernel serializes Ultimate boards only
-        if isinstance(game, NormalGame):
-            raise RuntimeError("Flat MCTS applies to Ultimate boards only")
-        if not _ce.available(engine=True):
-            raise RuntimeError("Flat MCTS requires the native engine (python dev.py build)")
-        moves = game.legal_moves()
-        if not moves:
-            return None
-        return _ce.flat_mcts(game, max(1, mcts_budget // len(moves)), opts=_c_search_opts())
-    if ai_type == "Solver":
-        if isinstance(game, NormalGame):
-            # pure table lookup from data/tt_normal.bin (--build-tables).
-            return solver_move(game, mcts_budget)
-        # Ultimate: the native tree search IS the solver (the python MCTS
-        # fallback retired with the removal project)
-        if not _ce.available(engine=True):
-            raise RuntimeError("Solver requires the native engine (python dev.py build)")
-        return _c_mcts_move(game, mcts_budget, on_progress, trace)
     if ai_type == "AlphaZero":
         if on_progress is not None:
-            # the search is ONE synchronous request to the native worker (no
-            # per-step events): emit a leading tick so the UI shows which
-            # engine is thinking and its budget while the move is computed
+            # one synchronous request to the inference worker: emit a
+            # leading tick so the UI shows which engine is thinking
             on_progress({"it": 0, "iterations": mcts_budget})
         return alphazero_move(game, mcts_budget)
-    raise ValueError(f"Unknown AI type: {ai_type}")
+    if ai_type == "Random":
+        moves = game.legal_moves()
+        return random.choice(moves) if moves else None
+    resp = native.move(
+        game,
+        ai_type,
+        budget=mcts_budget,
+        depth=minimax_depth,
+        opts=_search_opts(),
+        rave_k=int(cfg_engine("rave_k", 150)),
+        tree_reuse=bool(cfg_engine("tree_reuse", True)),
+        opening_book=bool(cfg_engine("opening_book", True)) and ai_type in _BOOK_ENGINES,
+        multithreaded=bool(cfg_engine("multithreaded", False)),
+        workers=int(cfg_engine("workers", 8) or 1),
+        pro=_pro_opts(),
+        book=_book_payload(),
+    )
+    if trace is not None:
+        if resp.get("note"):
+            trace["note"] = resp["note"]
+        if resp.get("top"):
+            trace["top"] = resp["top"]
+    if on_progress is not None and resp.get("progress"):
+        on_progress(resp["progress"])
+    return resp["move"]

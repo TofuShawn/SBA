@@ -1,0 +1,902 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The native engine request handler: one JSON in → one JSON out, covering
+//! every non-AlphaZero engine (Random/Basic/Minimax/Minimax Pro/MCTS/RAVE/
+//! GRAVE/Flat MCTS/Solver), position analysis and the Normal tablebase.
+//!
+//! This is the Rust replacement for the retired `engines/cengine.py` +
+//! `engines/ai.py` dispatch + `analysis/` (D97). Tree reuse keeps the D63
+//! ownership rule: a slot is POPPED under the cache mutex so the search owns
+//! its arena exclusively, and parked back afterwards (an analysis borrow
+//! returns the old tree only while the slot is still empty).
+
+use crate::analysis::{self, Analysis};
+use crate::books::{self, Book};
+use crate::capi::{self, CProOpts, CRootStat, CSearchOpts, CTree};
+use crate::game::{Game, Move};
+use crate::normal::Normal;
+use crate::tablebase;
+use rand::Rng;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+const MIN_VISIT_FLOOR: u32 = 5;
+const MIN_VISIT_DIVISOR: u32 = 100;
+
+struct ReuseCache {
+    map: Mutex<HashMap<&'static str, CTree>>,
+}
+
+fn cache() -> &'static ReuseCache {
+    static CACHE: OnceLock<ReuseCache> = OnceLock::new();
+    CACHE.get_or_init(|| ReuseCache {
+        map: Mutex::new(HashMap::new()),
+    })
+}
+
+fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<&'static str, CTree>> {
+    cache()
+        .map
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn pop_prev(key: &'static str, reuse: bool) -> Option<CTree> {
+    if !reuse {
+        return None;
+    }
+    lock_cache().remove(key)
+}
+
+/// Store `tree` in `key`'s slot, or restore `prev` when the slot stayed empty.
+fn park_prev(key: &'static str, tree: Option<CTree>, prev: Option<CTree>, reuse: bool) {
+    if !reuse {
+        return;
+    }
+    let mut map = lock_cache();
+    if let Some(t) = tree {
+        map.insert(key, t);
+    } else if let Some(p) = prev {
+        map.entry(key).or_insert(p);
+    }
+}
+
+pub fn clear_cache() {
+    lock_cache().clear();
+}
+
+fn truthy(v: &Value) -> Option<bool> {
+    if let Some(b) = v.as_bool() {
+        Some(b)
+    } else if let Some(n) = v.as_i64() {
+        Some(n != 0)
+    } else {
+        v.as_f64().map(|f| f != 0.0)
+    }
+}
+
+fn field_bool(v: &Value, name: &str, default: bool) -> bool {
+    v.get(name).and_then(truthy).unwrap_or(default)
+}
+
+fn parse_opts(v: Option<&Value>) -> CSearchOpts {
+    let mut o = CSearchOpts::default();
+    let Some(x) = v else { return o };
+    if let Some(n) = x.get("uct_c").and_then(Value::as_f64) {
+        o.uct_c = n;
+    }
+    for (key, slot) in [
+        ("dynamic_uct", 0usize),
+        ("rollout_heuristic", 1),
+        ("micro_tablebase", 2),
+        ("symmetry", 3),
+        ("use_pattern", 4),
+    ] {
+        if let Some(b) = x.get(key).and_then(truthy) {
+            let val = b as i32;
+            match slot {
+                0 => o.dynamic_uct = val,
+                1 => o.rollout_heuristic = val,
+                2 => o.micro_tablebase = val,
+                3 => o.symmetry = val,
+                _ => o.use_pattern = val,
+            }
+        }
+    }
+    o
+}
+
+fn parse_pro(v: Option<&Value>) -> CProOpts {
+    let mut o = CProOpts::default();
+    let Some(x) = v else { return o };
+    for (key, slot) in [
+        ("use_lmr", 0usize),
+        ("use_killers", 1),
+        ("use_aspiration", 2),
+        ("use_eval_ordering", 3),
+        ("micro_tablebase", 4),
+    ] {
+        if let Some(b) = x.get(key).and_then(truthy) {
+            let val = b as i32;
+            match slot {
+                0 => o.use_lmr = val,
+                1 => o.use_killers = val,
+                2 => o.use_aspiration = val,
+                3 => o.use_eval_ordering = val,
+                _ => o.micro_tablebase = val,
+            }
+        }
+    }
+    if let Some(n) = x.get("tt_max").and_then(Value::as_i64) {
+        o.tt_max = n as i32;
+    }
+    o
+}
+
+fn parse_pro_time(v: Option<&Value>) -> (CProOpts, i32) {
+    let pro = parse_pro(v);
+    let ms = v
+        .and_then(|x| x.get("time_limit_ms"))
+        .and_then(Value::as_i64)
+        .unwrap_or(8000) as i32;
+    (pro, ms)
+}
+
+fn code_of(mv: Move) -> Option<i32> {
+    match mv {
+        Move::Ultimate(m, i) => Some((m as i32) * 9 + i as i32),
+        Move::Normal(_) => None,
+    }
+}
+
+fn from_code(code: i32) -> Move {
+    Move::Ultimate((code / 9) as u8, (code % 9) as u8)
+}
+
+fn pick_merged_move(game: &sba_game::SbaGame, stats: &[CRootStat], budget: u32) -> Option<i32> {
+    if stats.is_empty() {
+        return None;
+    }
+    let min_visits = (budget / MIN_VISIT_DIVISOR).max(MIN_VISIT_FLOOR) as f64;
+    let qualifies = |s: &CRootStat| s.visits >= min_visits;
+    let cands: Vec<&CRootStat> = {
+        let q: Vec<&CRootStat> = stats.iter().filter(|s| qualifies(s)).collect();
+        if q.is_empty() {
+            stats.iter().collect()
+        } else {
+            q
+        }
+    };
+    let wr_of = |s: &CRootStat| {
+        if s.visits != 0.0 {
+            s.wins / s.visits
+        } else {
+            0.0
+        }
+    };
+    let mut best = cands[0];
+    let mut best_wr = wr_of(best);
+    for s in &cands[1..] {
+        let wr = wr_of(s);
+        if wr > best_wr {
+            best = s;
+            best_wr = wr;
+        }
+    }
+    let mover_code = if game.current() == 0 { 1 } else { 2 };
+    for s in &cands {
+        if wr_of(s) != best_wr {
+            continue;
+        }
+        let mut child = *game;
+        if child.apply(s.move_code / 9, s.move_code % 9) == sba_game::OK
+            && child.result() == mover_code
+        {
+            return Some(s.move_code);
+        }
+    }
+    Some(best.move_code)
+}
+
+/// MCTS with root parallelization + tree reuse (the `_c_mcts_move` port).
+fn mcts_move(
+    game: &sba_game::SbaGame,
+    budget: u32,
+    opts: &CSearchOpts,
+    reuse: bool,
+    multithreaded: bool,
+    workers: i64,
+) -> (Option<Move>, Vec<CRootStat>) {
+    let threads = if multithreaded { workers.max(1) } else { 1 };
+    let threads = threads.min(((budget / 400).max(1)) as i64).max(1) as usize;
+    let prev = pop_prev("MCTS", reuse);
+    let mut merged: Vec<CRootStat> = Vec::new();
+    let mut parked_tree: Option<CTree> = None;
+    let mut single_mv: Option<i32> = None;
+
+    if threads <= 1 {
+        let seed = rand::thread_rng().gen::<u64>();
+        if let Some((mv, stats, tree)) =
+            capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+        {
+            single_mv = mv;
+            merged = stats;
+            parked_tree = tree;
+        }
+    } else {
+        let per = ((budget / threads as u32).max(100)) as i32;
+        type Slot = Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)>;
+        let results: Vec<Slot> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            for k in 0..threads {
+                let prev_ref = if k == 0 { prev.as_ref() } else { None };
+                handles.push(scope.spawn(move || {
+                    let seed = rand::thread_rng().gen::<u64>();
+                    capi::mcts_search(game, per, seed, opts, prev_ref)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or(None))
+                .collect()
+        });
+        for (_, stats, tree) in results.into_iter().flatten() {
+            if parked_tree.is_none() {
+                parked_tree = tree;
+            }
+            for s in stats {
+                if let Some(e) = merged.iter_mut().find(|e| e.move_code == s.move_code) {
+                    e.visits += s.visits;
+                    e.wins += s.wins;
+                    e.draws += s.draws;
+                } else {
+                    merged.push(s);
+                }
+            }
+        }
+    }
+
+    let stats_empty = merged.is_empty();
+    park_prev(
+        "MCTS",
+        parked_tree,
+        if stats_empty { prev } else { None },
+        reuse,
+    );
+    if stats_empty {
+        return (None, merged);
+    }
+    let move_code = if threads <= 1 && single_mv.is_some() {
+        single_mv
+    } else {
+        pick_merged_move(game, &merged, budget)
+    };
+    (move_code.map(from_code), merged)
+}
+
+fn rave_grave_move(
+    game: &sba_game::SbaGame,
+    budget: u32,
+    grave: bool,
+    k: i32,
+    opts: &CSearchOpts,
+    reuse: bool,
+) -> (Option<Move>, Vec<CRootStat>) {
+    let key = if grave { "GRAVE" } else { "RAVE" };
+    let prev = pop_prev(key, reuse);
+    let seed = rand::thread_rng().gen::<u64>();
+    let res = capi::rave_grave_search(
+        game,
+        budget.max(1) as i32,
+        seed,
+        k,
+        grave,
+        opts,
+        prev.as_ref(),
+    );
+    match res {
+        Some((Some(code), stats, tree)) => {
+            park_prev(key, tree, None, reuse);
+            (Some(from_code(code)), stats)
+        }
+        _ => {
+            park_prev(key, None, prev, reuse);
+            (None, Vec::new())
+        }
+    }
+}
+
+/// One native MCTS root search for the assistant: borrows the idle tree,
+/// drops the fresh arena it built, and restores the old tree only while the
+/// slot is still empty. Returns `None` when the search produced no stats.
+pub fn analysis_mcts(
+    game: &sba_game::SbaGame,
+    budget: u32,
+    opts: &CSearchOpts,
+    reuse: bool,
+) -> Option<Vec<CRootStat>> {
+    let prev = pop_prev("MCTS", reuse);
+    let seed = rand::thread_rng().gen::<u64>();
+    let res = capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref());
+    // drop the fresh arena (if any) — the analysis never parks a new tree
+    let stats = match res {
+        Some((_, stats, _tree)) => stats,
+        None => Vec::new(),
+    };
+    park_prev("MCTS", None, prev, reuse);
+    if stats.is_empty() {
+        None
+    } else {
+        Some(stats)
+    }
+}
+
+fn engine_uses_book(ai_type: &str) -> bool {
+    matches!(
+        ai_type,
+        "Basic" | "Minimax" | "Minimax Pro" | "MCTS" | "MCTS+RAVE" | "MCTS+GRAVE"
+    )
+}
+
+fn apply_hooks(
+    resp: &mut Map<String, Value>,
+    stats: &[CRootStat],
+    best: Option<Move>,
+    budget: u32,
+) {
+    if stats.is_empty() {
+        return;
+    }
+    let sum: f64 = stats.iter().map(|s| s.visits).sum();
+    let root_visits = if sum != 0.0 { sum } else { 1.0 };
+    let mut sorted: Vec<&CRootStat> = stats.iter().collect();
+    sorted.sort_by(|a, b| {
+        b.visits
+            .partial_cmp(&a.visits)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let top: Vec<Value> = sorted
+        .into_iter()
+        .take(3)
+        .map(|s| {
+            let wr = if s.visits != 0.0 {
+                s.wins / s.visits
+            } else {
+                0.0
+            };
+            json!([from_code(s.move_code).text(), s.visits / root_visits, wr])
+        })
+        .collect();
+    resp.insert(String::from("top"), json!(top));
+    if let Some(mv) = best {
+        if let Some(code) = code_of(mv) {
+            let picked = stats.iter().find(|s| s.move_code == code);
+            let wr = picked
+                .map(|p| {
+                    if p.visits != 0.0 {
+                        p.wins / p.visits
+                    } else {
+                        0.0
+                    }
+                })
+                .unwrap_or(0.0);
+            resp.insert(
+                String::from("progress"),
+                json!({
+                    "it": budget,
+                    "iterations": budget,
+                    "best_text": mv.text(),
+                    "share": 1.0,
+                    "wr": wr,
+                }),
+            );
+        }
+    }
+}
+
+fn handle_move(v: &Value) -> Result<Value, String> {
+    let game = Game::from_json(v.get("game").ok_or("missing 'game'")?)?;
+    let ai_type = v
+        .get("ai_type")
+        .and_then(Value::as_str)
+        .ok_or("missing 'ai_type'")?;
+    let budget = v
+        .get("budget")
+        .and_then(Value::as_u64)
+        .map(|n| n.clamp(1, u32::MAX as u64) as u32)
+        .unwrap_or(800);
+    let depth = v
+        .get("depth")
+        .and_then(Value::as_i64)
+        .map(|n| n.max(1) as i32)
+        .unwrap_or(3);
+    let opts = parse_opts(v.get("opts"));
+    let rave_k = v
+        .get("rave_k")
+        .and_then(Value::as_i64)
+        .map(|n| n as i32)
+        .unwrap_or(150);
+    let reuse = field_bool(v, "tree_reuse", true);
+    let opening_book = field_bool(v, "opening_book", true);
+    let c_mcts = field_bool(v, "c_mcts", true);
+    let c_minimax = field_bool(v, "c_minimax", true);
+    let multithreaded = field_bool(v, "multithreaded", false);
+    let workers = v.get("workers").and_then(Value::as_i64).unwrap_or(8);
+    let (pro, pro_time_ms) = parse_pro_time(v.get("pro"));
+    let book = match v.get("book") {
+        None | Some(Value::Null) => Book::default_book(),
+        Some(b) => Book::from_json(b)?,
+    };
+
+    let empty = |mv: Option<Move>, note: Option<&str>| -> Value {
+        json!({
+            "ok": true,
+            "move": mv.map(|m| m.to_json()).unwrap_or(Value::Null),
+            "note": note,
+            "top": Value::Null,
+            "progress": Value::Null,
+        })
+    };
+
+    if game.is_over() {
+        return Ok(empty(None, None));
+    }
+    if opening_book && engine_uses_book(ai_type) {
+        if let Some(mv) = books::opening_book_move(&game, &book) {
+            return Ok(empty(Some(mv), Some("opening book")));
+        }
+    }
+
+    let (mv, stats, hooks): (Option<Move>, Vec<CRootStat>, bool) = match ai_type {
+        "Random" => {
+            let moves = game.legal_moves();
+            let mv = if moves.is_empty() {
+                None
+            } else {
+                Some(moves[rand::thread_rng().gen_range(0..moves.len())])
+            };
+            (mv, Vec::new(), false)
+        }
+        "Basic" => (books::get_basic_move(&game), Vec::new(), false),
+        "Minimax" => {
+            if !c_minimax {
+                return Err(String::from(
+                    "Minimax requires the native engine (python dev.py build)",
+                ));
+            }
+            let mv = match game {
+                Game::Normal(n) => capi::minimax_normal(&n.cells, n.current)
+                    .map(|(best, _)| Move::Normal(best as u8)),
+                Game::Ultimate(ref g) => capi::minimax_ultimate(g, depth, &opts).map(from_code),
+            };
+            (mv, Vec::new(), false)
+        }
+        "Minimax Pro" => {
+            if !c_minimax {
+                return Err(String::from(
+                    "Minimax Pro requires the native engine (python dev.py build)",
+                ));
+            }
+            let mv = match game {
+                Game::Normal(n) => capi::minimax_normal(&n.cells, n.current)
+                    .map(|(best, _)| Move::Normal(best as u8)),
+                Game::Ultimate(g) => {
+                    capi::minimax_pro(&g, depth, pro_time_ms, &pro).map(|(code, _)| from_code(code))
+                }
+            };
+            (mv, Vec::new(), false)
+        }
+        "MCTS" => {
+            if !c_mcts {
+                return Err(String::from(
+                    "the MCTS family requires the native engine (python dev.py build)",
+                ));
+            }
+            let Some(g) = game.ultimate() else {
+                return Err(String::from(
+                    "the MCTS family applies to Ultimate boards only",
+                ));
+            };
+            let (mv, stats) = mcts_move(&g, budget, &opts, reuse, multithreaded, workers);
+            (mv, stats, true)
+        }
+        "MCTS+RAVE" | "MCTS+GRAVE" => {
+            if !c_mcts {
+                return Err(String::from(
+                    "the MCTS family requires the native engine (python dev.py build)",
+                ));
+            }
+            let Some(g) = game.ultimate() else {
+                return Err(String::from(
+                    "the MCTS family applies to Ultimate boards only",
+                ));
+            };
+            let (mv, stats) =
+                rave_grave_move(&g, budget, ai_type == "MCTS+GRAVE", rave_k, &opts, reuse);
+            (mv, stats, true)
+        }
+        "Flat MCTS" => {
+            if !c_mcts {
+                return Err(String::from(
+                    "Flat MCTS requires the native engine (python dev.py build)",
+                ));
+            }
+            let Some(g) = game.ultimate() else {
+                return Err(String::from("Flat MCTS applies to Ultimate boards only"));
+            };
+            let n_moves = g.legal().len().max(1) as u32;
+            let per_move = (budget / n_moves).max(1) as i32;
+            let seed = rand::thread_rng().gen::<u64>();
+            let mv = capi::flat_mcts(g, per_move, seed, &opts).map(from_code);
+            (mv, Vec::new(), false)
+        }
+        "Solver" => match game {
+            Game::Normal(n) => (
+                tablebase::solver_move(&n).map(|m| Move::Normal(m as u8)),
+                Vec::new(),
+                false,
+            ),
+            Game::Ultimate(g) => {
+                if !c_mcts {
+                    return Err(String::from(
+                        "Solver requires the native engine (python dev.py build)",
+                    ));
+                }
+                let (mv, stats) = mcts_move(&g, budget, &opts, reuse, multithreaded, workers);
+                (mv, stats, true)
+            }
+        },
+        "AlphaZero" => {
+            return Err(String::from(
+                "AlphaZero is served by the inference runtime (rustinfer)",
+            ));
+        }
+        other => return Err(format!("Unknown AI type: {other}")),
+    };
+
+    let mut resp = json!({
+        "ok": true,
+        "move": mv.map(|m| m.to_json()).unwrap_or(Value::Null),
+        "note": Value::Null,
+        "top": Value::Null,
+        "progress": Value::Null,
+    });
+    if hooks {
+        apply_hooks(resp.as_object_mut().expect("object"), &stats, mv, budget);
+    }
+    Ok(resp)
+}
+
+fn handle_search(v: &Value) -> Result<Value, String> {
+    let game = Game::from_json(v.get("game").ok_or("missing 'game'")?)?;
+    let algo = v
+        .get("algo")
+        .and_then(Value::as_str)
+        .ok_or("missing 'algo'")?;
+    let opts = parse_opts(v.get("opts"));
+    let seed = v
+        .get("seed")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| rand::thread_rng().gen::<u64>());
+    match algo {
+        "mcts" | "rave" | "grave" => {
+            let Some(g) = game.ultimate() else {
+                return Err(String::from("Ultimate boards only"));
+            };
+            let iterations = v.get("iterations").and_then(Value::as_i64).unwrap_or(800) as i32;
+            let res = if algo == "mcts" {
+                capi::mcts_search(g, iterations, seed, &opts, None)
+            } else {
+                let k = v.get("k").and_then(Value::as_i64).unwrap_or(150) as i32;
+                capi::rave_grave_search(g, iterations, seed, k, algo == "grave", &opts, None)
+            };
+            let Some((mv, stats, _tree)) = res else {
+                return Err(String::from("native search failed"));
+            };
+            let stats_json: Vec<Value> = stats
+                .iter()
+                .map(|s| json!([s.move_code, s.visits, s.wins, s.mover, s.draws]))
+                .collect();
+            Ok(json!({ "ok": true, "move": mv, "stats": stats_json }))
+        }
+        "minimax_ultimate" => {
+            let g = game.ultimate().ok_or("Ultimate boards only")?;
+            let depth = v.get("depth").and_then(Value::as_i64).unwrap_or(3) as i32;
+            let mv = capi::minimax_ultimate(g, depth, &opts).map(|c| json!([c / 9, c % 9]));
+            Ok(json!({ "ok": true, "move": mv.unwrap_or(Value::Null) }))
+        }
+        "minimax_pro" => {
+            let g = game.ultimate().ok_or("Ultimate boards only")?;
+            let depth = v.get("depth").and_then(Value::as_i64).unwrap_or(3) as i32;
+            let (pro, time_ms) = parse_pro_time(v.get("pro"));
+            let res = capi::minimax_pro(g, depth, time_ms, &pro);
+            let (mv, score) = match res {
+                Some((code, score)) => (json!([code / 9, code % 9]), score),
+                None => (Value::Null, 0.0),
+            };
+            Ok(json!({ "ok": true, "move": mv, "score": score }))
+        }
+        "minimax_normal" => {
+            let n = game.normal().ok_or("Normal boards only")?;
+            let res = capi::minimax_normal(&n.cells, n.current);
+            let (mv, score) = match res {
+                Some((best, score)) => (json!(best), score),
+                None => (Value::Null, 0.0),
+            };
+            Ok(json!({ "ok": true, "move": mv, "score": score }))
+        }
+        "flat_mcts" => {
+            let g = game.ultimate().ok_or("Ultimate boards only")?;
+            let per_move = v.get("per_move").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let mv = capi::flat_mcts(g, per_move, seed, &opts).map(|c| json!([c / 9, c % 9]));
+            Ok(json!({ "ok": true, "move": mv.unwrap_or(Value::Null) }))
+        }
+        "rollout" => {
+            let g = game.ultimate().ok_or("Ultimate boards only")?;
+            let mark = |res: i32| match res {
+                1 => Some("X"),
+                2 => Some("O"),
+                3 => Some("D"),
+                _ => None,
+            };
+            if field_bool(v, "trace", false) {
+                let (res, seq) = capi::rollout_trace(g, &opts, seed);
+                let moves: Vec<Value> = seq.into_iter().map(|k| json!([k / 9, k % 9])).collect();
+                Ok(json!({ "ok": true, "result": mark(res), "trace": moves }))
+            } else {
+                let res = capi::rollout(g, &opts, seed);
+                Ok(json!({ "ok": true, "result": mark(res), "trace": Value::Null }))
+            }
+        }
+        other => Err(format!("unknown search algo '{other}'")),
+    }
+}
+
+fn encode_analysis(a: &Analysis) -> Value {
+    let items: Vec<Value> = a
+        .items
+        .iter()
+        .map(|it| json!({ "move": it.mv.to_json(), "pct": it.pct, "reason": it.reason }))
+        .collect();
+    let (x, d, o) = a.rates;
+    json!({ "ok": true, "items": items, "rates": [x, d, o] })
+}
+
+fn handle_analyze(v: &Value) -> Result<Value, String> {
+    let game = Game::from_json(v.get("game").ok_or("missing 'game'")?)?;
+    let opts = parse_opts(v.get("opts"));
+    let budget = v
+        .get("budget")
+        .and_then(Value::as_u64)
+        .map(|n| n.clamp(1, u32::MAX as u64) as u32)
+        .unwrap_or(2000);
+    let reuse = field_bool(v, "tree_reuse", true);
+    if game.is_over() {
+        let a = Analysis {
+            items: Vec::new(),
+            rates: analysis::terminal_rates(game.result_code()),
+        };
+        return Ok(encode_analysis(&a));
+    }
+    let a = match game {
+        Game::Normal(_) => {
+            analysis::analyze_normal(&game).ok_or_else(|| String::from("normal analysis failed"))?
+        }
+        Game::Ultimate(_) => analysis::analyze_ultimate(&game, budget, &opts, reuse)?,
+    };
+    Ok(encode_analysis(&a))
+}
+
+fn handle_tables(v: &Value) -> Result<Value, String> {
+    let tb = tablebase::global();
+    if let Some(path) = v.get("write").and_then(Value::as_str) {
+        tb.write_file(path)?;
+    }
+    Ok(json!({
+        "ok": true,
+        "stats": {
+            "bytes": tablebase::STATES,
+            "reachable": tb.reachable(),
+            "terminal": tb.terminal(),
+            "empty_board": tb.value(0),
+        }
+    }))
+}
+
+fn handle_tablebase_value(v: &Value) -> Result<Value, String> {
+    let board = v
+        .get("board")
+        .and_then(Value::as_str)
+        .ok_or("missing 'board'")?;
+    let current = v.get("current").and_then(Value::as_u64).unwrap_or(0) as u8;
+    let n = Normal::from_board_str(board, current)?;
+    let val = tablebase::global().value_of(&n.cells);
+    Ok(json!({ "ok": true, "value": val, "reachable": val.is_some() }))
+}
+
+fn game_or_err(v: &Value) -> Result<Game, String> {
+    Game::from_json(v.get("game").ok_or("missing 'game'")?)
+}
+
+fn handle_opening_book(v: &Value) -> Result<Value, String> {
+    let game = game_or_err(v)?;
+    let book = match v.get("book") {
+        None | Some(Value::Null) => Book::default_book(),
+        Some(b) => Book::from_json(b)?,
+    };
+    let mv = books::opening_book_move(&game, &book);
+    Ok(json!({ "ok": true, "move": mv.map(|m| m.to_json()).unwrap_or(Value::Null) }))
+}
+
+fn handle_request_inner(req: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(req).map_err(|e| format!("bad json: {e}"))?;
+    let op = v
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or_else(|| String::from("missing 'op'"))?;
+    match op {
+        "ping" => Ok(json!({ "ok": true })),
+        "reset" => {
+            clear_cache();
+            Ok(json!({ "ok": true }))
+        }
+        "move" => handle_move(&v),
+        "search" => handle_search(&v),
+        "analyze" => handle_analyze(&v),
+        "basic" => {
+            let game = game_or_err(&v)?;
+            Ok(
+                json!({ "ok": true, "move": books::get_basic_move(&game).map(|m| m.to_json()).unwrap_or(Value::Null) }),
+            )
+        }
+        "opening_book" => handle_opening_book(&v),
+        "tables" => handle_tables(&v),
+        "tablebase_value" => handle_tablebase_value(&v),
+        other => Err(format!("unknown op '{other}'")),
+    }
+}
+
+/// Handle one JSON request; never panics — errors come back as
+/// `{"ok": false, "error": ...}`.
+pub fn handle_request(req: &str) -> String {
+    let result = std::panic::catch_unwind(|| handle_request_inner(req)).unwrap_or_else(|_| {
+        Err(String::from(
+            "native engine panicked while handling the request",
+        ))
+    });
+    match result {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ultimate_payload(
+        px: [u16; 9],
+        po: [u16; 9],
+        mx: u16,
+        mo: u16,
+        current: u8,
+        active: i32,
+    ) -> Value {
+        json!({ "kind": "ultimate", "px": px, "po": po, "mx": mx, "mo": mo, "current": current, "active": active })
+    }
+
+    fn forced_win() -> Value {
+        // X has two marks in macro 2 (cells 4 and 6? code): the same position
+        // tests/test_ai.py::test_ultimate_game_winning_moves seeds (px[2]=3,
+        // mx=0b11, active=2, X to move) -> winning move (2,2).
+        let mut px = [0u16; 9];
+        px[2] = 3;
+        ultimate_payload(px, [0; 9], 0b0000_0011, 0, 0, 2)
+    }
+
+    fn request(v: Value) -> Value {
+        let s = handle_request(&v.to_string());
+        serde_json::from_str(&s).expect("engine replies with JSON")
+    }
+
+    #[test]
+    fn move_dispatch_finds_forced_win_across_engines() {
+        let game = forced_win();
+        for ai_type in [
+            "Minimax",
+            "Minimax Pro",
+            "MCTS+RAVE",
+            "MCTS+GRAVE",
+            "Solver",
+        ] {
+            let mut req = json!({ "op": "move", "game": game, "ai_type": ai_type, "budget": 1200, "depth": 4 });
+            req["opening_book"] = json!(false);
+            let resp = request(req);
+            assert_eq!(resp["ok"], true, "{ai_type}: {resp}");
+            assert_eq!(resp["move"], json!([2, 2]), "{ai_type}: {resp}");
+        }
+    }
+
+    #[test]
+    fn mcts_move_fills_trace_hooks_and_book_notes() {
+        // out-of-book position: X (0,0), O (0,4)
+        let mut px = [0u16; 9];
+        px[0] = 1;
+        let mut po = [0u16; 9];
+        po[0] = 1 << 4;
+        let game = ultimate_payload(px, po, 0, 0, 0, 4);
+        let resp = request(json!({
+            "op": "move", "game": game, "ai_type": "MCTS", "budget": 200, "tree_reuse": true
+        }));
+        assert_eq!(resp["ok"], true, "{resp}");
+        assert!(resp["move"].is_array());
+        let top = resp["top"].as_array().expect("top list");
+        assert!(!top.is_empty() && top.len() <= 3);
+        assert!(resp["progress"].is_object());
+
+        // empty board hits the opening book
+        let fresh = ultimate_payload([0; 9], [0; 9], 0, 0, 0, -1);
+        let resp =
+            request(json!({ "op": "move", "game": fresh, "ai_type": "MCTS", "budget": 200 }));
+        assert_eq!(resp["note"], "opening book");
+        assert!(resp["top"].is_null());
+    }
+
+    #[test]
+    fn normal_dispatch_and_analysis() {
+        // X X . / O O . / . . . : only winning move is 2 (top row)
+        let normal = json!({ "kind": "normal", "board": "XX.OO....", "current": 0 });
+        let resp =
+            request(json!({ "op": "move", "game": normal, "ai_type": "Solver", "budget": 100 }));
+        assert_eq!(resp["ok"], true, "{resp}");
+        assert_eq!(resp["move"], json!(2), "{resp}");
+
+        let resp = request(json!({ "op": "analyze", "game": normal, "budget": 100 }));
+        assert_eq!(resp["ok"], true, "{resp}");
+        assert!(resp["items"].as_array().is_some());
+        assert_eq!(resp["items"][0]["reason"], "Win");
+
+        // terminal draw → rates (0, 1, 0), no items
+        let done = json!({ "kind": "normal", "board": "XXOOOXXOX", "current": 0 });
+        let resp = request(json!({ "op": "analyze", "game": done, "budget": 100 }));
+        assert_eq!(resp["rates"], json!([0.0, 1.0, 0.0]));
+        assert_eq!(resp["items"], json!([]));
+    }
+
+    #[test]
+    fn tablebase_matches_the_committed_state_counts() {
+        let resp = request(json!({ "op": "tables" }));
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["stats"]["reachable"], 5478);
+        assert_eq!(resp["stats"]["empty_board"], 0);
+        let resp = request(json!({ "op": "tablebase_value", "board": ".........","current": 0 }));
+        assert_eq!(resp["value"], 0);
+        assert_eq!(resp["reachable"], true);
+    }
+
+    #[test]
+    fn unknown_engine_and_bad_requests_are_errors_not_panics() {
+        let game = ultimate_payload([0; 9], [0; 9], 0, 0, 0, -1);
+        let resp = request(json!({ "op": "move", "game": game, "ai_type": "Nope" }));
+        assert_eq!(resp["ok"], false);
+        let raw: Value = serde_json::from_str(&handle_request("{not json")).unwrap();
+        assert_eq!(raw["ok"], false);
+        let raw: Value = serde_json::from_str(&handle_request("{\"op\":\"ping\"}")).unwrap();
+        assert_eq!(raw["ok"], true);
+    }
+
+    #[test]
+    fn normal_rejects_mcts_family_with_clear_error() {
+        let game = json!({ "kind": "normal", "board": ".........", "current": 0 });
+        let resp = request(
+            json!({ "op": "move", "game": game, "ai_type": "MCTS", "opening_book": false }),
+        );
+        assert_eq!(resp["ok"], false);
+        assert!(resp["error"]
+            .as_str()
+            .unwrap()
+            .contains("Ultimate boards only"));
+    }
+}

@@ -44,7 +44,7 @@ flags so you do not have to maintain separate command lines.
 | `lint` | Run `ruff check .` (rules configured in `pyproject.toml`) |
 | `format` | Check Python formatting (`ruff format --check .`; `format-write` fixes) |
 | `fmt` | Check Rust formatting (`cargo fmt --all -- --check`; `fmt-write` fixes) |
-| `mypy` | Type-check FFI boundary modules (`src/engines/cengine.py`, `src/az/rustbridge.py`) |
+| `mypy` | Type-check FFI boundary modules (`src/engines/native.py`, `src/az/rustbridge.py`) |
 | `clippy` | Run `cargo clippy -D warnings` on `sba_game` |
 | `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` + native Vulkan features) |
 | `cgate` | Check all five C files with `-std=c11 -Wall -Wextra -Werror` |
@@ -96,20 +96,21 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
 ## Repository Layout
 
 - `src/core/`: Normal 3×3 game rules and constants (`game.py`)
-- `src/engines/`: Engine dispatch facade (`ai.py`), unified C ctypes bridge
-  (`cengine.py`), and C search backends (`sba_*.c`, `sba_ultt.h`) compiled into
-  `bin/sba_engine.dll`/`.so` and statically linked into `sba-core`
+- `src/engines/`: Engine dispatch facade (`ai.py`), the JSON boundary to the
+  native engine (`native.py`), and C search backends (`sba_*.c`, `sba_ultt.h`)
+  compiled into `bin/sba_engine.dll`/`.so` and statically linked into `sba-core`
 - `src/az/`: AlphaZero training/self-play (`alphazero.py`), Rust self-play runner
   (`rustselfplay.py`), persistent Rust inference client (`rustinfer.py`), and
   ctypes state wrapper (`rustbridge.py`) for `bin/sba_game.dll`/`.so`
-- `src/analysis/`: Position evaluation, win-rate hints, 3×3 tablebase, and
-  opening book (`analysis.py`, `tablebase.py`, `books.py`)
 - `src/ui/`: PySide6 desktop app (`qtui.py`), Textual TUI (`tui.py`,
   `tui_tools.py`), and console output helper (`cli_output.py`)
 - `src/session/`: Session state and entry routing (`SBA.py`, wrapped by root
   `sba.py`)
-- `src/sba-game/`, `src/sba-core/`: Workspace Cargo crates sharing root
-  `Cargo.toml`, `Cargo.lock`, and `target/`
+- `src/sba-game/`, `src/sba-core/`, `src/sba-engine/`: Workspace Cargo crates
+  sharing root `Cargo.toml`, `Cargo.lock`, and `target/`. `sba-engine` is the
+  native engine cdylib (D97): it links the C search kernels and owns the move
+  dispatch, tree-reuse cache, Basic heuristic, opening books, the 3×3
+  tablebase and position analysis (the retired `analysis/` package).
 - `src/tools/`: Build script (`build.py`) and benchmark/parity/golden harnesses
 - `tests/`: Pytest suite (native-library tests skip cleanly when binaries are
   not built)

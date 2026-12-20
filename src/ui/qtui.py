@@ -64,7 +64,7 @@ except ImportError:
     raise SystemExit(1) from None
 
 from core.game import X
-from engines import cengine
+from engines import native
 from engines.ai import cfg_session, save_engine_config
 from session.SBA import (
     _az_engine_unavailable,
@@ -877,12 +877,11 @@ class MainWindow(QMainWindow):
             log.error("cannot start the game: %s", " ".join(report["missing"]))
             _show_native_failure(self, report["text"])
             return
-        # 2. The engines that cannot run without the C search core. This is
+        # 2. The engines that cannot run without the native engine. This is
         #    the case the whole-mode check missed: on Normal the board builds
         #    fine, so the old pre-flight let Minimax through and the raise
-        #    landed in AIWorker on the first move. Normal's Solver is exempt
-        #    (tablebase only), and Random/Basic need nothing.
-        if not cengine.available(engine=True):
+        #    landed in AIWorker on the first move. Only Random is exempt.
+        if not native.available():
             report = engine_dependency_report(session)
             if report is not None:
                 log.error("cannot start the game: %s", " ".join(report["missing"]))

@@ -180,11 +180,9 @@ def test_engine_label_fp32_vulkan_and_burn_fallbacks(_native_weights, monkeypatc
     assert SBA.alphazero_engine_label("ultimate") == "burn/wgpu · Default"
 
 
-def test_engine_label_falls_back_to_torch_then_none(_native_weights, monkeypatch):
+def test_engine_label_is_none_without_native_runtime(_native_weights, monkeypatch):
+    """D94: torch is training-only — no native runtime means no label, not 'torch'."""
     monkeypatch.setattr(rustinfer, "runtime_info", lambda weights, exe=None: None)
-    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: object())
-    assert SBA.alphazero_engine_label("ultimate") == "torch"
-    monkeypatch.setattr(SBA.importlib.util, "find_spec", lambda name: None)
     assert SBA.alphazero_engine_label("ultimate") is None
     assert SBA.alphazero_engine_label("normal") is None
 
@@ -343,10 +341,10 @@ def test_alphazero_emits_a_leading_progress_tick(monkeypatch):
 
 def _whole_native(monkeypatch):
     from az import rustbridge
-    from engines import cengine
+    from engines import native
 
     monkeypatch.setattr(rustbridge, "available", lambda: True)
-    monkeypatch.setattr(cengine, "available", lambda engine=False: True)
+    monkeypatch.setattr(native, "available", lambda engine=False: True)
     monkeypatch.setattr(SBA, "alphazero_report", lambda gt: None)
 
 

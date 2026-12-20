@@ -68,8 +68,8 @@ _LIB = None
 _TRIED = False
 _LOAD_LOCK = threading.Lock()
 
-# Module-local indirection, same reason as cengine._cdll: a test that fakes
-# the C engine's loader must not be able to reach this module through the
+# Module-local indirection, same reason as native._cdll: a test that fakes
+# the native loader must not be able to reach this module through the
 # shared `ctypes` module and hand it a stub library.
 _cdll = ctypes.CDLL
 
@@ -347,7 +347,7 @@ class RustUltimateGame:
 
     def sba_ffi(self):
         """(cells, macro, player, active) as FFI-ready ctypes arrays —
-        cengine's serialize fast path: one Rust call replaces the per-cell
+        native's serialize fast path: one Rust call replaces the per-cell
         Python property materialization on the stage-1 self-play path."""
         cells = (ctypes.c_int32 * 81)()
         macro = (ctypes.c_int32 * 9)()

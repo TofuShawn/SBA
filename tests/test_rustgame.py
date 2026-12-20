@@ -116,14 +116,14 @@ def test_make_game_returns_the_rust_layer():
     assert isinstance(alphazero.make_game("ultimate"), RustUltimateGame)
 
 
-def test_serialize_ffi_matches_cengine_packing():
-    """D50 fast path: sba_ffi() must equal cengine.serialize_ultimate's
+def test_serialize_ffi_matches_native_packing():
+    """D50 fast path: sba_ffi() must equal native.serialize_ultimate's
     list contract, cell for cell, across random positions."""
-    from engines import cengine
+    from engines import native
 
     rng = random.Random(SEED + 3)
     for ru in _rust_positions(rng, 30):
-        cells, macro, player, active = cengine.serialize_ultimate(ru)
+        cells, macro, player, active = native.serialize_ultimate(ru)
         ca, ma, ru_player, ru_active = ru.sba_ffi()
         assert list(ca) == cells
         assert list(ma) == macro
