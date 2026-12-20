@@ -58,14 +58,18 @@ analysis panel, and three play modes.
 
 ## Requirements
 
-- Python **3.12** — the version CI builds and tests with, and the floor the
-  dependencies impose (`numpy>=2.5.5` declares `requires-python >=3.12`).
-- Core deps: `pyside6>=6.12,<7` (desktop), `textual>=8.2.8,<9` (terminal),
-  `rich>=15,<16`, `numpy>=2.5.5,<3`, `safetensors>=0.8.0,<2` (AlphaZero weights /
-  self-play record format)
+- Python **3.12** — the version CI builds and tests with (the training extras
+  `numpy>=2.5.5` require `>=3.12`).
+- Runtime deps (`requirements.txt`): `pyside6-essentials>=6.12,<7` (desktop —
+  no `pyside6-addons`/QtWebEngine; the win-rate chart is self-drawn),
+  `textual>=8.2.8,<9` (terminal), `rich>=15,<16`.
+- Training / evaluation extras (`requirements-train.txt`): `numpy>=2.5.5,<3`,
+  `safetensors>=0.8.0,<2` (AlphaZero weights / self-play record format).
 
 ```bash
 pip install -r requirements.txt
+# only to train / evaluate AlphaZero or load self-play records:
+pip install -r requirements-train.txt
 ```
 
 The native C engine core builds via `python src/tools/build.py` into
@@ -79,17 +83,18 @@ the native backend (since D65).
 
 **Optional — AlphaZero**: playing Ultimate AlphaZero and viewing UI policy
 priors run **without `torch`** via the Rust `sba_debug serve` worker (native
-Vulkan enabled by default, D76–D78) as long as
+Vulkan enabled by default, D76–D79) as long as
 `models/az_ultimate.safetensors` is present (training writes a single
 `.safetensors` file — D74). Prebuilt Windows/Linux release packages already
 bundle `bin/sba_debug[.exe]` (requires a Vulkan-capable driver); when building
 from source, run `cargo build --release -p sba-core --bin sba_debug` (add
 `--no-default-features --features cpu` on GPU-less hosts). `torch` is only
 needed to **train or evaluate** (`--train-az` / `--eval-az`), or to fall back to
-Python inference when `sba_debug` is absent (`numpy` is already in
-`requirements.txt`):
+Python inference when `sba_debug` is absent; both paths also need the training
+extras (`numpy`, `safetensors`) from `requirements-train.txt`:
 
 ```bash
+pip install -r requirements-train.txt
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
@@ -161,8 +166,8 @@ python sba.py --self-test
 ```
 
 Runs the pytest suite covering rules, AI sanity, termination, and AlphaZero
-smoke tests (needs `pip install -r requirements-dev.txt`: pytest is a dev
-tool, not a runtime dependency).
+smoke tests (needs `pip install -r requirements-train.txt -r
+requirements-dev.txt`: pytest is a dev tool, not a runtime dependency).
 
 ### 3b. MCTS benchmark
 
@@ -365,7 +370,12 @@ Python implementation. On RX 7900 XTX the native Vulkan backend (default since
 D78; D76–D77) removes that `burn/wgpu` bottleneck: `batch-256` dropped to
 `4.48 ms`, `search sims=800` to `16.13 ms`, and `sba_selfplay` (`16` games ×
 `800` sims × `8` threads) improved from `106.25 s` to `14.61 s` (`7.27×`,
-`8`-game probe `7.5 → 46.2 pos/s`).
+`8`-game probe `7.5 → 46.2 pos/s`). With `VK_KHR_cooperative_matrix` (D79) the
+channels=128 3×3 convs run fp16×fp16→fp32 (fp32 fallback on devices without
+it): `batch-256` `4.48 → 2.05 ms` (~`35.6 TFLOP/s` fp16), self-play `14.45 →
+8.52 s` (`1.70×`; `12.5×` vs wgpu) with the seed-100 moves/results unchanged;
+policy/value error vs torch rises from ~`1e-6` to ~`5e-4`/`1.7e-4` (softmax
+~`3e-5`), and `SBA_VK_FP32_CONV=1` forces the fp32 kernels.
 
 AZ self-play runs ~7–9 s/game @80 sims (128ch/5blocks, 1 worker) — the loop
 is NN-forward-bound, so state-layer gains are bounded by Amdahl.

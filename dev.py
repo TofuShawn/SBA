@@ -191,7 +191,7 @@ TASKS = {
         ),
     ),
     "clippy-core": (
-        "cargo clippy -D warnings on sba-core (CI Linux gate, default wgpu)",
+        "cargo clippy -D warnings on sba-core (CI Linux gate, default wgpu+vulkan)",
         lambda a: crate_task("sba-core", ["clippy", "--release", "--", "-D", "warnings"]),
     ),
     "cgate": ("C warnings gate (-Wall -Wextra -Werror, mirrors CI)", lambda a: wsl_gcc_check()),

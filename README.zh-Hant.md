@@ -42,12 +42,18 @@
 
 ## 環境需求
 
-- Python **3.12** —— CI 建置與測試使用的版本，也是依賴本身的下限
-  （`numpy>=2.5.5` 宣告 `requires-python >=3.12`）。
-- 核心依賴：`pyside6>=6.12,<7`（桌面版）、`textual>=8.2.8,<9`（終端機版）、`rich>=15,<16`、`numpy>=2.5.5,<3`、`safetensors>=0.8.0,<2`（AlphaZero 權重／自對弈記錄格式）
+- Python **3.12** —— CI 建置與測試使用的版本（訓練附加套件 `numpy>=2.5.5`
+  需要 `>=3.12`）。
+- 執行期依賴（`requirements.txt`）：`pyside6-essentials>=6.12,<7`（桌面版；
+  不裝 `pyside6-addons`／QtWebEngine，勝率圖改為自繪）、`textual>=8.2.8,<9`
+  （終端機版）、`rich>=15,<16`。
+- 訓練／評估附加套件（`requirements-train.txt`）：`numpy>=2.5.5,<3`、
+  `safetensors>=0.8.0,<2`（AlphaZero 權重／自對弈記錄格式）。
 
 ```bash
 pip install -r requirements.txt
+# 僅在訓練／評估 AlphaZero 或讀取自對弈記錄時：
+pip install -r requirements-train.txt
 ```
 
 原生 C 引擎核心以 `python src/tools/build.py` 編譯至
@@ -60,14 +66,16 @@ pip install -r requirements.txt
 **選用 — AlphaZero**：只要備有 `models/az_ultimate.safetensors`（D74 起訓練僅輸出
 單一 `.safetensors` 權重），在終極模式對弈 AlphaZero 與顯示 UI 策略熱力圖皆可
 **免裝 `torch`** 直接透過 `sba_debug serve` 執行（預設啟用原生 Vulkan，
-D76–D78）。GitHub Releases 預建置的 Windows／Linux 發行包已內附
+D76–D79）。GitHub Releases 預建置的 Windows／Linux 發行包已內附
 `bin/sba_debug[.exe]`（執行需具備 Vulkan 驅動）；從原始碼建置請跑
 `cargo build --release -p sba-core --bin sba_debug`（無 GPU 環境請改加
 `--no-default-features --features cpu`）。僅在需要**訓練／評估**
 （`--train-az`／`--eval-az`）或未建置 `sba_debug` 時使用 Python 後備，才需安裝
-`torch`（`numpy` 已列入 `requirements.txt`）：
+`torch`；這兩條路徑同時需要 `requirements-train.txt` 的訓練附加套件
+（`numpy`／`safetensors`）：
 
 ```bash
+pip install -r requirements-train.txt
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
@@ -134,7 +142,7 @@ python sba.py --self-test
 ```
 
 跑 pytest 套件：規則、AI 正確性、對局終止、AlphaZero 冒煙（需
-`pip install -r requirements-dev.txt`：pytest 屬開發工具，不在 runtime 依賴裡）。
+`pip install -r requirements-train.txt -r requirements-dev.txt`：pytest 屬開發工具，不在 runtime 依賴裡）。
 
 ### 3b. MCTS 對戰測試
 
@@ -321,6 +329,12 @@ parity 200/200 top-1（100%）/ KL 0.0000——200 局全部位元組級相等�
 後端後（D76–D78），RX 7900 XTX 上 `batch-256` 降至 `4.48 ms`、
 `search sims=800` 降至 `16.13 ms`，`sba_selfplay`（16 局 × 800 sims × 8
 threads）由 `106.25 s` 降至 `14.61 s`（`7.27×`，8 局探針 `7.5 → 46.2 pos/s`）。
+再啟用 `VK_KHR_cooperative_matrix` 後（D79），channels=128 的 3×3 卷積改走
+fp16×fp16→fp32（無此擴充的裝置退回 fp32）：`batch-256` 由 `4.48 ms` 降至
+`2.05 ms`（約 `35.6 TFLOP/s` fp16），自對弈由 `14.45 s` 降至 `8.52 s`
+（`1.70×`；對 wgpu 為 `12.5×`），seed 100 的步數與結果不變；對 torch 的
+policy/value 誤差由 ~`1e-6` 升至 ~`5e-4`/`1.7e-4`（softmax ~`3e-5`），
+可用 `SBA_VK_FP32_CONV=1` 強制走 fp32 核心。
 
 AZ 自對弈約 7–9 秒一局（80 sims、單 worker）——瓶頸在神經網路前向，
 狀態層加速受 Amdahl 上限約束。

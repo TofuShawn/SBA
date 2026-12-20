@@ -22,7 +22,6 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen
-from PySide6.QtCharts import QChart, QChartView, QLineSeries, QScatterSeries, QValueAxis
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -52,6 +51,7 @@ from session.SBA import (
 )
 from ui import qtui
 from ui.qt_board import BoardWidget
+from ui.qt_chart import Chart, ChartView, LineSeries, ScatterSeries, ValueAxis
 from ui.qt_widgets import ChamferButton, EndfieldPage
 
 
@@ -113,8 +113,8 @@ class AnalysisWorker(QThread):
         self.heat_ready.emit(heat)
 
 
-class FrostedChartView(QChartView):
-    """Win-rate QChartView backed by a heavily blurred slice of the page backdrop."""
+class FrostedChartView(ChartView):
+    """Win-rate chart backed by a heavily blurred slice of the page backdrop."""
 
     def _page(self):
         w = self.parentWidget()
@@ -300,8 +300,8 @@ class GamePage(EndfieldPage):
     def _build_hist_chart(self):
         """Win-rate chart (lives under the board, so the right panel spans
         the full window height); single X-win-rate line with a 50% reference."""
-        self.hist_chart = QChart()
-        self.hist_chart.setAnimationOptions(QChart.NoAnimation)
+        self.hist_chart = Chart()
+        self.hist_chart.setAnimationOptions(Chart.NoAnimation)
         self.hist_chart.legend().setVisible(False)  # the deck label carries it
         # end-of-game full-curve fit state (animated axis rescale)
         self._chart_fit = False
@@ -310,41 +310,39 @@ class GamePage(EndfieldPage):
         self._chart_anim.setEasingCurve(QEasingCurve.OutCubic)
         self._chart_anim.valueChanged.connect(self._on_chart_fit)
         self.hist_chart.setBackgroundVisible(False)
-        self.hist_x_series = QLineSeries()
+        self.hist_x_series = LineSeries()
         self.hist_x_series.setName(t("X win rate", "X 勝率"))
-        self.hist_ref = QLineSeries()
+        self.hist_ref = LineSeries()
         self.hist_ref.setName("50%")
+        self.hist_ref.setInteractive(False)
         self.hist_chart.addSeries(self.hist_x_series)
         self.hist_chart.addSeries(self.hist_ref)
-        self.hist_axis = QValueAxis()
-        self.hist_axis_y = QValueAxis()
+        self.hist_axis = ValueAxis()
+        self.hist_axis_y = ValueAxis()
         self.hist_axis.setRange(0, 1)
         self.hist_axis.setTitleText(t("Step", "步"))
         self.hist_axis_y.setRange(0, 100)
         self.hist_axis_y.setTitleText("%")
         self.hist_chart.addAxis(self.hist_axis, Qt.AlignBottom)
         self.hist_chart.addAxis(self.hist_axis_y, Qt.AlignLeft)
-        self.hist_x_series.attachAxis(self.hist_axis)
-        self.hist_x_series.attachAxis(self.hist_axis_y)
-        self.hist_ref.attachAxis(self.hist_axis)
-        self.hist_ref.attachAxis(self.hist_axis_y)
-        self.hist_dot = QScatterSeries()
-        self.hist_dot.setName(t("Current", "目前"))
-        self.hist_dot.setMarkerSize(8.0)
-        self.hist_dot.setMarkerShape(QScatterSeries.MarkerShapeRectangle)
+        self.hist_dot = ScatterSeries()
         self.hist_chart.addSeries(self.hist_dot)
-        self.hist_dot.attachAxis(self.hist_axis)
-        self.hist_dot.attachAxis(self.hist_axis_y)
         # Endfield look: one clean 2px line, no per-point markers (the dot
         # markers made the polyline read as "broken"), integer axis labels.
         self.hist_x_series.setPointsVisible(False)
         self.hist_axis.setLabelFormat("%d")
         self.hist_axis_y.setLabelFormat("%d")
+        self.hist_dot.setName(t("Current", "目前"))
+        self.hist_dot.setMarkerShape(ScatterSeries.MarkerShapeRectangle)
         self.hist_dot.setMarkerSize(10.0)
         self.hist_chart_view = FrostedChartView(self.hist_chart)
         self.hist_chart_view.setRenderHint(QPainter.Antialiasing)
         self.hist_chart_view.setMinimumHeight(200)
         self.hist_chart_view.setBackgroundBrush(Qt.NoBrush)
+        self.hist_chart_view.set_tooltip_formatter(
+            lambda x, y: f"{t('Step', '步')} {int(round(x))} · {y:.0f}%"
+        )
+        self.hist_chart_view.point_clicked.connect(self.on_chart_point_clicked)
         return self.hist_chart_view
 
     def _apply_chart_theme(self):
@@ -744,6 +742,13 @@ class GamePage(EndfieldPage):
         if k is not None and k != self.step_idx:
             self.go_to_step(k)
 
+    def on_chart_point_clicked(self, k):
+        """Clicking a plotted point jumps to that history step."""
+        if self.session is None:
+            return
+        if 0 <= k <= len(self.session.get("moves", [])):
+            self.go_to_step(k)
+
     def refresh(self):
         if self.game is None:
             return
@@ -1042,7 +1047,9 @@ class GamePage(EndfieldPage):
             return
         self.busy = False
         log.error("AI move failed: %s", message)
+        self.think_lbl.setVisible(False)
         self.refresh()
+        self.status_text.setText(t("AI error: ", "AI 錯誤：") + message)
 
     def _reap_sender(self):
         worker = self.sender()

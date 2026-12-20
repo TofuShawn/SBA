@@ -10,8 +10,10 @@ flags so you do not have to maintain separate command lines.
 ## Prerequisites
 
 - **Python 3.12+** in a `.venv` at the repo root (`pip install -r
-  requirements.txt -r requirements-dev.txt`; CI runs on Python 3.12; `torch` is
-  optional — see [README.md](../README.md)).
+  requirements.txt -r requirements-train.txt -r requirements-dev.txt`; CI runs
+  on Python 3.12; `requirements.txt` is the slim player runtime,
+  `requirements-train.txt` adds `numpy`/`safetensors` for training and the test
+  suite, and `torch` stays optional — see [README.md](../README.md)).
 - **C and Rust toolchains**: `src/tools/build.py` checks `PATH` for `gcc` /
   `clang` and `cargo` first, then falls back to WSL (`mingw-w64-gcc` + `cargo`
   with the `x86_64-pc-windows-gnu` target). Compiled libraries land in `bin/`
@@ -44,7 +46,7 @@ flags so you do not have to maintain separate command lines.
 | `fmt` | Check Rust formatting (`cargo fmt --all -- --check`; `fmt-write` fixes) |
 | `mypy` | Type-check FFI boundary modules (`src/engines/cengine.py`, `src/az/rustbridge.py`) |
 | `clippy` | Run `cargo clippy -D warnings` on `sba_game` |
-| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` backend) |
+| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` + native Vulkan features) |
 | `cgate` | Check all five C files with `-std=c11 -Wall -Wextra -Werror` |
 | `complexity` | Print warn-only `C901` (`src/ui/`) and >50-line function report (`src/`) |
 | `coverage` | Run `pytest --cov` (minimum 65% configured in `pyproject.toml`) |
@@ -53,13 +55,13 @@ flags so you do not have to maintain separate command lines.
 Before committing, run `python dev.py check` (which executes `lint`, `format`,
 `fmt`, `mypy`, `cgate`, `clippy`, `clippy-core`, `test-rust`, `test`, and
 `self-test` in order and stops on the first failure). `clippy-core` compiles
-the default `wgpu` backend without needing a GPU, and `test-rust` already
+the default `wgpu` + native Vulkan features without needing a GPU, and `test-rust` already
 switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,
 `sba_selfplay`, `bench_burn`) for exe-dependent `pytest` tests, pass
 `--no-default-features --features cpu` (default builds enable native Vulkan
 and need a Vulkan driver at runtime). The native Vulkan compute inference
-backend (D76–D78, embedded `.spv`, no build-time Vulkan SDK / `glslc` needed)
+backend (D76–D79, embedded `.spv`, no build-time Vulkan SDK / `glslc` needed)
 is enabled by default:
 
 ```bash
@@ -70,7 +72,10 @@ With the default features, `sba_debug`, `bench_burn`, and `sba_selfplay`
 (via `worker::BatchNet`, D77) all run on the native Vulkan engine. Pass
 `--no-default-features --features cpu` for a CPU-only build (free of `ash` /
 Vulkan, used by headless CI), or `--no-default-features --features wgpu` for
-burn/wgpu-only.
+burn/wgpu-only. On devices exposing `VK_KHR_cooperative_matrix` (subgroup 64,
+16×16×16 fp16→fp32) the channels=128 3×3 convs run on cooperative matrices;
+other devices keep the fp32 kernels, and `SBA_VK_FP32_CONV=1` forces the fp32
+path at runtime for parity checks.
 
 CI enforces the same gates across Linux and Windows.
 

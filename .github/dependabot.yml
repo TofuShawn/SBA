@@ -6,9 +6,10 @@ updates:
     schedule:
       interval: "weekly"
 
-  # runtime + dev manifests (requirements*.txt): PySide6, textual, rich,
-  # pytest, ruff. torch is not listed in them (CI installs the CPU wheel
-  # from the PyTorch index) so dependabot cannot drag the CUDA bundle in.
+  # runtime + train + dev manifests (requirements*.txt): PySide6, textual,
+  # rich, numpy, safetensors, pytest, ruff. torch is not listed in them (CI
+  # installs the CPU wheel from the PyTorch index) so dependabot cannot drag
+  # the CUDA bundle in.
   # target-branch dev: dependency bumps are integration-line changes, and
   # letting them land on main would bypass dev's CI and collide at the next
   # dev -> main merge. Actions stay on main (release pipeline reads them).
