@@ -27,6 +27,11 @@ path = "src/sba_selfplay.rs"
 name = "sba_debug"
 path = "src/sba_debug.rs"
 
+[[bin]]
+name = "sba_train"
+path = "src/sba_train.rs"
+required-features = ["train"]
+
 [features]
 default = ["wgpu", "vulkan"]
 wgpu = ["burn/wgpu"]
@@ -36,6 +41,9 @@ cpu = ["burn/candle"]
 # cpu stays completely free of ash / Vulkan (and --no-default-features
 # --features wgpu stays burn/wgpu-only).
 vulkan = ["dep:ash"]
+# Native Vulkan/WGPU AlphaZero training via burn-autodiff (`sba_train` binary).
+# Opt-in so default self-play builds skip autodiff compilation overhead.
+train = ["burn/autodiff"]
 
 [dependencies]
 ash = { version = "0.38", optional = true }

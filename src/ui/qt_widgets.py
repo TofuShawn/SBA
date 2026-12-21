@@ -11,7 +11,7 @@ colour lookup reads through the live ``qtui`` module so a direct
 import math
 import os
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -359,7 +359,36 @@ class EndfieldPage(QWidget):
             cached = cropped
         return cached
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # During interactive window dragging, avoid synchronously re-rasterizing
+        # and Gaussian-blurring the full-window SVG on every pixel step.
+        if getattr(self, "_backdrop_layers", None):
+            self._backdrop_resizing = True
+            timer = getattr(self, "_backdrop_resize_timer", None)
+            if timer is None:
+                timer = QTimer(self)
+                timer.setSingleShot(True)
+                timer.setInterval(120)
+                timer.timeout.connect(self._finish_backdrop_resize)
+                self._backdrop_resize_timer = timer
+            timer.start()
+
+    def _finish_backdrop_resize(self):
+        self._backdrop_resizing = False
+        self.update()
+
     def _paint_svg_backdrop(self, painter, rel_path, wash=None, blur=0.0, base=None):
+        if getattr(self, "_backdrop_resizing", False):
+            layers = getattr(self, "_backdrop_layers", None)
+            wash_key = wash.rgba() if wash is not None else 0
+            stale = layers.get((rel_path, wash_key, blur)) if layers else None
+            if stale is not None and not stale.isNull():
+                painter.save()
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                painter.drawPixmap(self.rect(), stale)
+                painter.restore()
+                return True
         layer = self._render_svg_layer(rel_path, wash=wash, blur=blur, base=base)
         if layer is None:
             return False

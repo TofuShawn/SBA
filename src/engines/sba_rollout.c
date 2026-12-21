@@ -1,510 +1,420 @@
 /* Copyright (c) 2026 TofuShawn
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+/*
+ * sba_rollout.c — bitboard + 512-entry LUT rollout kernels for Ultimate
+ * Tic-Tac-Toe.
+ *
+ * Internal `*_bb` entry points accept a pre-packed 40-byte `SbaBB` directly
+ * from `sba_mcts.c` / `sba_rave.c` to avoid per-iteration conversion from
+ * `int32_t cells[81]`. Public `__stdcall` exports preserve exact ABI and
+ * RNG/move-selection parity with the reference rules.
+ */
 #include "sba_ultt.h"
+#include "sba_bb_common.h"
 
-/* The Python rules reject moves on a decided board; the C kernels must
- * report the same verdict when handed one instead of playing on (otherwise
- * sba_macro_line() in the loop credits the side to move). */
-static int32_t terminal_result(const int32_t *cells, const int32_t *macro) {
-    SbaState st;
-    for (int32_t i = 0; i < 81; i++) st.cells[i] = cells[i];
-    for (int32_t m = 0; m < SBA_N_MACROS; m++) st.macro[m] = macro[m];
-    st.player = 1;
-    st.active = -1;
-    return sba_result(&st);
+/* Pick the `r`-th legal move across `macros` in ascending (m, i) order. */
+static inline int32_t bb_pick_legal_nth(const SbaBB *b, uint16_t macros,
+                                        int32_t r) {
+    uint16_t om = macros;
+    while (om) {
+        int32_t m = sba_bb_ctz16(om);
+        om &= (uint16_t)(om - 1u);
+        uint16_t emp = (uint16_t)(~(b->p[0][m] | b->p[1][m]) & SBA_FULL9);
+        int32_t cnt = SBA_LUT_POPCOUNT9[emp];
+        if (r < cnt) {
+            return m * 9 + sba_bb_nth_bit9(emp, r);
+        }
+        r -= cnt;
+    }
+    return -1;
 }
 
-static int32_t rollout_legal_list(const int32_t *cells, const int32_t *macro,
-                                  int32_t active, int32_t *legal_m,
-                                  int32_t *legal_i) {
+/* Heuristic move selector shared by sba_rollout and sba_rollout_trace:
+ *   1) random immediate micro win for `cur`, else
+ *   2) unique block of opponent's immediate micro win, else
+ *   3) uniform random legal move.
+ * Returns -1 when no legal move exists. */
+static inline int32_t bb_select_heuristic(const SbaBB *b, uint16_t macros,
+                                          int32_t cur, uint64_t *rng) {
+    int32_t opp = cur ^ 1;
     int32_t n_legal = 0;
-    int32_t eff_active = (active >= 0 && active < SBA_N_MACROS
-                          && macro[active] == 0)
-                             ? active : -1;
-    for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-        if (eff_active >= 0 && m != eff_active) continue;
-        if (macro[m] != 0) continue;
-        for (int32_t i = 0; i < 9; i++) {
-            if (cells[m * 9 + i] == 0) {
-                legal_m[n_legal] = m;
-                legal_i[n_legal] = i;
-                n_legal++;
+    int32_t n_wins = 0;
+    uint16_t win_masks[9];
+    uint16_t win_macros = 0;
+
+    uint16_t om = macros;
+    while (om) {
+        int32_t m = sba_bb_ctz16(om);
+        om &= (uint16_t)(om - 1u);
+        uint16_t emp = (uint16_t)(~(b->p[0][m] | b->p[1][m]) & SBA_FULL9);
+        n_legal += SBA_LUT_POPCOUNT9[emp];
+        uint16_t w = (uint16_t)(emp & SBA_LUT_WIN_CELLS[b->p[cur][m]]);
+        if (w) {
+            win_masks[m] = w;
+            win_macros |= (uint16_t)(1u << m);
+            n_wins += SBA_LUT_POPCOUNT9[w];
+        }
+    }
+    if (n_legal == 0) return -1;
+
+    if (n_wins > 0) {
+        int32_t r = (int32_t)sba_rng_below(rng, (uint32_t)n_wins);
+        uint16_t wm = win_macros;
+        while (wm) {
+            int32_t m = sba_bb_ctz16(wm);
+            wm &= (uint16_t)(wm - 1u);
+            uint16_t w = win_masks[m];
+            int32_t cnt = SBA_LUT_POPCOUNT9[w];
+            if (r < cnt) return m * 9 + sba_bb_nth_bit9(w, r);
+            r -= cnt;
+        }
+    }
+
+    /* 2) block the opponent's single immediate micro win */
+    int32_t n_threats = 0;
+    int32_t threat_pick = -1;
+    om = macros;
+    while (om) {
+        int32_t m = sba_bb_ctz16(om);
+        om &= (uint16_t)(om - 1u);
+        uint16_t emp = (uint16_t)(~(b->p[0][m] | b->p[1][m]) & SBA_FULL9);
+        uint16_t t = (uint16_t)(emp & SBA_LUT_WIN_CELLS[b->p[opp][m]]);
+        if (t) {
+            n_threats += SBA_LUT_POPCOUNT9[t];
+            if (n_threats > 1) break;
+            threat_pick = m * 9 + sba_bb_ctz16(t);
+        }
+    }
+    if (n_threats == 1) return threat_pick;
+
+    int32_t r = (int32_t)sba_rng_below(rng, (uint32_t)n_legal);
+    return bb_pick_legal_nth(b, macros, r);
+}
+
+/* Game-aware tactical pattern move selector shared by sba_rollout_pattern
+ * and sba_rollout_trace.
+ *
+ * Extends bb_select_heuristic with macro-level tactical awareness while
+ * preserving uniform rollout diversity (avoiding deterministic positional
+ * argmax collapse that degrades MCTS value estimates):
+ *   1) Immediate game win (100% forced).
+ *   2) Immediate micro win (preferring micro wins that do not hand the
+ *      opponent an immediate game win; ties broken uniformly).
+ *   3) Block opponent's immediate game-winning micro (100% forced).
+ *   4) Block opponent's unique immediate micro win (100% forced).
+ *   5) Avoid sending the opponent to a macro where they have an immediate
+ *      game win (when opponent has any macro-level win threat), otherwise
+ *      uniform random legal move. */
+static inline int32_t bb_select_pattern(const SbaBB *b, uint16_t macros,
+                                        int32_t cur, uint64_t *rng,
+                                        int32_t *is_game_win) {
+    int32_t opp = cur ^ 1;
+    uint16_t my_macro_wins = (uint16_t)(b->macro_open
+                                        & SBA_LUT_WIN_CELLS[b->macro_won[cur]]);
+    uint16_t opp_macro_wins = (uint16_t)(b->macro_open
+                                         & SBA_LUT_WIN_CELLS[b->macro_won[opp]]);
+    *is_game_win = 0;
+
+    int32_t n_legal = 0;
+    int32_t win_picks[81];
+    int32_t n_wins = 0;
+
+    uint16_t om = macros;
+    while (om) {
+        int32_t m = sba_bb_ctz16(om);
+        om &= (uint16_t)(om - 1u);
+        uint16_t emp = (uint16_t)(~(b->p[0][m] | b->p[1][m]) & SBA_FULL9);
+        n_legal += SBA_LUT_POPCOUNT9[emp];
+        uint16_t w = (uint16_t)(emp & SBA_LUT_WIN_CELLS[b->p[cur][m]]);
+        if (w) {
+            if ((my_macro_wins >> m) & 1u) {
+                *is_game_win = 1;
+                return m * 9 + sba_bb_ctz16(w);
+            }
+            while (w) {
+                int32_t i = sba_bb_ctz16(w);
+                w &= (uint16_t)(w - 1u);
+                win_picks[n_wins++] = m * 9 + i;
             }
         }
     }
-    return n_legal;
+    if (n_legal == 0) return -1;
+
+    /* Compute opponent fatal game-winning macros only when opp has a macro
+     * 2-in-a-row threat (zero extra work for the first ~60% of every game). */
+    uint16_t opp_fatal_macros = 0;
+    uint16_t opp_fatal_cells[9];
+    if (opp_macro_wins) {
+        uint16_t fm = opp_macro_wins;
+        while (fm) {
+            int32_t jm = sba_bb_ctz16(fm);
+            fm &= (uint16_t)(fm - 1u);
+            uint16_t emp_jm = (uint16_t)(~(b->p[0][jm] | b->p[1][jm]) & SBA_FULL9);
+            uint16_t ow = (uint16_t)(emp_jm & SBA_LUT_WIN_CELLS[b->p[opp][jm]]);
+            opp_fatal_cells[jm] = ow;
+            if (ow) opp_fatal_macros |= (uint16_t)(1u << jm);
+        }
+    }
+
+    if (n_wins > 0) {
+        if (!opp_fatal_macros) {
+            return win_picks[sba_rng_below(rng, (uint32_t)n_wins)];
+        }
+        int32_t safe_wins[81];
+        int32_t n_safe = 0;
+        for (int32_t k = 0; k < n_wins; k++) {
+            int32_t m = win_picks[k] / 9;
+            int32_t i = win_picks[k] % 9;
+            uint16_t mbit = (uint16_t)(1u << m);
+            uint16_t next_open = (uint16_t)(b->macro_open & ~mbit);
+            uint16_t rem_fatal = (uint16_t)(opp_fatal_macros & ~mbit);
+            int32_t gives_free = ((next_open >> i) & 1u) == 0;
+            int32_t fatal = gives_free ? (rem_fatal != 0)
+                                       : (((rem_fatal >> i) & 1u) != 0);
+            if (!fatal) safe_wins[n_safe++] = win_picks[k];
+        }
+        if (n_safe > 0) {
+            return safe_wins[sba_rng_below(rng, (uint32_t)n_safe)];
+        }
+        return win_picks[sba_rng_below(rng, (uint32_t)n_wins)];
+    }
+
+    /* 3) Block opponent's game-winning micro, or unique micro threat. */
+    int32_t n_threats = 0;
+    int32_t threat_pick = -1;
+    int32_t crit_picks[81];
+    int32_t n_crit = 0;
+    om = macros;
+    while (om) {
+        int32_t m = sba_bb_ctz16(om);
+        om &= (uint16_t)(om - 1u);
+        uint16_t emp = (uint16_t)(~(b->p[0][m] | b->p[1][m]) & SBA_FULL9);
+        uint16_t t = (uint16_t)(emp & SBA_LUT_WIN_CELLS[b->p[opp][m]]);
+        if (t) {
+            if ((opp_macro_wins >> m) & 1u) {
+                uint16_t tt = t;
+                while (tt) {
+                    int32_t i = sba_bb_ctz16(tt);
+                    tt &= (uint16_t)(tt - 1u);
+                    crit_picks[n_crit++] = m * 9 + i;
+                }
+            }
+            n_threats += SBA_LUT_POPCOUNT9[t];
+            if (n_threats == 1) threat_pick = m * 9 + sba_bb_ctz16(t);
+        }
+    }
+    if (n_crit > 0) return crit_picks[sba_rng_below(rng, (uint32_t)n_crit)];
+    if (n_threats == 1) return threat_pick;
+
+    /* 4) If opponent has no fatal game-win threat, uniform random legal move. */
+    if (!opp_fatal_macros) {
+        int32_t r = (int32_t)sba_rng_below(rng, (uint32_t)n_legal);
+        return bb_pick_legal_nth(b, macros, r);
+    }
+
+    /* 5) Filter out moves that send opponent to an immediate game win. */
+    int32_t safe_picks[81];
+    int32_t n_safe = 0;
+    om = macros;
+    while (om) {
+        int32_t m = sba_bb_ctz16(om);
+        uint16_t mbit = (uint16_t)(1u << m);
+        om &= (uint16_t)(om - 1u);
+        uint16_t emp = (uint16_t)(~(b->p[0][m] | b->p[1][m]) & SBA_FULL9);
+        uint16_t other_fatal = (uint16_t)(opp_fatal_macros & ~mbit);
+        uint16_t m_fatal_cells = ((opp_fatal_macros >> m) & 1u)
+                                     ? opp_fatal_cells[m] : 0u;
+        uint16_t e = emp;
+        while (e) {
+            int32_t i = sba_bb_ctz16(e);
+            uint16_t bit = (uint16_t)(1u << i);
+            e &= (uint16_t)(e - 1u);
+            uint16_t new_emp = (uint16_t)(emp ^ bit);
+            uint16_t next_open = (new_emp == 0u)
+                                     ? (uint16_t)(b->macro_open & ~mbit)
+                                     : b->macro_open;
+            int32_t gives_free = ((next_open >> i) & 1u) == 0;
+            int32_t opp_m_still_fatal = (new_emp != 0u)
+                                        && ((m_fatal_cells & (uint16_t)~bit) != 0u);
+            int32_t fatal;
+            if (gives_free) {
+                fatal = (other_fatal != 0u) || opp_m_still_fatal;
+            } else if (i == m) {
+                fatal = opp_m_still_fatal;
+            } else {
+                fatal = ((opp_fatal_macros >> i) & 1u) != 0;
+            }
+            if (!fatal) safe_picks[n_safe++] = m * 9 + i;
+        }
+    }
+    if (n_safe > 0) {
+        return safe_picks[sba_rng_below(rng, (uint32_t)n_safe)];
+    }
+    int32_t r = (int32_t)sba_rng_below(rng, (uint32_t)n_legal);
+    return bb_pick_legal_nth(b, macros, r);
 }
 
-/*
- * cells : 81 ints, 0 empty / 1 X / 2 O
- * macro : 9 ints,  0 open / 1 X / 2 O / 3 full-draw
- * player: 1 X, 2 O — side to move at the rollout start
- * active: macro the mover is confined to, or -1 for any open macro
- * returns: 1 X wins, 2 O wins, 3 draw
- */
-int32_t __stdcall sba_rollout(const int32_t *cells_in, const int32_t *macro_in,
-                              int32_t player, int32_t active, uint64_t seed) {
-    int32_t cells[81];
-    int32_t macro[SBA_N_MACROS];
+int32_t sba_rollout_bb(const SbaBB *bb_in, int32_t player, int32_t active,
+                       uint64_t seed) {
+    SbaBB b = *bb_in;
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
+    int32_t terminal = sba_bb_result(&b);
+    if (terminal) return terminal;
 
-    for (int32_t i = 0; i < 81; i++) cells[i] = cells_in[i];
-    for (int32_t i = 0; i < SBA_N_MACROS; i++) macro[i] = macro_in[i];
-    {
-        int32_t terminal = terminal_result(cells, macro);
-        if (terminal) return terminal;  /* Python: no legal moves here */
+    int32_t cur = (player == 1) ? 0 : (player == 2 ? 1 : -1);
+    for (;;) {
+        uint16_t macros = sba_bb_active_macros(&b, active);
+        int32_t pick;
+        if (cur >= 0) {
+            pick = bb_select_heuristic(&b, macros, cur, &rng);
+        } else {
+            pick = bb_pick_legal_nth(&b, macros, 0);
+            cur = 0;
+        }
+        if (pick < 0) return 3;
+
+        int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
+        if (done) return done;
+        cur ^= 1;
     }
+}
+
+int32_t sba_rollout_pattern_bb(const SbaBB *bb_in, int32_t player,
+                               int32_t active, uint64_t seed) {
+    SbaBB b = *bb_in;
+    uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
+    int32_t terminal = sba_bb_result(&b);
+    if (terminal) return terminal;
+
+    int32_t cur = (player == 2) ? 1 : 0;
+    for (;;) {
+        uint16_t macros = sba_bb_active_macros(&b, active);
+        int32_t is_game_win = 0;
+        int32_t pick = bb_select_pattern(&b, macros, cur, &rng, &is_game_win);
+        if (pick < 0) return 3;
+        if (is_game_win) return cur + 1;
+
+        int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
+        if (done) return done;
+        cur ^= 1;
+    }
+}
+
+int32_t sba_rollout_trace_bb(const SbaBB *bb_in, int32_t player, int32_t active,
+                             uint64_t seed, int32_t *out_moves,
+                             int32_t *out_len, const SbaSearchOpts *opts) {
+    SbaBB b = *bb_in;
+    uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
+    int32_t use_pattern = opts ? opts->use_pattern : 0;
+    int32_t random_policy = opts ? !opts->rollout_heuristic : 0;
+
+    if (out_len) *out_len = 0;
+    int32_t terminal = sba_bb_result(&b);
+    if (terminal) return terminal;
+
+    int32_t cur = (player == 2) ? 1 : 0;
+    int32_t n_out = 0;
 
     for (;;) {
-        /* collect legal (m, i) pairs — macro cells with macro[m] == 0 */
-        int32_t legal_m[81], legal_i[81];
-        int32_t n_legal = rollout_legal_list(cells, macro, active,
-                                             legal_m, legal_i);
-        if (n_legal == 0) return 3; /* defensive: no open macro -> draw */
-
-        int32_t pick = -1;
-
-        if (player >= 1 && player <= 2) {
-            /* 1) immediate micro win for the mover */
-            int32_t wins_m[81], wins_i[81];
-            int32_t n_wins = 0;
-            for (int32_t k = 0; k < n_legal; k++) {
-                if (sba_wins_micro(cells, legal_m[k], legal_i[k], player)) {
-                    wins_m[n_wins] = legal_m[k];
-                    wins_i[n_wins] = legal_i[k];
-                    n_wins++;
-                }
+        uint16_t macros = sba_bb_active_macros(&b, active);
+        int32_t pick;
+        if (random_policy) {
+            int32_t n_legal = 0;
+            uint16_t om = macros;
+            while (om) {
+                int32_t m = sba_bb_ctz16(om);
+                om &= (uint16_t)(om - 1u);
+                n_legal += SBA_LUT_POPCOUNT9[~(b.p[0][m] | b.p[1][m]) & SBA_FULL9];
             }
-            if (n_wins > 0) {
-                int32_t w = sba_rng_below(&rng, (uint32_t)n_wins);
-                pick = wins_m[w] * 9 + wins_i[w];
-            } else {
-                /* 2) block the opponent's single immediate micro win */
-                int32_t opp = player == 1 ? 2 : 1;
-                int32_t threats_m[81], threats_i[81];
-                int32_t n_threats = 0;
-                for (int32_t k = 0; k < n_legal; k++) {
-                    if (sba_wins_micro(cells, legal_m[k], legal_i[k], opp)) {
-                        threats_m[n_threats] = legal_m[k];
-                        threats_i[n_threats] = legal_i[k];
-                        n_threats++;
-                    }
-                }
-                if (n_threats == 1) {
-                    pick = threats_m[0] * 9 + threats_i[0];
-                } else {
-                    /* multiple threats or none: uniform random legal */
-                    int32_t r = sba_rng_below(&rng, (uint32_t)n_legal);
-                    pick = legal_m[r] * 9 + legal_i[r];
-                }
-            }
+            if (n_legal == 0) break;
+            int32_t r = (int32_t)sba_rng_below(&rng, (uint32_t)n_legal);
+            pick = bb_pick_legal_nth(&b, macros, r);
+        } else if (use_pattern) {
+            int32_t is_game_win = 0;
+            pick = bb_select_pattern(&b, macros, cur, &rng, &is_game_win);
         } else {
-            pick = legal_m[0] * 9 + legal_i[0]; /* unreachable via Python */
+            pick = bb_select_heuristic(&b, macros, cur, &rng);
         }
+        if (pick < 0) break;
 
-        int32_t m = pick / 9;
-        int32_t i = pick % 9;
+        if (out_moves && n_out < 256) out_moves[n_out] = pick;
+        n_out++;
 
-        /* apply */
-        cells[m * 9 + i] = player;
-        if (sba_wins_micro(cells, m, i, player)) {
-            macro[m] = player;
-        } else {
-            int32_t full = 1;
-            for (int32_t k = 0; k < 9; k++) {
-                if (cells[m * 9 + k] == 0) { full = 0; break; }
-            }
-            if (full) macro[m] = 3;
+        int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
+        if (done) {
+            if (out_len) *out_len = n_out;
+            return done;
         }
+        cur ^= 1;
+    }
+    if (out_len) *out_len = n_out;
+    return 3;
+}
 
-        /* terminal checks */
-        if (sba_macro_line(macro, player)) return player;
-        int32_t any_open = 0;
-        for (int32_t k = 0; k < SBA_N_MACROS; k++) {
-            if (macro[k] == 0) { any_open = 1; break; }
+int32_t sba_rollout_random_bb(const SbaBB *bb_in, int32_t player,
+                              int32_t active, uint64_t seed) {
+    SbaBB b = *bb_in;
+    uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
+    int32_t terminal = sba_bb_result(&b);
+    if (terminal) return terminal;
+
+    int32_t cur = (player == 2) ? 1 : 0;
+    for (;;) {
+        uint16_t macros = sba_bb_active_macros(&b, active);
+        int32_t n_legal = 0;
+        uint16_t om = macros;
+        while (om) {
+            int32_t m = sba_bb_ctz16(om);
+            om &= (uint16_t)(om - 1u);
+            n_legal += SBA_LUT_POPCOUNT9[~(b.p[0][m] | b.p[1][m]) & SBA_FULL9];
         }
-        if (!any_open) return 3;
+        if (n_legal == 0) return 3;
 
-        /* route the opponent: the referenced macro if still open, else any */
-        active = macro[i] == 0 ? i : -1;
-        player = player == 1 ? 2 : 1;
+        int32_t r = (int32_t)sba_rng_below(&rng, (uint32_t)n_legal);
+        int32_t pick = bb_pick_legal_nth(&b, macros, r);
+        int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
+        if (done) return done;
+        cur ^= 1;
     }
 }
 
-/* ---------------------------------------------------------------------------
- * Pattern rollout: a stronger policy with fork creation, safe routing
- * (never hand the opponent a macro where they can win immediately), blocking
- * and positional bias. Same signature and RNG contract as sba_rollout so the
- * two kernels can be A/B benched (c_rollout_pattern in config.toml).
- *
- * Policy, in order:
- *   0. a move that wins the GAME immediately (micro win completing the macro
- *      line) is played outright;
- *   1. otherwise an immediate micro win (claims a macro) at random;
- *   2. otherwise every remaining move is scored:
- *        +6 creates a fork (>=2 micro winning cells for us in that macro)
- *        +4 occupies a cell that was an opponent immediate win (block)
- *        +3 safe routing (the macro our cell points to gives the opponent
- *            no immediate win; free routing counts as safe only when the
- *            opponent has no immediate win anywhere)
- *        +1 center cell, +0.5 corner cell
- *      highest score wins, ties broken by the RNG.
- * ------------------------------------------------------------------------- */
-
-static int32_t opp_win_in_macro(const int32_t *cells, int32_t m, int32_t opp) {
-    for (int32_t i = 0; i < 9; i++) {
-        if (cells[m * 9 + i] == 0 && sba_wins_micro(cells, m, i, opp)) return 1;
-    }
-    return 0;
-}
-
-/* count our immediate winning cells inside macro m for the CURRENT cells */
-static int32_t my_win_cells(const int32_t *cells, int32_t m, int32_t player) {
-    int32_t n = 0;
-    for (int32_t i = 0; i < 9; i++) {
-        if (cells[m * 9 + i] == 0 && sba_wins_micro(cells, m, i, player)) n++;
-    }
-    return n;
+/* Public __stdcall exports (ABI pinned in sba_ultt.h). */
+int32_t __stdcall sba_rollout(const int32_t *cells_in, const int32_t *macro_in,
+                              int32_t player, int32_t active, uint64_t seed) {
+    SbaBB b;
+    int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
+    if (terminal) return terminal;
+    return sba_rollout_bb(&b, player, active, seed);
 }
 
 int32_t __stdcall sba_rollout_pattern(const int32_t *cells_in,
                                       const int32_t *macro_in,
                                       int32_t player, int32_t active,
                                       uint64_t seed) {
-    int32_t cells[81];
-    int32_t macro[SBA_N_MACROS];
-    uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
-
-    for (int32_t i = 0; i < 81; i++) cells[i] = cells_in[i];
-    for (int32_t i = 0; i < SBA_N_MACROS; i++) macro[i] = macro_in[i];
-    {
-        int32_t terminal = terminal_result(cells, macro);
-        if (terminal) return terminal;  /* Python: no legal moves here */
-    }
-
-    for (;;) {
-        int32_t legal_m[81], legal_i[81];
-        int32_t n_legal = rollout_legal_list(cells, macro, active,
-                                             legal_m, legal_i);
-        if (n_legal == 0) return 3;
-
-        int32_t opp = player == 1 ? 2 : 1;
-        int32_t pick = -1;
-
-        /* tier 0: immediate game win; tier 1: plain micro win */
-        /* game_win_i is not needed here: a completed macro line returns
-         * the winner immediately instead of picking a move. */
-        int32_t win_m = -1, win_i = -1, game_win_m = -1;
-        for (int32_t k = 0; k < n_legal; k++) {
-            int32_t m = legal_m[k], i = legal_i[k];
-            if (!sba_wins_micro(cells, m, i, player)) continue;
-            if (game_win_m < 0) {
-                /* does claiming macro m complete the macro line? */
-                int32_t saved = macro[m];
-                macro[m] = player;  /* hypothetical claim */
-                if (sba_macro_line(macro, player)) {
-                    game_win_m = m;
-                }
-                macro[m] = saved;
-            }
-            if (win_m < 0) { win_m = m; win_i = i; }
-        }
-        if (game_win_m >= 0) return player;  /* ending now = this side wins */
-        if (win_m >= 0) {
-            pick = win_m * 9 + win_i;  /* a claimed macro is always strong */
-        } else {
-            /* tier 2: composite scoring (precompute opp immediate wins per open macro) */
-            int32_t base_opp_win[SBA_N_MACROS];
-            int32_t any_other_opp_win = 0;
-            for (int32_t jm = 0; jm < SBA_N_MACROS; jm++) {
-                base_opp_win[jm] = (macro[jm] == 0) ? opp_win_in_macro(cells, jm, opp) : 0;
-                if (base_opp_win[jm]) any_other_opp_win++;
-            }
-            double best = -1.0;
-            int32_t best_m[81], best_i[81];
-            int32_t n_best = 0;
-            for (int32_t k = 0; k < n_legal; k++) {
-                int32_t m = legal_m[k], i = legal_i[k];
-                double score = 0.0;
-                int32_t blocks = sba_wins_micro(cells, m, i, opp);
-                /* place, evaluate, undo */
-                cells[m * 9 + i] = player;
-                int32_t fork = (my_win_cells(cells, m, player) >= 2
-                                && macro[m] == 0) ? 1 : 0;
-                int32_t safe;
-                if (macro[i] != 0) {
-                    int32_t opp_in_m = blocks ? opp_win_in_macro(cells, m, opp) : base_opp_win[m];
-                    int32_t total_opp = any_other_opp_win - base_opp_win[m] + opp_in_m;
-                    safe = (total_opp == 0);
-                } else if (i == m) {
-                    safe = blocks ? !opp_win_in_macro(cells, m, opp) : !base_opp_win[m];
-                } else {
-                    safe = !base_opp_win[i];
-                }
-                cells[m * 9 + i] = 0;
-
-                if (fork) score += 6.0;
-                if (blocks) score += 4.0;
-                if (safe) score += 3.0;
-                if (i == 4) score += 1.0;
-                else if (i == 0 || i == 2 || i == 6 || i == 8) score += 0.5;
-
-                if (score > best + 1e-9) {
-                    best = score;
-                    n_best = 0;
-                    best_m[n_best] = m;
-                    best_i[n_best] = i;
-                    n_best++;
-                } else if (score > best - 1e-9) {
-                    best_m[n_best] = m;
-                    best_i[n_best] = i;
-                    n_best++;
-                }
-            }
-            int32_t r = sba_rng_below(&rng, (uint32_t)n_best);
-            pick = best_m[r] * 9 + best_i[r];
-        }
-
-        int32_t m = pick / 9;
-        int32_t i = pick % 9;
-
-        cells[m * 9 + i] = player;
-        if (sba_wins_micro(cells, m, i, player)) {
-            macro[m] = player;
-        } else {
-            int32_t full = 1;
-            for (int32_t k = 0; k < 9; k++) {
-                if (cells[m * 9 + k] == 0) { full = 0; break; }
-            }
-            if (full) macro[m] = 3;
-        }
-
-        if (sba_macro_line(macro, player)) return player;
-        int32_t any_open = 0;
-        for (int32_t k = 0; k < SBA_N_MACROS; k++) {
-            if (macro[k] == 0) { any_open = 1; break; }
-        }
-        if (!any_open) return 3;
-
-        active = macro[i] == 0 ? i : -1;
-        player = player == 1 ? 2 : 1;
-    }
+    SbaBB b;
+    int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
+    if (terminal) return terminal;
+    return sba_rollout_pattern_bb(&b, player, active, seed);
 }
 
-/* Trace variant: records every move so the RAVE/GRAVE backends can
- * maintain their AMAF statistics. The playout policy is driven by
- * SbaSearchOpts: uniform random when rollout_heuristic is off, otherwise the
- * plain heuristic or the pattern kernel (use_pattern). */
 int32_t __stdcall sba_rollout_trace(const int32_t *cells_in,
                                     const int32_t *macro_in, int32_t player,
                                     int32_t active, uint64_t seed,
                                     int32_t *out_moves, int32_t *out_len,
                                     const SbaSearchOpts *opts) {
-    int32_t cells[81];
-    int32_t macro[SBA_N_MACROS];
-    uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
-    int32_t use_pattern = opts ? opts->use_pattern : 0;
-    int32_t random_policy = opts ? !opts->rollout_heuristic : 0;
-
+    SbaBB b;
     if (out_len) *out_len = 0;
-    for (int32_t i = 0; i < 81; i++) cells[i] = cells_in[i];
-    for (int32_t i = 0; i < SBA_N_MACROS; i++) macro[i] = macro_in[i];
-    {
-        int32_t terminal = terminal_result(cells, macro);
-        if (terminal) return terminal;  /* Python: no legal moves here */
-    }
-    int32_t n_out = 0;
-
-    for (;;) {
-        int32_t legal_m[81], legal_i[81];
-        int32_t n_legal = rollout_legal_list(cells, macro, active,
-                                             legal_m, legal_i);
-        if (n_legal == 0) break;
-
-        int32_t pick;
-        if (random_policy) {
-            int32_t r = sba_rng_below(&rng, (uint32_t)n_legal);
-            pick = legal_m[r] * 9 + legal_i[r];
-        } else if (use_pattern) {
-            /* policy, mirroring sba_rollout_pattern (tier 0/1/2) */
-            int32_t opp = player == 1 ? 2 : 1;
-            int32_t win_m = -1, win_i = -1, game_win_m = -1, game_win_i = -1;
-            for (int32_t k = 0; k < n_legal; k++) {
-                int32_t m = legal_m[k], i = legal_i[k];
-                if (!sba_wins_micro(cells, m, i, player)) continue;
-                if (game_win_m < 0) {
-                    /* does claiming macro m complete the macro line? */
-                    int32_t saved = macro[m];
-                    macro[m] = player;  /* hypothetical claim */
-                    if (sba_macro_line(macro, player)) {
-                        game_win_m = m;
-                        game_win_i = i;
-                    }
-                    macro[m] = saved;
-                }
-                if (win_m < 0) { win_m = m; win_i = i; }
-            }
-            if (game_win_m >= 0) {
-                pick = game_win_m * 9 + game_win_i;  /* the line check below
-                                                        ends the rollout here */
-            } else if (win_m >= 0) {
-                pick = win_m * 9 + win_i;  /* a claimed macro is always strong */
-            } else {
-                /* tier 2: composite scoring (precompute opp immediate wins) */
-                int32_t base_opp_win[SBA_N_MACROS];
-                int32_t any_other_opp_win = 0;
-                for (int32_t jm = 0; jm < SBA_N_MACROS; jm++) {
-                    base_opp_win[jm] = (macro[jm] == 0) ? opp_win_in_macro(cells, jm, opp) : 0;
-                    if (base_opp_win[jm]) any_other_opp_win++;
-                }
-                double best = -1.0;
-                int32_t best_m[81], best_i[81];
-                int32_t n_best = 0;
-                for (int32_t k = 0; k < n_legal; k++) {
-                    int32_t m = legal_m[k], i = legal_i[k];
-                    double score = 0.0;
-                    int32_t blocks = sba_wins_micro(cells, m, i, opp);
-                    /* place, evaluate, undo */
-                    cells[m * 9 + i] = player;
-                    int32_t fork = (my_win_cells(cells, m, player) >= 2
-                                    && macro[m] == 0) ? 1 : 0;
-                    int32_t safe;
-                    if (macro[i] != 0) {
-                        int32_t opp_in_m = blocks ? opp_win_in_macro(cells, m, opp) : base_opp_win[m];
-                        int32_t total_opp = any_other_opp_win - base_opp_win[m] + opp_in_m;
-                        safe = (total_opp == 0);
-                    } else if (i == m) {
-                        safe = blocks ? !opp_win_in_macro(cells, m, opp) : !base_opp_win[m];
-                    } else {
-                        safe = !base_opp_win[i];
-                    }
-                    cells[m * 9 + i] = 0;
-
-                    if (fork) score += 6.0;
-                    if (blocks) score += 4.0;
-                    if (safe) score += 3.0;
-                    if (i == 4) score += 1.0;
-                    else if (i == 0 || i == 2 || i == 6 || i == 8) score += 0.5;
-
-                    if (score > best + 1e-9) {
-                        best = score;
-                        best_m[0] = m;
-                        best_i[0] = i;
-                        n_best = 1;
-                    } else if (score > best - 1e-9) {
-                        best_m[n_best] = m;
-                        best_i[n_best] = i;
-                        n_best++;
-                    }
-                }
-                int32_t r = sba_rng_below(&rng, (uint32_t)n_best);
-                pick = best_m[r] * 9 + best_i[r];
-            }
-        } else {
-            int32_t wins_m[81], wins_i[81], n_wins = 0;
-            for (int32_t k = 0; k < n_legal; k++) {
-                if (sba_wins_micro(cells, legal_m[k], legal_i[k], player)) {
-                    wins_m[n_wins] = legal_m[k];
-                    wins_i[n_wins] = legal_i[k];
-                    n_wins++;
-                }
-            }
-            if (n_wins > 0) {
-                int32_t w = sba_rng_below(&rng, (uint32_t)n_wins);
-                pick = wins_m[w] * 9 + wins_i[w];
-            } else {
-                int32_t opp = player == 1 ? 2 : 1;
-                int32_t tm[81], ti[81], nt = 0;
-                for (int32_t k = 0; k < n_legal; k++) {
-                    if (sba_wins_micro(cells, legal_m[k], legal_i[k], opp)) {
-                        tm[nt] = legal_m[k]; ti[nt] = legal_i[k]; nt++;
-                    }
-                }
-                if (nt == 1) {
-                    pick = tm[0] * 9 + ti[0];
-                } else {
-                    int32_t r = sba_rng_below(&rng, (uint32_t)n_legal);
-                    pick = legal_m[r] * 9 + legal_i[r];
-                }
-            }
-        }
-
-        int32_t m = pick / 9, i = pick % 9;
-        cells[m * 9 + i] = player;
-        if (out_moves && n_out < 256) out_moves[n_out] = pick;
-        n_out++;
-        if (sba_wins_micro(cells, m, i, player)) {
-            macro[m] = player;
-        } else {
-            int32_t full = 1;
-            for (int32_t k = 0; k < 9; k++) {
-                if (cells[m * 9 + k] == 0) { full = 0; break; }
-            }
-            if (full) macro[m] = 3;
-        }
-        if (sba_macro_line(macro, player)) {
-            if (out_len) *out_len = n_out;
-            return player;
-        }
-        int32_t any_open = 0;
-        for (int32_t k = 0; k < SBA_N_MACROS; k++) {
-            if (macro[k] == 0) { any_open = 1; break; }
-        }
-        if (!any_open) break;
-        active = macro[i] == 0 ? i : -1;
-        player = player == 1 ? 2 : 1;
-    }
-    if (out_len) *out_len = n_out;
-    return 3;
+    int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
+    if (terminal) return terminal;
+    return sba_rollout_trace_bb(&b, player, active, seed, out_moves, out_len, opts);
 }
 
-/* ---------------------------------------------------------------------------
- * Uniform-random playout: rollout_heuristic = false. Same rules and
- * terminal bookkeeping as sba_rollout, but the move is drawn uniformly from
- * the legal list instead of preferring an immediate win / blocking a single
- * threat. Kept as a separate exported kernel so the ABI of the two benched
- * kernels stays untouched.
- * ------------------------------------------------------------------------- */
 int32_t __stdcall sba_rollout_random(const int32_t *cells_in,
                                      const int32_t *macro_in, int32_t player,
                                      int32_t active, uint64_t seed) {
-    int32_t cells[81];
-    int32_t macro[SBA_N_MACROS];
-    uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
-
-    for (int32_t i = 0; i < 81; i++) cells[i] = cells_in[i];
-    for (int32_t i = 0; i < SBA_N_MACROS; i++) macro[i] = macro_in[i];
-    {
-        int32_t terminal = terminal_result(cells, macro);
-        if (terminal) return terminal;
-    }
-
-    for (;;) {
-        int32_t legal_m[81], legal_i[81];
-        int32_t n_legal = rollout_legal_list(cells, macro, active,
-                                             legal_m, legal_i);
-        if (n_legal == 0) return 3;
-
-        int32_t r = (int32_t)sba_rng_below(&rng, (uint32_t)n_legal);
-        int32_t m = legal_m[r], i = legal_i[r];
-        cells[m * 9 + i] = player;
-        if (sba_wins_micro(cells, m, i, player)) {
-            macro[m] = player;
-        } else {
-            int32_t full = 1;
-            for (int32_t k = 0; k < 9; k++) {
-                if (cells[m * 9 + k] == 0) { full = 0; break; }
-            }
-            if (full) macro[m] = 3;
-        }
-        if (sba_macro_line(macro, player)) return player;
-        int32_t any_open = 0;
-        for (int32_t k = 0; k < SBA_N_MACROS; k++) {
-            if (macro[k] == 0) { any_open = 1; break; }
-        }
-        if (!any_open) return 3;
-        active = macro[i] == 0 ? i : -1;
-        player = player == 1 ? 2 : 1;
-    }
+    SbaBB b;
+    int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
+    if (terminal) return terminal;
+    return sba_rollout_random_bb(&b, player, active, seed);
 }

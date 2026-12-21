@@ -216,6 +216,99 @@ impl<B: Backend> AzNet<B> {
         model.load_safetensors(bytes, device);
         model
     }
+
+    /// Serialize every parameter and BatchNorm running statistic to a
+    /// PyTorch-compatible safetensors blob (transposing Linear weights back
+    /// from burn's `[in, out]` to PyTorch's `[out, in]`).
+    pub fn try_save_safetensors(&self) -> Result<Vec<u8>, String> {
+        let mut owned: Vec<(String, Vec<usize>, Vec<f32>)> = Vec::with_capacity(64);
+        let push_t = |out: &mut Vec<(String, Vec<usize>, Vec<f32>)>,
+                      name: String,
+                      dims: Vec<usize>,
+                      data: TensorData|
+         -> Result<(), String> {
+            let vals = data
+                .to_vec::<f32>()
+                .map_err(|e| format!("tensor {name} f32 readback: {e:?}"))?;
+            out.push((name, dims, vals));
+            Ok(())
+        };
+        let push_conv = |out: &mut Vec<(String, Vec<usize>, Vec<f32>)>,
+                         prefix: &str,
+                         c: &Conv2d<B>|
+         -> Result<(), String> {
+            let w = c.weight.val();
+            let wd = w.dims().to_vec();
+            push_t(out, format!("{prefix}.weight"), wd, w.into_data())?;
+            if let Some(b) = &c.bias {
+                let bv = b.val();
+                let bd = bv.dims().to_vec();
+                push_t(out, format!("{prefix}.bias"), bd, bv.into_data())?;
+            }
+            Ok(())
+        };
+        let push_bn = |out: &mut Vec<(String, Vec<usize>, Vec<f32>)>,
+                       prefix: &str,
+                       m: &BatchNorm<B, 2>|
+         -> Result<(), String> {
+            let g = m.gamma.val();
+            let gd = g.dims().to_vec();
+            push_t(out, format!("{prefix}.weight"), gd, g.into_data())?;
+            let b = m.beta.val();
+            let bd = b.dims().to_vec();
+            push_t(out, format!("{prefix}.bias"), bd, b.into_data())?;
+            let rm = m.running_mean.value();
+            let rmd = rm.dims().to_vec();
+            push_t(out, format!("{prefix}.running_mean"), rmd, rm.into_data())?;
+            let rv = m.running_var.value();
+            let rvd = rv.dims().to_vec();
+            push_t(out, format!("{prefix}.running_var"), rvd, rv.into_data())?;
+            Ok(())
+        };
+        let push_lin = |out: &mut Vec<(String, Vec<usize>, Vec<f32>)>,
+                        prefix: &str,
+                        l: &Linear<B>|
+         -> Result<(), String> {
+            let wt = l.weight.val().transpose();
+            let wd = wt.dims().to_vec();
+            push_t(out, format!("{prefix}.weight"), wd, wt.into_data())?;
+            if let Some(b) = &l.bias {
+                let bv = b.val();
+                let bd = bv.dims().to_vec();
+                push_t(out, format!("{prefix}.bias"), bd, bv.into_data())?;
+            }
+            Ok(())
+        };
+
+        push_conv(&mut owned, "conv_in", &self.conv_in)?;
+        push_bn(&mut owned, "bn_in", &self.bn_in)?;
+        for (i, block) in self.blocks.iter().enumerate() {
+            let p = format!("blocks.{i}");
+            push_conv(&mut owned, &format!("{p}.conv1"), &block.conv1)?;
+            push_bn(&mut owned, &format!("{p}.bn1"), &block.bn1)?;
+            push_conv(&mut owned, &format!("{p}.conv2"), &block.conv2)?;
+            push_bn(&mut owned, &format!("{p}.bn2"), &block.bn2)?;
+        }
+        push_conv(&mut owned, "pol_conv", &self.pol_conv)?;
+        push_bn(&mut owned, "pol_bn", &self.pol_bn)?;
+        push_lin(&mut owned, "pol_fc", &self.pol_fc)?;
+        push_conv(&mut owned, "val_conv", &self.val_conv)?;
+        push_bn(&mut owned, "val_bn", &self.val_bn)?;
+        push_lin(&mut owned, "val_fc1", &self.val_fc1)?;
+        push_lin(&mut owned, "val_fc2", &self.val_fc2)?;
+
+        let mut views = std::collections::HashMap::with_capacity(owned.len());
+        for (name, dims, vals) in &owned {
+            let view = safetensors::tensor::TensorView::new(
+                safetensors::Dtype::F32,
+                dims.clone(),
+                bytemuck::cast_slice(vals),
+            )
+            .map_err(|e| e.to_string())?;
+            views.insert(name.as_str(), view);
+        }
+        safetensors::serialize(views, None).map_err(|e| e.to_string())
+    }
 }
 
 /// Raw f32 helper for the parity checks (alignment-safe LE decoding).

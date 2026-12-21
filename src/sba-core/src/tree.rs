@@ -16,11 +16,11 @@ use crate::wave::SearchLimits;
 /// One network consultation: policy logits (81 entries — the caller
 /// applies softmax81) and the value from the side-to-move's perspective.
 pub trait Evaluator {
-    fn evaluate(&mut self, planes: [f32; 324]) -> Result<(Vec<f32>, f32), String>;
+    fn evaluate(&mut self, planes: [f32; 324]) -> Result<([f32; 81], f32), String>;
 
     /// Batched consultation, one row per leaf, RAW logits + value, reply order = input
     /// order. Default is the serial adapter; worker.rs overrides it to batch in one send.
-    fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<Vec<(Vec<f32>, f32)>, String> {
+    fn evaluate_batch(&mut self, planes: Vec<[f32; 324]>) -> Result<Vec<([f32; 81], f32)>, String> {
         planes.into_iter().map(|p| self.evaluate(p)).collect()
     }
 }
@@ -191,8 +191,14 @@ pub struct Tree {
 
 impl Tree {
     pub fn new(start: SbaGame) -> Self {
+        Self::with_capacity(start, 1)
+    }
+
+    pub(crate) fn with_capacity(start: SbaGame, cap: usize) -> Self {
+        let mut nodes = Vec::with_capacity(cap.max(1));
+        nodes.push(Node::leaf(start, -1, 0.0, NO_NODE));
         Self {
-            nodes: vec![Node::leaf(start, -1, 0.0, NO_NODE)],
+            nodes,
             root: 0,
             next_wave_id: 0,
         }
@@ -345,8 +351,9 @@ pub(crate) fn expand_with_priors(
 ) -> Result<(), String> {
     let at_root = leaf == tree.root;
     let parent_state = tree.nodes[leaf as usize].state;
-    let moves = parent_state.legal();
-    let n = moves.len();
+    let mut move_buf = [0i32; 81];
+    let n = parent_state.legal_into(&mut move_buf);
+    let moves = &move_buf[..n];
     let legal_sum: f32 = moves.iter().map(|&k| probs[k as usize]).sum();
     let use_norm = legal_sum > 0.0 && legal_sum.is_finite();
     let inv_sum = if use_norm { 1.0 / legal_sum } else { 0.0 };
@@ -357,7 +364,8 @@ pub(crate) fn expand_with_priors(
             vec![1.0]
         } else {
             let alpha = 10.0 / n as f64;
-            Dirichlet::new(&vec![alpha; n])
+            let alphas = [alpha; 81];
+            Dirichlet::new(&alphas[..n])
                 .map_err(|e| e.to_string())?
                 .sample(rng)
         }

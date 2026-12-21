@@ -13,7 +13,9 @@ Cargo route:
 1. a local cargo on PATH builds the host target
 2. otherwise WSL's cargo cross-builds x86_64-pc-windows-gnu (user's winbox)
 
-Usage:  python src/tools/build.py
+Usage:
+  python src/tools/build.py          # release (ThinLTO)
+  python src/tools/build.py --fast   # dev-opt (no LTO, parallel codegen)
 """
 
 import os
@@ -45,14 +47,16 @@ def wsl_path(win_path):
     return "/mnt/" + drive[0].lower() + rest.replace("\\", "/")
 
 
-def build_rust():
+def build_rust(fast=False):
     """cargo build both cdylibs and copy them into bin/. Returns 0 on
     success; a missing cargo reports 1 (the native engine is mandatory)."""
     local_cargo = shutil.which("cargo")
     target_windows = sys.platform == "win32"
-    produced_dir = os.path.join(TARGET_DIR, "release")
+    profile_args = ["--profile", "dev-opt"] if fast else ["--release"]
+    profile_dir = "dev-opt" if fast else "release"
+    produced_dir = os.path.join(TARGET_DIR, profile_dir)
     if local_cargo:
-        cmd = [local_cargo, "build", "--release", "--manifest-path", MANIFEST]
+        cmd = [local_cargo, "build", *profile_args, "--manifest-path", MANIFEST]
         for pkg, _ in CRATES:
             cmd += ["-p", pkg]
         print("building rust:", " ".join(cmd))
@@ -103,7 +107,7 @@ def build_rust():
             "wsl",
             cargo_path,
             "build",
-            "--release",
+            *profile_args,
             "--target",
             "x86_64-pc-windows-gnu",
             "--manifest-path",
@@ -113,7 +117,7 @@ def build_rust():
             cmd += ["-p", pkg]
         print("building rust:", cmd[1])
         r = subprocess.run(cmd, capture_output=True, text=True)
-        produced_dir = os.path.join(TARGET_DIR, "x86_64-pc-windows-gnu", "release")
+        produced_dir = os.path.join(TARGET_DIR, "x86_64-pc-windows-gnu", profile_dir)
         target_windows = True
 
     if r.returncode != 0:
@@ -137,4 +141,5 @@ def build_rust():
 
 
 if __name__ == "__main__":
-    sys.exit(build_rust())
+    fast_flag = "--fast" in sys.argv[1:] or os.environ.get("SBA_FAST_BUILD") == "1"
+    sys.exit(build_rust(fast=fast_flag))

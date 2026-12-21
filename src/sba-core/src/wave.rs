@@ -130,6 +130,10 @@ pub struct SearchCache {
     c_puct: f32,
 }
 
+fn estimated_tree_cap(sims: u32) -> usize {
+    (sims as usize).saturating_mul(10).clamp(64, 131_072)
+}
+
 impl SearchCache {
     fn prepare(&self, start: SbaGame, limits: &SearchLimits) -> Tree {
         if limits.dirichlet_eps == 0.0 && (self.c_puct - limits.c_puct).abs() < 1e-6 {
@@ -137,7 +141,7 @@ impl SearchCache {
                 return self.tree.compact(subroot);
             }
         }
-        Tree::new(start)
+        Tree::with_capacity(start, estimated_tree_cap(limits.sims))
     }
 
     pub fn root_visits(&self) -> f32 {
@@ -186,7 +190,7 @@ pub fn search_position_full(
     limits: &SearchLimits,
     rng: &mut dyn RngCore,
 ) -> Result<(Vec<ChildStat>, f32), String> {
-    let mut tree = Tree::new(start);
+    let mut tree = Tree::with_capacity(start, estimated_tree_cap(limits.sims));
     run_tree_search(&mut tree, eval, limits, rng)
 }
 
@@ -201,7 +205,7 @@ pub fn search_position_cached(
 ) -> Result<(Vec<ChildStat>, f32, SearchCache), String> {
     let mut tree = match prev {
         Some(cache) => cache.prepare(start, limits),
-        None => Tree::new(start),
+        None => Tree::with_capacity(start, estimated_tree_cap(limits.sims)),
     };
     let (stats, value) = run_tree_search(&mut tree, eval, limits, rng)?;
     let next_cache = SearchCache {

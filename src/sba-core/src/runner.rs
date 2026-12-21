@@ -37,10 +37,10 @@ pub(crate) mod fixtures {
     /// When the script runs dry it falls back to the default reply (the
     /// brief's "fill lazily" note) so long games never panic the harness.
     pub(crate) struct Scripted {
-        pub(crate) replies: RefCell<Vec<(Vec<f32>, f32)>>,
+        pub(crate) replies: RefCell<Vec<([f32; 81], f32)>>,
     }
     impl Evaluator for Scripted {
-        fn evaluate(&mut self, _planes: [f32; 324]) -> Result<(Vec<f32>, f32), String> {
+        fn evaluate(&mut self, _planes: [f32; 324]) -> Result<([f32; 81], f32), String> {
             let r = self
                 .replies
                 .borrow_mut()
@@ -49,8 +49,8 @@ pub(crate) mod fixtures {
             Ok(r)
         }
     }
-    pub(crate) fn pol(w: &[usize]) -> Vec<f32> {
-        let mut p = vec![0.0f32; 81];
+    pub(crate) fn pol(w: &[usize]) -> [f32; 81] {
+        let mut p = [0.0f32; 81];
         for &i in w {
             p[i] = 1.0;
         }
@@ -76,14 +76,14 @@ pub(crate) mod fixtures {
         }
     }
     impl Evaluator for Probed {
-        fn evaluate(&mut self, planes: [f32; 324]) -> Result<(Vec<f32>, f32), String> {
+        fn evaluate(&mut self, planes: [f32; 324]) -> Result<([f32; 81], f32), String> {
             *self.singles.borrow_mut() += 1;
             self.inner.evaluate(planes)
         }
         fn evaluate_batch(
             &mut self,
             planes: Vec<[f32; 324]>,
-        ) -> Result<Vec<(Vec<f32>, f32)>, String> {
+        ) -> Result<Vec<([f32; 81], f32)>, String> {
             self.waves.borrow_mut().push(planes.len());
             self.inner.evaluate_batch(planes)
         }

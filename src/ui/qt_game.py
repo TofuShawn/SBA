@@ -1011,24 +1011,6 @@ class GamePage(EndfieldPage):
         moves = s.get("moves", [])
         history = s.get("history", [])
         self._update_side_marks(len(moves))
-        self.hist_x_series.clear()
-        self.hist_ref.clear()
-        self.hist_dot.clear()
-        for k, point in enumerate(history):
-            if point is None:
-                if k == 0:
-                    # opening: plot the 50% start while the analysis is still
-                    # in flight, so the curve begins at zero (user feedback)
-                    self.hist_x_series.append(0, 50.0)
-                continue  # Ultimate point still awaiting the assistant's search
-            x, d, o = point
-            self.hist_x_series.append(k, x * 100.0)
-        # Fixed x-scale with scrolling: the window is 30 steps wide; past
-        # that it slides so the latest step stays at the right edge. Once a
-        # game is over the whole recorded curve compresses into view instead
-        # (animated — see _chart_fit_all), and that whole-curve view stays
-        # for the rest of the session (rewind/branch/new moves refit the
-        # current curve); only new_game returns to the sliding window.
         n_steps = max(1, len(history) - 1)
         window = 30
         if getattr(self, "_chart_fit", False):
@@ -1039,17 +1021,30 @@ class GamePage(EndfieldPage):
             # stays inside the frame instead of being left off the left edge
             ax_min = max(0, max(int(self.step_idx), window) - window)
             ax_max = ax_min + window
-        # 50% reference spans the whole window (2 fixed points) so the chart
-        # never looks empty in the opening moves, even before the X line has
-        # two points to connect.
-        self.hist_ref.append(ax_min, 50.0)
-        self.hist_ref.append(ax_max, 50.0)
-        if history:
-            self.hist_axis.setRange(ax_min, ax_max)
-            self.hist_axis.setTickCount(11)  # 0, 3, 6 … 30
-            self.hist_axis_y.setRange(0, 100)
-            if history[self.step_idx] is not None:
-                self.hist_dot.append(self.step_idx, history[self.step_idx][0] * 100.0)
+        with self.hist_chart.batch_update():
+            self.hist_x_series.clear()
+            self.hist_ref.clear()
+            self.hist_dot.clear()
+            for k, point in enumerate(history):
+                if point is None:
+                    if k == 0:
+                        # opening: plot the 50% start while the analysis is still
+                        # in flight, so the curve begins at zero (user feedback)
+                        self.hist_x_series.append(0, 50.0)
+                    continue  # Ultimate point still awaiting the assistant's search
+                x, d, o = point
+                self.hist_x_series.append(k, x * 100.0)
+            # 50% reference spans the whole window (2 fixed points) so the chart
+            # never looks empty in the opening moves, even before the X line has
+            # two points to connect.
+            self.hist_ref.append(ax_min, 50.0)
+            self.hist_ref.append(ax_max, 50.0)
+            if history:
+                self.hist_axis.setRange(ax_min, ax_max)
+                self.hist_axis.setTickCount(11)  # 0, 3, 6 … 30
+                self.hist_axis_y.setRange(0, 100)
+                if history[self.step_idx] is not None:
+                    self.hist_dot.append(self.step_idx, history[self.step_idx][0] * 100.0)
         # rebuild the history card list; clicking a row rewinds to that step
         self.hist_list.blockSignals(True)
         self.hist_list.clear()
