@@ -438,10 +438,14 @@ impl RuntimeBuffers {
 
 struct RuntimeState {
     capacity: usize,
-    /// True when `bufs.input` and `bufs.out` live in ReBAR / unified
-    /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory and are mapped
-    /// directly (zero staging copies).
-    direct_io: bool,
+    /// True when `bufs.input` lives in ReBAR / unified
+    /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory (fast CPU sequential
+    /// writes, zero input staging copy).
+    direct_in: bool,
+    /// True ONLY when `bufs.out` lives in host-cached unified memory
+    /// (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT | HOST_CACHED`). Never set
+    /// on discrete GPU write-combined PCIe BAR memory, where CPU reads stall.
+    direct_out: bool,
     bufs: RuntimeBuffers,
     staging_in: GpuBuffer,
     staging_out: GpuBuffer,
@@ -931,7 +935,7 @@ impl VulkanNet {
         }
         let in_len = n * 324;
         unsafe {
-            let in_buf = if self.runtime.direct_io {
+            let in_buf = if self.runtime.direct_in {
                 &self.runtime.bufs.input
             } else {
                 &self.runtime.staging_in
@@ -947,7 +951,7 @@ impl VulkanNet {
         let mut logits = vec![0.0f32; n * 81];
         let mut values = vec![0.0f32; n];
         unsafe {
-            let out_buf = if self.runtime.direct_io {
+            let out_buf = if self.runtime.direct_out {
                 &self.runtime.bufs.out
             } else {
                 &self.runtime.staging_out
@@ -1004,7 +1008,7 @@ impl VulkanNet {
                     },
                 )
                 .map_err(|e| format!("vkBeginCommandBuffer failed: {e:?}"))?;
-            if self.runtime.direct_io {
+            if self.runtime.direct_in {
                 self.device.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::HOST,
@@ -1311,7 +1315,7 @@ impl VulkanNet {
                     );
                 }
             }
-            if self.runtime.direct_io {
+            if self.runtime.direct_out {
                 self.device.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::COMPUTE_SHADER,
@@ -1947,7 +1951,8 @@ unsafe fn build_runtime(
 ) -> Result<RuntimeState, String> {
     let mut rt = RuntimeState {
         capacity,
-        direct_io: false,
+        direct_in: false,
+        direct_out: false,
         bufs: RuntimeBuffers {
             input: GpuBuffer::null(),
             packed: GpuBuffer::null(),
@@ -2020,66 +2025,84 @@ unsafe fn fill_runtime(
         Ok(b)
     };
     let act_floats = (cap as usize) * 81 * cpad;
-    let rebar_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
+    let try_rebar = std::env::var_os("SBA_VK_NO_REBAR").is_none();
+    let rebar_write_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
         | vk::MemoryPropertyFlags::HOST_VISIBLE
         | vk::MemoryPropertyFlags::HOST_COHERENT;
-    let try_direct = std::env::var_os("SBA_VK_NO_REBAR").is_none();
-    let direct_pair = if try_direct {
-        match (
-            create_buffer(
-                device,
-                mem_props,
-                (cap * 324 * 4) as vk::DeviceSize,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                rebar_flags,
-            ),
-            create_buffer(
-                device,
-                mem_props,
-                (cap * 82 * 4) as vk::DeviceSize,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                rebar_flags,
-            ),
-        ) {
-            (Ok(mut bi), Ok(mut bo)) => {
-                if map_persistent(device, &mut bi).is_ok()
-                    && map_persistent(device, &mut bo).is_ok()
-                {
-                    Some((bi, bo))
-                } else {
-                    destroy_buffer(device, &bi);
-                    destroy_buffer(device, &bo);
-                    None
-                }
-            }
-            (Ok(bi), Err(_)) => {
+    let uma_cached_flags = rebar_write_flags | vk::MemoryPropertyFlags::HOST_CACHED;
+
+    // Input is CPU write-only: write-combined ReBAR memory avoids staging copy cleanly.
+    let direct_in_buf = if try_rebar {
+        create_buffer(
+            device,
+            mem_props,
+            (cap * 324 * 4) as vk::DeviceSize,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            rebar_write_flags,
+        )
+        .ok()
+        .and_then(|mut bi| {
+            if map_persistent(device, &mut bi).is_ok() {
+                Some(bi)
+            } else {
                 destroy_buffer(device, &bi);
                 None
             }
-            (Err(_), Ok(bo)) => {
-                destroy_buffer(device, &bo);
-                None
-            }
-            (Err(_), Err(_)) => None,
-        }
+        })
     } else {
         None
     };
-
-    if let Some((bi, bo)) = direct_pair {
-        rt.direct_io = true;
+    if let Some(bi) = direct_in_buf {
+        rt.direct_in = true;
         rt.bufs.input = bi;
+    } else {
+        rt.direct_in = false;
+        rt.bufs.input = mk_dev(cap as usize * 324)?;
+        rt.staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        map_persistent(device, &mut rt.staging_in)?;
+    }
+
+    // Output is CPU read-back: ONLY map directly on HOST_CACHED unified memory (APU/UMA).
+    // On discrete GPUs, reading uncached write-combined PCIe BAR memory is 10-50x slower
+    // than DMA-copying into a HOST_CACHED staging buffer in system RAM.
+    let direct_out_buf = if try_rebar {
+        create_buffer(
+            device,
+            mem_props,
+            (cap * 82 * 4) as vk::DeviceSize,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            uma_cached_flags,
+        )
+        .ok()
+        .and_then(|mut bo| {
+            if map_persistent(device, &mut bo).is_ok() {
+                Some(bo)
+            } else {
+                destroy_buffer(device, &bo);
+                None
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(bo) = direct_out_buf {
+        rt.direct_out = true;
         rt.bufs.out = bo;
     } else {
-        rt.direct_io = false;
-        rt.bufs.input = mk_dev(cap as usize * 324)?;
+        rt.direct_out = false;
         rt.bufs.out = mk_dev(cap as usize * 82)?;
-        rt.staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
-        rt.staging_out = mk_host(
-            cap as usize * 82,
-            vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
-        )?;
-        map_persistent(device, &mut rt.staging_in)?;
+        let out_usage = vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC;
+        let cached_host_flags = vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT
+            | vk::MemoryPropertyFlags::HOST_CACHED;
+        rt.staging_out = create_buffer(
+            device,
+            mem_props,
+            (cap * 82 * 4) as vk::DeviceSize,
+            out_usage,
+            cached_host_flags,
+        )
+        .or_else(|_| mk_host(cap as usize * 82, out_usage))?;
         map_persistent(device, &mut rt.staging_out)?;
     }
     rt.bufs.packed = mk_dev(cap as usize * 81 * 4)?;
