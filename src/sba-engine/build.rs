@@ -5,8 +5,10 @@
 //! the `sba-engine` cdylib with zero extra Cargo dependencies.
 
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 const C_SOURCES: [&str; 5] = [
     "sba_ultt.c",
@@ -16,13 +18,40 @@ const C_SOURCES: [&str; 5] = [
     "sba_minimax.c",
 ];
 
-const C_HEADERS: [&str; 2] = ["sba_ultt.h", "sba_tree_common.h"];
+const C_HEADERS: [&str; 3] = ["sba_ultt.h", "sba_tree_common.h", "sba_bb_common.h"];
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    fs::metadata(p).ok()?.modified().ok()
+}
+
+fn needs_rebuild(src: &Path, obj: &Path, newest_header: Option<SystemTime>) -> bool {
+    let Some(obj_t) = mtime(obj) else {
+        return true;
+    };
+    if let Some(src_t) = mtime(src) {
+        if src_t > obj_t {
+            return true;
+        }
+    }
+    if let Some(hdr_t) = newest_header {
+        if hdr_t > obj_t {
+            return true;
+        }
+    }
+    false
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let engines_dir = manifest_dir.parent().expect("src/").join("engines");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let target = env::var("TARGET").unwrap_or_default();
+    let opt_level = env::var("OPT_LEVEL").unwrap_or_else(|_| String::from("3"));
+    let c_opt = match opt_level.as_str() {
+        "0" => "-O1",
+        "1" => "-O2",
+        _ => "-O3",
+    };
 
     for name in C_SOURCES.iter().chain(C_HEADERS.iter()) {
         println!(
@@ -30,6 +59,11 @@ fn main() {
             engines_dir.join(name).display()
         );
     }
+
+    let newest_header = C_HEADERS
+        .iter()
+        .filter_map(|h| mtime(&engines_dir.join(h)))
+        .max();
 
     let is_windows = target.contains("windows");
     let (cc, ar) = if target.contains("windows-gnu") {
@@ -47,43 +81,66 @@ fn main() {
     };
 
     let mut objs = Vec::with_capacity(C_SOURCES.len());
+    let mut dirty = Vec::new();
     for src in C_SOURCES {
-        let obj = out_dir.join(src.replace(".c", ".o"));
-        let mut cmd = Command::new(&cc);
-        cmd.arg("-O2")
-            .arg("-fPIC")
-            .arg("-std=c11")
-            .arg("-Wall")
-            .arg("-Wextra")
-            .arg("-I")
-            .arg(&engines_dir);
-        if !is_windows {
-            cmd.arg("-D__stdcall=");
+        let src_path = engines_dir.join(src);
+        let obj_path = out_dir.join(src.replace(".c", ".o"));
+        if needs_rebuild(&src_path, &obj_path, newest_header) {
+            dirty.push((src, src_path, obj_path.clone()));
         }
-        let status = cmd
-            .arg("-c")
-            .arg("-o")
-            .arg(&obj)
-            .arg(engines_dir.join(src))
-            .status()
-            .unwrap_or_else(|e| panic!("failed to spawn C compiler `{cc}`: {e}"));
-        assert!(status.success(), "C compilation failed for {src}");
-        objs.push(obj);
+        objs.push(obj_path);
+    }
+
+    let rebuilt = !dirty.is_empty();
+    if rebuilt {
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(dirty.len());
+            for (src, src_path, obj_path) in dirty {
+                let cc_ref = &cc;
+                let engines_ref = &engines_dir;
+                handles.push(s.spawn(move || {
+                    let mut cmd = Command::new(cc_ref);
+                    cmd.arg(c_opt)
+                        .arg("-fPIC")
+                        .arg("-std=c11")
+                        .arg("-Wall")
+                        .arg("-Wextra")
+                        .arg("-I")
+                        .arg(engines_ref);
+                    if !is_windows {
+                        cmd.arg("-D__stdcall=");
+                    }
+                    let status = cmd
+                        .arg("-c")
+                        .arg("-o")
+                        .arg(&obj_path)
+                        .arg(&src_path)
+                        .status()
+                        .unwrap_or_else(|e| panic!("failed to spawn C compiler `{cc_ref}`: {e}"));
+                    assert!(status.success(), "C compilation failed for {src}");
+                }));
+            }
+            for h in handles {
+                h.join().expect("C compiler worker thread panicked");
+            }
+        });
     }
 
     let archive = out_dir.join("libsba_c_engine.a");
-    if archive.exists() {
-        let _ = std::fs::remove_file(&archive);
+    if rebuilt || !archive.exists() {
+        if archive.exists() {
+            let _ = fs::remove_file(&archive);
+        }
+        let mut ar_cmd = Command::new(&ar);
+        ar_cmd.arg("rcs").arg(&archive);
+        for obj in &objs {
+            ar_cmd.arg(obj);
+        }
+        let status = ar_cmd
+            .status()
+            .unwrap_or_else(|e| panic!("failed to spawn archiver `{ar}`: {e}"));
+        assert!(status.success(), "archiving libsba_c_engine.a failed");
     }
-    let mut ar_cmd = Command::new(&ar);
-    ar_cmd.arg("rcs").arg(&archive);
-    for obj in &objs {
-        ar_cmd.arg(obj);
-    }
-    let status = ar_cmd
-        .status()
-        .unwrap_or_else(|e| panic!("failed to spawn archiver `{ar}`: {e}"));
-    assert!(status.success(), "archiving libsba_c_engine.a failed");
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=sba_c_engine");

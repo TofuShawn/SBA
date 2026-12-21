@@ -97,6 +97,7 @@ class LineSeries(_Notifier):
         self._area_fill = False
         self._turn_points = False
         self._turn_swing = 15.0
+        self._turns_cache = None  # (swing, [(x, y, kind), ...])
         self._direction_mode = "none"
 
     DIRECTION_MODES = ("none", "theme", "green_red")
@@ -109,10 +110,12 @@ class LineSeries(_Notifier):
 
     def clear(self):
         self._points.clear()
+        self._turns_cache = None
         self._notify()
 
     def append(self, x, y):
         self._points.append((float(x), float(y)))
+        self._turns_cache = None
         self._notify()
 
     def points(self):
@@ -143,6 +146,7 @@ class LineSeries(_Notifier):
         """Mark confirmed peaks/valleys (reversals of at least min_swing %)."""
         self._turn_points = bool(on)
         self._turn_swing = float(min_swing)
+        self._turns_cache = None
         self._notify()
 
     def turningPointsEnabled(self):
@@ -153,7 +157,12 @@ class LineSeries(_Notifier):
         if not self._turn_points and min_swing is None:
             return []
         swing = self._turn_swing if min_swing is None else float(min_swing)
-        return _zigzag(self._points, swing)
+        cached = self._turns_cache
+        if cached is not None and cached[0] == swing:
+            return list(cached[1])
+        turns = _zigzag(self._points, swing)
+        self._turns_cache = (swing, turns)
+        return list(turns)
 
     def setPen(self, pen):
         self._pen = QPen(pen)
@@ -351,12 +360,29 @@ class Chart:
         self._animation = self.NoAnimation
         self._views = []  # weakrefs to attached ChartView widgets
         self._revision = 0
+        self._batch_depth = 0
+        self._batch_dirty = False
 
     def _attach(self, widget):
         self._views.append(weakref.ref(widget))
 
+    @contextlib.contextmanager
+    def batch_update(self):
+        """Coalesce multiple series/axis mutations into a single view repaint."""
+        self._batch_depth += 1
+        try:
+            yield
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0 and self._batch_dirty:
+                self._batch_dirty = False
+                self._changed()
+
     def _changed(self):
         """Invalidate every attached view (called by series/axis mutations)."""
+        if self._batch_depth > 0:
+            self._batch_dirty = True
+            return
         self._revision += 1
         live = []
         for ref in self._views:

@@ -209,6 +209,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "burn-autodiff"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2167ab07f9be5f2a027accba92d8dde02ea905f35844f8529bb2533b4fc8646"
+dependencies = [
+ "burn-common",
+ "burn-tensor",
+ "derive-new 0.7.0",
+ "log",
+ "spin",
+]
+
+[[package]]
 name = "burn-candle"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -240,6 +253,7 @@ checksum = "594c44ac9f2996c2c0b92f5a44a1287d41fca3954182601a4a29b628a5973357"
 dependencies = [
  "ahash",
  "bincode",
+ "burn-autodiff",
  "burn-candle",
  "burn-common",
  "burn-derive",

@@ -161,4 +161,60 @@ static inline int32_t sba_arena_init(void **arena, int32_t *cap_out,
     return 0;
 }
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+static inline int32_t sba_popcount64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_popcountll(x);
+#elif defined(_MSC_VER) && defined(_M_X64)
+    return (int32_t)__popcnt64(x);
+#else
+    x = x - ((x >> 1) & 0x5555555555555555ULL);
+    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+    return (int32_t)((((x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL)
+                      * 0x0101010101010101ULL) >> 56);
+#endif
+}
+
+static inline int32_t sba_ctz64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(x);
+#elif defined(_MSC_VER) && defined(_M_X64)
+    unsigned long idx;
+    _BitScanForward64(&idx, x);
+    return (int32_t)idx;
+#else
+    int32_t n = 0;
+    while ((x & 1ULL) == 0ULL) { x >>= 1; n++; }
+    return n;
+#endif
+}
+
+/* Pop a uniformly random set bit from the 81-bit untried mask in ascending
+ * bit-index order (preserves exact RNG and index parity with 0..80 scan). */
+static inline int32_t sba_pop_random_untried(uint64_t untried[2],
+                                             uint64_t *rng) {
+    uint64_t un0 = untried[0], un1 = untried[1];
+    int32_t c0 = sba_popcount64(un0);
+    int32_t total = c0 + sba_popcount64(un1);
+    if (total <= 0) return -1;
+    int32_t pick = (int32_t)sba_rng_below(rng, (uint32_t)total);
+    if (pick < c0) {
+        uint64_t w = un0;
+        for (int32_t k = 0; k < pick; k++) w &= w - 1;
+        int32_t b = sba_ctz64(w);
+        untried[0] = un0 & ~((uint64_t)1 << b);
+        return b;
+    } else {
+        uint64_t w = un1;
+        int32_t rem = pick - c0;
+        for (int32_t k = 0; k < rem; k++) w &= w - 1;
+        int32_t b = sba_ctz64(w);
+        untried[1] = un1 & ~((uint64_t)1 << b);
+        return 64 + b;
+    }
+}
+
 #endif /* SBA_TREE_COMMON_H */

@@ -4,43 +4,26 @@
 /*
  * sba_rave.c — MCTS+RAVE and MCTS+GRAVE in C.
  *
- * Ports src/mcts.py's RAVENode / GraveNode trees onto the sba_mcts.c
- * skeleton: same arena ownership (opaque SbaTreeHandle + sba_tree_free),
- * same root symmetry dedup on canonical resulting positions, same
- * untried-bitmask expansion, and the trace kernel feeding AMAF.
+ * Uses compact 40-byte SbaBB bitboards inside RaveNode and calls
+ * sba_rollout_trace_bb directly without per-iteration int32[81] conversion.
  *
- * RAVE:  every node keeps its own AMAF table (81 slots: visits + wins);
- *        selection mixes Q with the parent's AMAF value of the move.
- * GRAVE: tables live on "reference" nodes only — a child's ref points at
- *        the nearest ancestor that already holds statistics for the move
- *        (Cazenave 2015). A ref of -1 means "this node" (the root case).
- *
- * Semantics mirrored from Python:
- *   - wins from the mover's view, draws counted separately, AMAF scored
- *     from the perspective of the player TO MOVE at the updated node
- *     (standard all-moves RAVE, not the mover-into perspective);
- *   - beta = sqrt(k / (3 * child_visits + k)) with k passed per call
- *     (cfg rave_k — the single RAVE knob);
- *   - dynamic UCT annealing identical to _uct_scale;
- *   - GRAVE updates each referenced table at most once per playout
- *     (the Python seen_refs set — here a per-node stamp);
- *   - expansion move joins the AMAF sequence before the trace moves.
- *
- * Not ported (documented, both default-off like the C UCT tree):
- *   early_stop.
- *
- * Tree reuse: copy_subtree remaps parent/child/next; refs point at
- * ancestors, so a repair pass re-points each copied node's ref into the
- * copied subtree via a src->dst map, or to itself when the referenced
- * node was above the matched root (an empty-table degradation that
- * rebuilds as the search runs).
+ * GRAVE (Cazenave 2015) dynamically tracks the closest same-player ancestor
+ * with visits >= GRAVE_REF_THRESHOLD during tree descent (falling back to the
+ * shallowest same-player ancestor), uses the Cazenave AMAF weighting
+ * beta = an / (n + an + n * an / k), and backpropagates AMAF over both the
+ * tree-descent path and rollout moves.
  */
 
 #include "sba_ultt.h"
 #include "sba_tree_common.h"
+#include "sba_bb_common.h"
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+
+/* Cazenave (2015) GRAVE reference threshold: once a node reaches this many
+ * visits, its own AMAF table is reliable enough to replace its ancestor's. */
+#define GRAVE_REF_THRESHOLD 50
 
 typedef struct {
     int32_t parent, child, next;
@@ -50,14 +33,11 @@ typedef struct {
     double wins;
     int32_t draws;
     uint64_t untried[2];
-    int32_t cells[81];
-    int32_t macro[SBA_N_MACROS];
+    SbaBB bb;              /* compact 40-byte bitboard state */
     int32_t player;
     int32_t active;
-    int32_t ref;           /* GRAVE: index of the reference node, -1 = self */
-    int32_t stamp;         /* GRAVE per-playout ref-update dedup */
-    int32_t amaf_v[81];    /* RAVE visit counts per move (GRAVE: refs only) */
-    double amaf_w[81];     /* RAVE win sums per move */
+    int32_t amaf_v[81];    /* AMAF visit counts per move (to-move view) */
+    double amaf_w[81];     /* AMAF win sums per move */
 } RaveNode;
 
 #define SBA_TREE_MAGIC_RAVE  0x53524156u
@@ -69,13 +49,6 @@ typedef struct {
     int32_t n;
     uint32_t magic;
 } RaveTree;
-
-/* The D4 table and the equivalence test live in sba_tree_common.h now —
- * sba_mcts.c had a byte-identical copy of both. */
-static int32_t rave_pos_equivalent(const RaveNode *a, const RaveNode *b) {
-    return sba_pos_equivalent(a->cells, a->macro, a->player, a->active,
-                              b->cells, b->macro, b->player, b->active);
-}
 
 static RaveTree *rave_tree_alloc(int32_t cap, int32_t grave) {
     RaveTree *t = (RaveTree *)calloc(1, sizeof(RaveTree));
@@ -89,27 +62,17 @@ static RaveTree *rave_tree_alloc(int32_t cap, int32_t grave) {
     return t;
 }
 
-/* DFS parent-first: ancestors are remapped before descendants, so a
- * copied node's GRAVE ref (always an ancestor) repairs in place — refs
- * pointing above the matched root degrade to self (empty table). */
 static int32_t rave_copy_subtree(RaveTree *dst, const RaveTree *src,
-                                 int32_t src_idx, int32_t dst_parent,
-                                 int32_t grave, int32_t *remap) {
+                                 int32_t src_idx, int32_t dst_parent) {
     if (dst->n >= dst->cap) return -1;
     int32_t d = dst->n++;
-    remap[src_idx] = d;
     RaveNode *n = &dst->arena[d];
     const RaveNode *s = &src->arena[src_idx];
     *n = *s;
     n->parent = dst_parent;
     n->child = n->next = -1;
-    n->stamp = -1;
-    if (grave) {
-        n->ref = (s->ref >= 0 && s->ref < src->n && remap[s->ref] >= 0)
-                     ? remap[s->ref] : -1;
-    }
     for (int32_t ch = s->child; ch != -1; ch = src->arena[ch].next) {
-        int32_t c = rave_copy_subtree(dst, src, ch, d, grave, remap);
+        int32_t c = rave_copy_subtree(dst, src, ch, d);
         if (c < 0) return -1;
         dst->arena[c].next = n->child;
         n->child = c;
@@ -117,16 +80,30 @@ static int32_t rave_copy_subtree(RaveTree *dst, const RaveTree *src,
     return d;
 }
 
-static void rave_legal_mask(uint64_t out[2], const RaveNode *n) {
-    sba_legal_mask(out, n->cells, n->macro, n->player, n->active);
-}
-
-static void rave_node_from_state(RaveNode *n, const SbaState *st) {
-    sba_node_from_state(n->cells, n->macro, &n->player, &n->active, st);
-}
-
-static void rave_state_from_node(SbaState *st, const RaveNode *n) {
-    sba_state_from_node(st, n->cells, n->macro, n->player, n->active);
+static inline double rave_child_score(const RaveNode *ch_node,
+                                      const RaveNode *ref, int32_t k,
+                                      int32_t grave, double scale,
+                                      double log_n) {
+    if (ch_node->visits == 0) return 1e300;
+    double n = (double)ch_node->visits;
+    double q = ch_node->wins / n;
+    int32_t an_i = ref->amaf_v[ch_node->move];
+    double val_blend = q;
+    if (an_i > 0 && k > 0) {
+        double an = (double)an_i;
+        double q_rave = ref->amaf_w[ch_node->move] / an;
+        double beta;
+        if (grave) {
+            /* Cazenave (2015) GRAVE weighting with bias b^2 = 1 / k. */
+            double bias = 16.0 / (double)k;
+            beta = an / (n + an + n * an * bias);
+        } else {
+            beta = sqrt((double)k / (3.0 * n + (double)k));
+        }
+        val_blend = (1.0 - beta) * q + beta * q_rave;
+    }
+    double uct_scale = grave ? (scale * 0.35) : scale;
+    return val_blend + uct_scale * sqrt(log_n / n);
 }
 
 /* One search for both variants: grave = 0 -> RAVE, 1 -> GRAVE. */
@@ -146,12 +123,14 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return NULL;
     if (k < 0) k = 0;
 
+    SbaBB target_bb;
+    sba_bb_init(&target_bb, cells, macro);
+
     RaveTree *tree = rave_tree_alloc(iterations * 2 + 64, grave);
     if (!tree) return NULL;
     RaveNode *arena = tree->arena;
     int32_t max_nodes = tree->cap;
     RaveNode *root = NULL;
-    int32_t *remap = NULL;
     uint32_t expect_magic = grave ? SBA_TREE_MAGIC_GRAVE : SBA_TREE_MAGIC_RAVE;
 
     /* --- tree reuse: walk the prev root down the one differing cell --- */
@@ -162,40 +141,53 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
             int32_t cur = 0, matched = 0;
             for (int32_t guard = 0; guard < 128; guard++) {
                 if (cur < 0 || cur >= prev->n) break;
-                int32_t diffs = 0, diff_idx = -1;
-                for (int32_t i = 0; i < 81; i++) {
-                    if (par[cur].cells[i] != cells[i]) { diffs++; diff_idx = i; }
+                int32_t diffs = 0, conflict = 0;
+                for (int32_t m = 0; m < SBA_N_MACROS; m++) {
+                    uint16_t px_a = par[cur].bb.p[0][m];
+                    uint16_t po_a = par[cur].bb.p[1][m];
+                    uint16_t px_b = target_bb.p[0][m];
+                    uint16_t po_b = target_bb.p[1][m];
+                    if ((px_a & ~px_b) || (po_a & ~po_b)) {
+                        conflict = 1;
+                        break;
+                    }
+                    diffs |= (px_b ^ px_a) | (po_b ^ po_a);
                 }
+                if (conflict) break;
                 if (diffs == 0) { matched = 1; break; }
-                if (diffs != 1) break;
                 int32_t c = -1;
                 for (int32_t ch = par[cur].child; ch != -1; ch = par[ch].next) {
                     if (ch < 0 || ch >= prev->n) break;
-                    if (par[ch].move == diff_idx) { c = ch; break; }
+                    int32_t mv = par[ch].move;
+                    if (mv >= 0 && mv < 81) {
+                        int32_t mm = mv / 9, mi = mv % 9;
+                        uint16_t bit = (uint16_t)(1u << mi);
+                        int32_t mp = par[ch].mover - 1;
+                        if (mp >= 0 && mp <= 1
+                            && ((par[cur].bb.p[0][mm] | par[cur].bb.p[1][mm]) & bit) == 0
+                            && (target_bb.p[mp][mm] & bit) != 0) {
+                            c = ch;
+                            break;
+                        }
+                    }
                 }
                 if (c < 0) break;
                 cur = c;
             }
-            if (matched && par[cur].player == player && par[cur].active == active) {
-                int32_t macro_match = 1;
-                for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-                    if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
-                }
-                remap = macro_match
-                            ? (int32_t *)malloc((size_t)prev->n * sizeof(int32_t))
-                            : NULL;
-                if (remap) {
-                    for (int32_t i = 0; i < prev->n; i++) remap[i] = -1;
-                    int32_t new_root = rave_copy_subtree(tree, prev, cur, -1,
-                                                         grave, remap);
-                    if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
-                        root = &arena[new_root];
-                        root->parent = -1;
-                    } else {
-                        tree->n = 0;
-                    }
-                    free(remap);
-                    remap = NULL;
+            if (matched && par[cur].player == player && par[cur].active == active
+                && par[cur].bb.macro_won[0] == target_bb.macro_won[0]
+                && par[cur].bb.macro_won[1] == target_bb.macro_won[1]
+                && par[cur].bb.macro_open == target_bb.macro_open) {
+                int32_t new_root = rave_copy_subtree(tree, prev, cur, -1);
+                if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
+                    root = &arena[new_root];
+                    root->parent = -1;
+                    root->move = -1;
+                    root->mover = 0;
+                } else {
+                    /* Clear copied slots so subsequent arena[tree->n++] stays zeroed */
+                    memset(arena, 0, (size_t)tree->n * sizeof(RaveNode));
+                    tree->n = 0;
                 }
             }
         }
@@ -209,48 +201,35 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
         root->visits = 0;
         root->wins = 0.0;
         root->draws = 0;
-        root->ref = -1;
-        root->stamp = -1;
-        memset(root->amaf_v, 0, sizeof(root->amaf_v));
-        memset(root->amaf_w, 0, sizeof(root->amaf_w));
         root->player = player;
         root->active = active;
-        for (int32_t i = 0; i < 81; i++) root->cells[i] = cells[i];
-        for (int32_t m = 0; m < SBA_N_MACROS; m++) root->macro[m] = macro[m];
-        uint64_t mask[2];
-        rave_legal_mask(mask, root);
-        root->untried[0] = mask[0];
-        root->untried[1] = mask[1];
+        root->bb = target_bb;
+        sba_bb_legal_mask(root->untried, &root->bb, root->active);
     }
 
     for (int32_t it = 0; it < iterations; it++) {
-        /* --- selection: (1-beta)*Q + beta*RAVE(ref) + c*sqrt(ln n / n) --- */
+        /* --- selection: track closest same-player GRAVE ref per ply --- */
         RaveNode *node = root;
+        const RaveNode *ref_by_player[3] = { NULL, NULL, NULL };
         double scale = sba_uct_scale(opts->uct_c, opts->dynamic_uct,
                                      (double)root->visits, iterations);
         while (1) {
+            int32_t p = node->player;
+            if (grave) {
+                if (ref_by_player[p] == NULL
+                    || node->visits >= GRAVE_REF_THRESHOLD) {
+                    ref_by_player[p] = node;
+                }
+            }
             if ((node->untried[0] | node->untried[1]) != 0) break;
             if (node->child == -1) break;
+            const RaveNode *ref = grave ? ref_by_player[p] : node;
             double log_n = log((double)(node->visits > 0 ? node->visits : 1));
             int32_t best = -1;
             double best_val = -1e300;
             for (int32_t ch = node->child; ch != -1; ch = arena[ch].next) {
-                double val;
-                if (arena[ch].visits == 0) {
-                    val = 1e300;
-                } else {
-                    const RaveNode *ref;
-                    if (grave && arena[ch].ref >= 0) ref = &arena[arena[ch].ref];
-                    else ref = node;
-                    double q = arena[ch].wins / arena[ch].visits;
-                    int32_t an = ref->amaf_v[arena[ch].move];
-                    double aw = ref->amaf_w[arena[ch].move];
-                    double q_rave = an ? aw / an : q;
-                    double beta = sqrt((double)k /
-                                       (3.0 * arena[ch].visits + (double)k));
-                    val = (1.0 - beta) * q + beta * q_rave
-                          + scale * sqrt(log_n / arena[ch].visits);
-                }
+                double val = rave_child_score(&arena[ch], ref, k, grave,
+                                              scale, log_n);
                 if (val > best_val) { best_val = val; best = ch; }
             }
             if (best < 0) break;
@@ -258,37 +237,15 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
         }
 
         /* --- expansion (one child, root symmetry dedup) --- */
-        int32_t expansion_move = -1;
-        int32_t expansion_player = 0;
         if ((node->untried[0] | node->untried[1]) != 0 && tree->n < max_nodes) {
             int32_t accepted = 0;
             while (!accepted && (node->untried[0] | node->untried[1]) != 0
                    && tree->n < max_nodes) {
-                uint64_t un0 = node->untried[0], un1 = node->untried[1];
-                int32_t total = 0;
-                {
-                    uint64_t t0 = un0, t1 = un1;
-                    while (t0) { t0 &= t0 - 1; total++; }
-                    while (t1) { t1 &= t1 - 1; total++; }
-                }
-                int32_t pick = (int32_t)sba_rng_below(&rng, (uint32_t)total);
-                int32_t idx = -1, seen = 0;
-                for (int32_t b = 0; b < 81; b++) {
-                    uint64_t *w = b < 64 ? &un0 : &un1;
-                    int32_t sh = b < 64 ? b : b - 64;
-                    if ((*w >> sh) & 1) {
-                        if (seen == pick) {
-                            idx = b;
-                            *w &= ~((uint64_t)1 << sh);
-                            break;
-                        }
-                        seen++;
-                    }
-                }
-                node->untried[0] = un0;
-                node->untried[1] = un1;
+                int32_t idx = sba_pop_random_untried(node->untried, &rng);
                 if (idx < 0) break;
 
+                /* Arena slots are calloc-zeroed (and D4 rollbacks never write
+                 * amaf_v/amaf_w), so amaf arrays start zeroed with no memset. */
                 RaveNode *child = &arena[tree->n++];
                 child->parent = (int32_t)(node - arena);
                 child->child = child->next = -1;
@@ -297,40 +254,20 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 child->visits = 0;
                 child->wins = 0.0;
                 child->draws = 0;
-                child->stamp = -1;
-                memset(child->amaf_v, 0, sizeof(child->amaf_v));
-                memset(child->amaf_w, 0, sizeof(child->amaf_w));
-                if (grave) {
-                    int32_t pref = node->ref >= 0 ? node->ref
-                                                 : (int32_t)(node - arena);
-                    /* ref = parent's ref when it shares node's side-to-move
-                     * and holds this move's stats, else the parent itself. */
-                    child->ref = (arena[pref].player == node->player
-                                  && arena[pref].amaf_v[idx] > 0)
-                                     ? pref : (int32_t)(node - arena);
-                } else {
-                    child->ref = -1;
-                }
-                for (int32_t i = 0; i < 81; i++) child->cells[i] = node->cells[i];
-                for (int32_t m = 0; m < SBA_N_MACROS; m++)
-                    child->macro[m] = node->macro[m];
-                child->player = node->player;
-                child->active = node->active;
-                SbaState st;
-                rave_state_from_node(&st, child);
-                sba_apply(&st, idx / 9, idx % 9);
-                rave_node_from_state(child, &st);
-                uint64_t cmask[2];
-                rave_legal_mask(cmask, child);
-                child->untried[0] = cmask[0];
-                child->untried[1] = cmask[1];
+                child->bb = node->bb;
+                sba_bb_apply(&child->bb, idx / 9, idx % 9, node->player - 1,
+                             &child->active);
+                child->player = node->player == 1 ? 2 : 1;
+                sba_bb_legal_mask(child->untried, &child->bb, child->active);
                 child->next = node->child;
                 node->child = (int32_t)(child - arena);
 
                 if (opts->symmetry && node == root) {
                     int32_t duplicate = 0;
                     for (int32_t ch = child->next; ch != -1; ch = arena[ch].next) {
-                        if (rave_pos_equivalent(&arena[ch], child)) {
+                        if (sba_bb_pos_equivalent(&arena[ch].bb, arena[ch].player,
+                                                  arena[ch].active, &child->bb,
+                                                  child->player, child->active)) {
                             duplicate = 1;
                             break;
                         }
@@ -342,8 +279,6 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                     }
                 }
                 node = child;
-                expansion_move = idx;
-                expansion_player = child->mover;
                 accepted = 1;
             }
             if (!accepted && node == root && node->child != -1) {
@@ -351,80 +286,60 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 int32_t best = -1;
                 double best_val = -1e300;
                 for (int32_t ch = root->child; ch != -1; ch = arena[ch].next) {
-                    double val;
-                    if (arena[ch].visits == 0) {
-                        val = 1e300;
-                    } else {
-                        const RaveNode *ref = (grave && arena[ch].ref >= 0)
-                                                  ? &arena[arena[ch].ref] : root;
-                        double q = arena[ch].wins / arena[ch].visits;
-                        int32_t an = ref->amaf_v[arena[ch].move];
-                        double aw = ref->amaf_w[arena[ch].move];
-                        double q_rave = an ? aw / an : q;
-                        double beta = sqrt((double)k /
-                                           (3.0 * arena[ch].visits + (double)k));
-                        val = (1.0 - beta) * q + beta * q_rave
-                              + scale * sqrt(log_n / arena[ch].visits);
-                    }
+                    double val = rave_child_score(&arena[ch], root, k, grave,
+                                                  scale, log_n);
                     if (val > best_val) { best_val = val; best = ch; }
                 }
                 if (best >= 0) node = &arena[best];
             }
         }
 
-        /* --- rollout with trace: the sequence feeds AMAF --- */
-        int32_t result;
+        /* --- rollout with trace (direct bitboard path) --- */
         int32_t seq[256];
         int32_t seq_len = 0;
         int32_t rollout_start_player = node->player;
-        {
-            SbaState st;
-            rave_state_from_node(&st, node);
-            result = sba_result(&st);
-            if (result == 0) {
-                uint64_t rseed = sba_rng_next(&rng);
-                result = sba_rollout_trace(node->cells, node->macro,
-                                           node->player, node->active, rseed,
-                                           seq, &seq_len, opts);
-            }
+        int32_t result = sba_bb_result(&node->bb);
+        if (result == 0) {
+            uint64_t rseed = sba_rng_next(&rng);
+            result = sba_rollout_trace_bb(&node->bb, node->player, node->active,
+                                          rseed, seq, &seq_len, opts);
         }
 
-        int32_t moves[256];
-        int32_t move_p[256];
-        int32_t n_moves = 0;
-        if (expansion_move >= 0) {
-            moves[n_moves] = expansion_move;
-            move_p[n_moves] = expansion_player;
-            n_moves++;
-        }
-        int32_t rp = rollout_start_player;
-        for (int32_t i = 0; i < seq_len && n_moves < 256; i++) {
-            moves[n_moves] = seq[i];
-            move_p[n_moves] = rp;
-            n_moves++;
-            rp = (rp == 1) ? 2 : 1;
+        /* Partition rollout moves by player (0=X, 1=O). As backprop climbs
+         * from `node` up to `root`, each tree move `bn->move` is appended to
+         * its mover's list so every ancestor receives AMAF updates for ALL
+         * tree + rollout moves played in its subtree. */
+        int32_t p_moves[2][128];
+        int32_t p_cnt[2] = { 0, 0 };
+        int32_t rp = rollout_start_player - 1;
+        for (int32_t i = 0; i < seq_len; i++) {
+            if (p_cnt[rp] < 128) p_moves[rp][p_cnt[rp]++] = seq[i];
+            rp ^= 1;
         }
 
-        /* --- backprop: mover-view wins + RAVE from the to-move view --- */
+        /* --- backprop: mover-view wins + to-move AMAF (tree + rollout) --- */
+        double win_for[2];
+        win_for[0] = (result == 3) ? 0.5 : (result == 1 ? 1.0 : 0.0);
+        win_for[1] = (result == 3) ? 0.5 : (result == 2 ? 1.0 : 0.0);
+
         RaveNode *bn = node;
         while (bn != NULL) {
             bn->visits++;
             if (result == 3) { bn->wins += 0.5; bn->draws += 1; }
             else if (result == bn->mover) bn->wins += 1.0;
-            /* AMAF is scored from the perspective of the player to move AT bn,
-             * crediting only moves played by that player. */
-            int32_t amaf_p = bn->player;
-            double amaf_win = (result == 3) ? 0.5
-                            : (result == amaf_p ? 1.0 : 0.0);
-            /* AMAF is stored on each node in that node's own side-to-move frame.
-             * GRAVE reads an ancestor ref with ref->player == node->player during
-             * selection; writing child stats directly into ref during backprop
-             * polluted ref with the opposite player's moves and blocked ref's update. */
-            for (int32_t i = 0; i < n_moves; i++) {
-                if (move_p[i] != amaf_p) continue;
-                int32_t mv = moves[i];
+
+            int32_t ap = bn->player - 1;
+            double amaf_win = win_for[ap];
+            int32_t cnt = p_cnt[ap];
+            const int32_t *mlist = p_moves[ap];
+            for (int32_t i = 0; i < cnt; i++) {
+                int32_t mv = mlist[i];
                 bn->amaf_v[mv]++;
                 bn->amaf_w[mv] += amaf_win;
+            }
+            if (bn->move >= 0 && bn->mover >= 1 && bn->mover <= 2) {
+                int32_t mp = bn->mover - 1;
+                if (p_cnt[mp] < 128) p_moves[mp][p_cnt[mp]++] = bn->move;
             }
             bn = bn->parent >= 0 ? &arena[bn->parent] : NULL;
         }
@@ -439,15 +354,15 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
         double wr = arena[ch].wins / arena[ch].visits;
         if (wr > best_wr) { best_wr = wr; best_idx = arena[ch].move; }
     }
+    int32_t root_cur = root->player - 1;
     for (int32_t ch = root->child; ch != -1; ch = arena[ch].next) {
         if (arena[ch].visits < min_visits) continue;
         int32_t m = arena[ch].move / 9, i = arena[ch].move % 9;
         int32_t wins_game = 0;
-        if (sba_wins_micro(root->cells, m, i, root->player)) {
-            int32_t saved = root->macro[m];
-            root->macro[m] = root->player;
-            wins_game = sba_macro_line(root->macro, root->player);
-            root->macro[m] = saved;
+        if (SBA_LUT_IS_WIN[root->bb.p[root_cur][m] | (1u << i)]) {
+            if (SBA_LUT_IS_WIN[root->bb.macro_won[root_cur] | (1u << m)]) {
+                wins_game = 1;
+            }
         }
         if (wins_game && arena[ch].wins / arena[ch].visits == best_wr) {
             best_idx = arena[ch].move;

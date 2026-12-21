@@ -462,6 +462,74 @@ def _aug_perms(size):
 
 
 _AUG_POLICY = {}
+_AUG_POLICY_NP = {}
+
+
+def _aug_state_batch(states, t):
+    """Apply D4 transform t (0..7) to a batched 4-D tensor (N, C, H, W)."""
+    if t == 0:
+        return states
+    if t == 1:
+        return torch.rot90(states, -1, dims=(2, 3))
+    if t == 2:
+        return torch.rot90(states, 2, dims=(2, 3))
+    if t == 3:
+        return torch.rot90(states, 1, dims=(2, 3))
+    if t == 4:
+        return torch.flip(states, dims=(3,))
+    if t == 5:
+        return torch.flip(states, dims=(2,))
+    if t == 6:
+        return torch.transpose(states, 2, 3)
+    return torch.flip(torch.transpose(states, 2, 3), dims=(2, 3))
+
+
+def _get_aug_perms_np(size):
+    perms_np = _AUG_POLICY_NP.get(size)
+    if perms_np is None:
+        perms = _AUG_POLICY.get(size)
+        if perms is None:
+            perms = _aug_perms(size)
+            _AUG_POLICY[size] = perms
+        perms_np = np.asarray(perms, dtype=np.int64)
+        _AUG_POLICY_NP[size] = perms_np
+    return perms_np
+
+
+def _augment_batch(batch, targets_np, size):
+    """Apply random D4 transforms to a batch in <=7 grouped vectorised ops."""
+    n = batch.shape[0]
+    ts = np.random.randint(0, 8, size=n)
+    perms_np = _get_aug_perms_np(size)
+    for t in range(1, 8):
+        idx = np.flatnonzero(ts == t)
+        if idx.size == 0:
+            continue
+        batch[idx] = _aug_state_batch(batch[idx], t)
+        moved = np.empty_like(targets_np[idx])
+        moved[:, perms_np[t]] = targets_np[idx]
+        targets_np[idx] = moved
+    return batch, targets_np
+
+
+def _amp_config(device):
+    """Return (amp_dtype, grad_scaler) for CUDA/ROCm mixed precision.
+
+    Enabled by default on CUDA/ROCm (prefers bf16 when supported, else fp16
+    with GradScaler). Set ``SBA_AMP=0`` to force full fp32.
+    """
+    if device.type != "cuda":
+        return None, None
+    flag = os.environ.get("SBA_AMP", "1").strip().lower()
+    if flag in ("0", "false", "off", "no"):
+        return None, None
+    bf16_ok = getattr(torch.cuda, "is_bf16_supported", lambda: False)
+    if bf16_ok():
+        return torch.bfloat16, None
+    amp_mod = getattr(torch, "amp", None)
+    if amp_mod is not None and hasattr(amp_mod, "GradScaler"):
+        return torch.float16, amp_mod.GradScaler("cuda")
+    return torch.float16, torch.cuda.amp.GradScaler()
 
 
 def _augment_sample(state, target, t, size):
@@ -506,31 +574,39 @@ def _save_ckpt(
     return ckpt_at
 
 
-def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
+def _optimize_step(
+    model,
+    optimizer,
+    replay,
+    steps_per_game,
+    augment,
+    size,
+    policy_loss,
+    *,
+    amp_dtype=None,
+    scaler=None,
+):
     """One game's worth of SGD steps on a replay batch.
 
-    Shared by the single-process and the multiprocess trainer: the two copies
-    used to be identical apart from variable names, so every change to the
-    loss or the augmentation had to be made twice.
+    Every loss / augmentation change lands here (the single training loop —
+    the mp.Pool trainer retired with D94).
     """
     model.train()
-    total_loss = 0.0
-    total_lp = 0.0
-    total_lv = 0.0
     lengths = np.array([len(g[0]) for g in replay], dtype=np.int64)
     total_pos = int(lengths.sum())
     if total_pos <= 0:
         model.eval()
         return 0.0, 0.0, 0.0
+    # Accumulate step losses on-device so we only synchronize GPU -> CPU once
+    # per game instead of twice per SGD step.
+    total_lp_t = torch.zeros((), dtype=torch.float32, device=DEVICE)
+    total_lv_t = torch.zeros((), dtype=torch.float32, device=DEVICE)
     # Uniform over POSITIONS: sample a flat index into the concatenated replay
-    # and map it back to (game, position) with a cumulative offset. The old
-    # loop drew a game ∝ its length and then a position inside it — the same
-    # marginal distribution, but 128 Python-level draws per step instead of
-    # one vectorised call. Offsets are rebuilt per step because the replay
-    # changes between games.
+    # and map it back to (game, position) with a cumulative offset.
     offsets = np.zeros(len(lengths), dtype=np.int64)
     if len(lengths) > 1:
         np.cumsum(lengths[:-1], out=offsets[1:])
+    use_amp = amp_dtype is not None and DEVICE.type == "cuda"
     for _ in range(steps_per_game):
         # Fixed batch size (with replacement when replay is small) keeps one
         # tensor shape per process: MIOpen only looks up kernels once.
@@ -542,20 +618,24 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
         zs_batch = []
         for g_idx, p_idx in zip(gi.tolist(), pi.tolist(), strict=True):
             g_states, g_targets, g_zs = replay[g_idx]
-            st_i = g_states[p_idx]
-            tg_i = g_targets[p_idx]
-            if augment:
-                t = random.randrange(8)
-                if t:
-                    st_i, tg_i = _augment_sample(st_i, tg_i, t, size)
-            states_batch.append(st_i)
-            targets_batch.append(tg_i)
+            states_batch.append(g_states[p_idx])
+            targets_batch.append(g_targets[p_idx])
             zs_batch.append(g_zs[p_idx])
-        batch = torch.stack(states_batch).to(DEVICE)
-        target = torch.stack([torch.as_tensor(tg) for tg in targets_batch]).to(DEVICE)
-        z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
-        optimizer.zero_grad()
-        pred_p, pred_v = model(batch)
+        batch_cpu = torch.stack(states_batch)
+        targets_np = np.asarray(targets_batch, dtype=np.float32).copy()
+        if augment:
+            batch_cpu, targets_np = _augment_batch(batch_cpu, targets_np, size)
+        batch = batch_cpu.to(DEVICE, non_blocking=True)
+        target = torch.from_numpy(targets_np).to(DEVICE, non_blocking=True)
+        z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE, non_blocking=True)
+        optimizer.zero_grad(set_to_none=True)
+        if use_amp:
+            with torch.amp.autocast(device_type="cuda", dtype=amp_dtype):
+                pred_p, pred_v = model(batch)
+            pred_p = pred_p.float()
+            pred_v = pred_v.float()
+        else:
+            pred_p, pred_v = model(batch)
         legal_mask = legal_mask_from_states(batch)
         has_legal = legal_mask.any(dim=1, keepdim=True)
         safe_mask = torch.where(has_legal, legal_mask, torch.ones_like(legal_mask))
@@ -572,13 +652,19 @@ def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, poli
             ce_terms = torch.where(target > 0, -(logp * target), torch.zeros_like(logp))
             loss_p = ce_terms.sum(dim=1).mean()
         loss_v = F.mse_loss(pred_v[:, 0], z)
-        (loss_p + loss_v).backward()
-        optimizer.step()
-        lp = float(loss_p.detach())
-        lv = float(loss_v.detach())
-        total_lp += lp
-        total_lv += lv
-        total_loss += lp + lv
+        loss = loss_p + loss_v
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
+        total_lp_t += loss_p.detach()
+        total_lv_t += loss_v.detach()
+    total_lp = float(total_lp_t.item())
+    total_lv = float(total_lv_t.item())
+    total_loss = total_lp + total_lv
     model.eval()
     return total_loss, total_lp, total_lv
 
@@ -773,6 +859,15 @@ def train(cfg, hooks=None):
             )
     else:
         model = AZNet(size, channels, blocks).to(DEVICE)
+    train_model = model
+    if os.environ.get("SBA_TORCH_COMPILE", "0").strip().lower() in (
+        "1",
+        "true",
+        "on",
+        "yes",
+    ) and hasattr(torch, "compile"):
+        train_model = torch.compile(model)
+    amp_dtype, grad_scaler = _amp_config(DEVICE)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     def make_game_fn():
@@ -858,7 +953,15 @@ def train(cfg, hooks=None):
         # Linear LR annealing: full rate early, a 5x drop by the final game.
         optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - it / games)
         total_loss, total_lp, total_lv = _optimize_step(
-            model, optimizer, replay, steps_per_game, augment, size, policy_loss
+            train_model,
+            optimizer,
+            replay,
+            steps_per_game,
+            augment,
+            size,
+            policy_loss,
+            amp_dtype=amp_dtype,
+            scaler=grad_scaler,
         )
         ckpt_at = ""
         if save and ckpt_every and it % ckpt_every == 0:

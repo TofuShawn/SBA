@@ -38,7 +38,8 @@ pub struct WorkerStats {
 }
 
 /// One backend reply: a raw `(logits[81], value)` row per input plane.
-pub type NetRows = Vec<(Vec<f32>, f32)>;
+/// Fixed-size `[f32; 81]` avoids a separate heap allocation per row in every wave.
+pub type NetRows = Vec<([f32; 81], f32)>;
 
 /// Inference backend owned by the worker thread. One call runs one forward
 /// over `planes` (in input order) and returns one raw `(logits[81], value)`
@@ -98,7 +99,7 @@ pub struct WorkerHandle {
 }
 
 impl search::Evaluator for WorkerHandle {
-    fn evaluate(&mut self, planes: [f32; 324]) -> Result<(Vec<f32>, f32), String> {
+    fn evaluate(&mut self, planes: [f32; 324]) -> Result<([f32; 81], f32), String> {
         let mut rows = self.evaluate_batch(vec![planes])?;
         if rows.len() != 1 {
             return Err(format!(
@@ -170,7 +171,7 @@ impl<B: Backend> DirectEvaluator<B> {
 }
 
 impl<B: Backend> search::Evaluator for DirectEvaluator<B> {
-    fn evaluate(&mut self, planes: [f32; 324]) -> Result<(Vec<f32>, f32), String> {
+    fn evaluate(&mut self, planes: [f32; 324]) -> Result<([f32; 81], f32), String> {
         let mut rows = forward_rows(&self.model, &self.device, &[planes], 1);
         if rows.len() != 1 {
             return Err(format!("direct forward returned {} rows for 1", rows.len()));
@@ -194,7 +195,7 @@ fn forward_rows<B: Backend>(
     device: &B::Device,
     planes: &[[f32; 324]],
     batch_rows: usize,
-) -> Vec<(Vec<f32>, f32)> {
+) -> NetRows {
     let n_real = planes.len();
     debug_assert!(batch_rows >= n_real);
     let mut flat = vec![0.0f32; batch_rows * 324];
@@ -210,7 +211,11 @@ fn forward_rows<B: Backend>(
         .expect("f32 policy logits");
     let values = values.into_data().to_vec::<f32>().expect("f32 values");
     (0..n_real)
-        .map(|row| (logits[row * 81..(row + 1) * 81].to_vec(), values[row]))
+        .map(|row| {
+            let mut arr = [0.0f32; 81];
+            arr.copy_from_slice(&logits[row * 81..(row + 1) * 81]);
+            (arr, values[row])
+        })
         .collect()
 }
 
@@ -476,7 +481,7 @@ mod tests {
     struct EchoNet;
     impl BatchNet for EchoNet {
         fn forward(&mut self, planes: &[[f32; 324]]) -> Result<NetRows, String> {
-            Ok(planes.iter().map(|p| (vec![p[0]; 81], p[1])).collect())
+            Ok(planes.iter().map(|p| ([p[0]; 81], p[1])).collect())
         }
     }
 

@@ -4,25 +4,18 @@
 /*
  * sba_mcts.c — full plain MCTS in C.
  *
- * changes:
- *   - the node arena is owned by the DLL (malloc/calloc), so the caller no
- *     longer passes a byte buffer that gets cast to MctsNode*; a tree is
- *     handed back as an opaque SbaTreeHandle and released with sba_tree_free.
- *   - SbaSearchOpts carries every switch that used to be Python-only:
- *     uct_c, dynamic_uct, rollout_heuristic, symmetry, use_pattern
- *     (micro_tablebase belongs to the minimax evaluator, see sba_minimax.c).
- *   - root symmetry dedup compares the CANONICAL RESULTING POSITION (cells +
- * macro + active routing + side to move) under the 8 D4 transforms, not
- *     the move's cell orbit — the orbit key merged non-equivalent moves.
- *
- * Node semantics still mirror ai.py's MCTSNode (wins from the mover's view,
- * draws counted separately) and the best-move tie-break checks a GAME win.
+ * Each node stores a compact 40-byte SbaBB bitboard instead of int32_t
+ * cells[81] + macro[9], cutting node size by >4x and feeding sba_rollout_*_bb
+ * directly without per-iteration board conversion. Public ABI and RNG/move
+ * semantics remain bit-for-bit identical.
  */
 
 #include "sba_ultt.h"
 #include "sba_tree_common.h"
+#include "sba_bb_common.h"
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 
 typedef struct {
     int32_t parent, child, next;
@@ -32,49 +25,19 @@ typedef struct {
     double wins;
     int32_t draws;         /* playouts through this node that ended in a draw */
     uint64_t untried[2];   /* bitmask of not-yet-expanded moves (81 bits) */
-    int32_t cells[81];
-    int32_t macro[SBA_N_MACROS];
+    SbaBB bb;              /* compact 40-byte bitboard state */
     int32_t player;
     int32_t active;
 } MctsNode;
 
 #define SBA_TREE_MAGIC_MCTS 0x534D4354u
 
-/* A C-owned search tree. malloc() gives suitably aligned storage, so the
- * uint8_t* -> MctsNode* cast (and its alignment assumption) is gone. */
 typedef struct {
     MctsNode *arena;
     int32_t cap;
     int32_t n;
     uint32_t magic;
 } SbaTree;
-
-/* Same 8 D4 permutations as ai.py's _D4 (verified against it) — the one
- * table now lives in sba_tree_common.h. */
-
-static double uct_scale(double c, int32_t dynamic, double root_visits,
-                        int32_t iterations) {
-    return sba_uct_scale(c, dynamic, root_visits, iterations);
-}
-
-/* --- shared with sba_rave.c: see sba_tree_common.h ------------------- */
-
-static int32_t d4_equivalent(const MctsNode *a, const MctsNode *b) {
-    return sba_pos_equivalent(a->cells, a->macro, a->player, a->active,
-                              b->cells, b->macro, b->player, b->active);
-}
-
-static void legal_mask_into(uint64_t out[2], const SbaState *st) {
-    sba_legal_mask(out, st->cells, st->macro, st->player, st->active);
-}
-
-static void state_from_node(SbaState *st, const MctsNode *n) {
-    sba_state_from_node(st, n->cells, n->macro, n->player, n->active);
-}
-
-static void node_from_state(MctsNode *n, const SbaState *st) {
-    sba_node_from_state(n->cells, n->macro, &n->player, &n->active, st);
-}
 
 static SbaTree *tree_alloc(int32_t cap) {
     SbaTree *t = (SbaTree *)calloc(1, sizeof(SbaTree));
@@ -132,6 +95,9 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
     if (!cells || !macro || (player != 1 && player != 2)) return -2;
     if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return -2;
 
+    SbaBB target_bb;
+    sba_bb_init(&target_bb, cells, macro);
+
     /* 2x headroom: a reused subtree plus this search's new nodes. */
     SbaTree *tree = tree_alloc(iterations * 2 + 64);
     if (!tree) return -2;
@@ -147,26 +113,45 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
             int32_t cur = 0, matched = 0;
             for (int32_t guard = 0; guard < 128; guard++) {
                 if (cur < 0 || cur >= prev->n) break;
-                int32_t diffs = 0, diff_idx = -1;
-                for (int32_t i = 0; i < 81; i++) {
-                    if (par[cur].cells[i] != cells[i]) { diffs++; diff_idx = i; }
+                int32_t diffs = 0, conflict = 0;
+                for (int32_t m = 0; m < SBA_N_MACROS; m++) {
+                    uint16_t px_a = par[cur].bb.p[0][m];
+                    uint16_t po_a = par[cur].bb.p[1][m];
+                    uint16_t px_b = target_bb.p[0][m];
+                    uint16_t po_b = target_bb.p[1][m];
+                    /* Conflict if an already-occupied cell changed or disappeared */
+                    if ((px_a & ~px_b) || (po_a & ~po_b)) {
+                        conflict = 1;
+                        break;
+                    }
+                    diffs |= (px_b ^ px_a) | (po_b ^ po_a);
                 }
+                if (conflict) break;
                 if (diffs == 0) { matched = 1; break; }
-                if (diffs != 1) break;
                 int32_t c = -1;
                 for (int32_t ch = par[cur].child; ch != -1; ch = par[ch].next) {
                     if (ch < 0 || ch >= prev->n) break;
-                    if (par[ch].move == diff_idx) { c = ch; break; }
+                    int32_t mv = par[ch].move;
+                    if (mv >= 0 && mv < 81) {
+                        int32_t mm = mv / 9, mi = mv % 9;
+                        uint16_t bit = (uint16_t)(1u << mi);
+                        int32_t mp = par[ch].mover - 1;
+                        if (mp >= 0 && mp <= 1
+                            && ((par[cur].bb.p[0][mm] | par[cur].bb.p[1][mm]) & bit) == 0
+                            && (target_bb.p[mp][mm] & bit) != 0) {
+                            c = ch;
+                            break;
+                        }
+                    }
                 }
                 if (c < 0) break;
                 cur = c;
             }
-            if (matched && par[cur].player == player && par[cur].active == active) {
-                int32_t macro_match = 1;
-                for (int32_t m = 0; m < SBA_N_MACROS; m++) {
-                    if (par[cur].macro[m] != macro[m]) { macro_match = 0; break; }
-                }
-                int32_t new_root = macro_match ? copy_subtree(tree, prev, cur, -1) : -1;
+            if (matched && par[cur].player == player && par[cur].active == active
+                && par[cur].bb.macro_won[0] == target_bb.macro_won[0]
+                && par[cur].bb.macro_won[1] == target_bb.macro_won[1]
+                && par[cur].bb.macro_open == target_bb.macro_open) {
+                int32_t new_root = copy_subtree(tree, prev, cur, -1);
                 if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
                     root = &arena[new_root];
                     root->parent = -1;
@@ -185,24 +170,17 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
         root->visits = 0;
         root->wins = 0.0;
         root->draws = 0;
-        root->untried[0] = root->untried[1] = 0;
         root->player = player;
         root->active = active;
-        for (int32_t i = 0; i < 81; i++) root->cells[i] = cells[i];
-        for (int32_t m = 0; m < SBA_N_MACROS; m++) root->macro[m] = macro[m];
-        SbaState st;
-        state_from_node(&st, root);
-        uint64_t mask[2];
-        legal_mask_into(mask, &st);
-        root->untried[0] = mask[0];
-        root->untried[1] = mask[1];
+        root->bb = target_bb;
+        sba_bb_legal_mask(root->untried, &root->bb, root->active);
     }
 
     for (int32_t it = 0; it < iterations; it++) {
         /* --- selection --- */
         MctsNode *node = root;
-        double scale = uct_scale(opts->uct_c, opts->dynamic_uct,
-                                 (double)root->visits, iterations);
+        double scale = sba_uct_scale(opts->uct_c, opts->dynamic_uct,
+                                     (double)root->visits, iterations);
         while (1) {
             if ((node->untried[0] | node->untried[1]) != 0) break;
             if (node->child == -1) break;
@@ -225,29 +203,7 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
             int32_t accepted = 0;
             while (!accepted && (node->untried[0] | node->untried[1]) != 0
                    && tree->n < max_nodes) {
-                uint64_t un0 = node->untried[0], un1 = node->untried[1];
-                int32_t total = 0;
-                {
-                    uint64_t t0 = un0, t1 = un1;
-                    while (t0) { t0 &= t0 - 1; total++; }
-                    while (t1) { t1 &= t1 - 1; total++; }
-                }
-                int32_t pick = (int32_t)sba_rng_below(&rng, (uint32_t)total);
-                int32_t idx = -1, seen = 0;
-                for (int32_t b = 0; b < 81; b++) {
-                    uint64_t *w = b < 64 ? &un0 : &un1;
-                    int32_t sh = b < 64 ? b : b - 64;
-                    if ((*w >> sh) & 1) {
-                        if (seen == pick) {
-                            idx = b;
-                            *w &= ~((uint64_t)1 << sh);
-                            break;
-                        }
-                        seen++;
-                    }
-                }
-                node->untried[0] = un0;
-                node->untried[1] = un1;
+                int32_t idx = sba_pop_random_untried(node->untried, &rng);
                 if (idx < 0) break;
 
                 MctsNode *child = &arena[tree->n++];
@@ -258,27 +214,20 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
                 child->visits = 0;
                 child->wins = 0.0;
                 child->draws = 0;
-                child->untried[0] = child->untried[1] = 0;
-                for (int32_t i = 0; i < 81; i++) child->cells[i] = node->cells[i];
-                for (int32_t m = 0; m < SBA_N_MACROS; m++)
-                    child->macro[m] = node->macro[m];
-                child->player = node->player;
-                child->active = node->active;
-                SbaState st;
-                state_from_node(&st, child);
-                sba_apply(&st, idx / 9, idx % 9);
-                node_from_state(child, &st);
-                uint64_t cmask[2];
-                legal_mask_into(cmask, &st);
-                child->untried[0] = cmask[0];
-                child->untried[1] = cmask[1];
+                child->bb = node->bb;
+                sba_bb_apply(&child->bb, idx / 9, idx % 9, node->player - 1,
+                             &child->active);
+                child->player = node->player == 1 ? 2 : 1;
+                sba_bb_legal_mask(child->untried, &child->bb, child->active);
                 child->next = node->child;
                 node->child = (int32_t)(child - arena);
 
                 if (opts->symmetry && node == root) {
                     int32_t duplicate = 0;
                     for (int32_t ch = child->next; ch != -1; ch = arena[ch].next) {
-                        if (d4_equivalent(&arena[ch], child)) {
+                        if (sba_bb_pos_equivalent(&arena[ch].bb, arena[ch].player,
+                                                  arena[ch].active, &child->bb,
+                                                  child->player, child->active)) {
                             duplicate = 1;
                             break;
                         }
@@ -293,9 +242,6 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
                 accepted = 1;
             }
             if (!accepted && node == root && node->child != -1) {
-                /* all remaining untried moves at root were D4 duplicates:
-                 * descend via UCT into an existing child rather than rolling
-                 * out straight from root */
                 double log_n = log((double)(root->visits > 0 ? root->visits : 1));
                 int32_t best = -1;
                 double best_val = -1e300;
@@ -310,24 +256,19 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
             }
         }
 
-        /* --- rollout --- */
-        int32_t result;
-        {
-            SbaState st;
-            state_from_node(&st, node);
-            result = sba_result(&st);
-        }
+        /* --- rollout (direct bitboard path, zero int32[81] conversion) --- */
+        int32_t result = sba_bb_result(&node->bb);
         if (result == 0) {
             uint64_t rseed = sba_rng_next(&rng);
             if (!opts->rollout_heuristic) {
-                result = sba_rollout_random(node->cells, node->macro,
-                                            node->player, node->active, rseed);
+                result = sba_rollout_random_bb(&node->bb, node->player,
+                                               node->active, rseed);
             } else if (opts->use_pattern) {
-                result = sba_rollout_pattern(node->cells, node->macro,
-                                             node->player, node->active, rseed);
+                result = sba_rollout_pattern_bb(&node->bb, node->player,
+                                                node->active, rseed);
             } else {
-                result = sba_rollout(node->cells, node->macro,
-                                     node->player, node->active, rseed);
+                result = sba_rollout_bb(&node->bb, node->player,
+                                        node->active, rseed);
             }
         }
 
@@ -350,17 +291,15 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
         double wr = arena[ch].wins / arena[ch].visits;
         if (wr > best_wr) { best_wr = wr; best_idx = arena[ch].move; }
     }
+    int32_t root_cur = root->player - 1;
     for (int32_t ch = root->child; ch != -1; ch = arena[ch].next) {
         if (arena[ch].visits < min_visits) continue;
         int32_t m = arena[ch].move / 9, i = arena[ch].move % 9;
-        /* a GAME win (macro line completed), matching Python's g.result():
-         * a bare micro win that claims no line must not count */
         int32_t wins_game = 0;
-        if (sba_wins_micro(root->cells, m, i, root->player)) {
-            int32_t saved = root->macro[m];
-            root->macro[m] = root->player;
-            wins_game = sba_macro_line(root->macro, root->player);
-            root->macro[m] = saved;
+        if (SBA_LUT_IS_WIN[root->bb.p[root_cur][m] | (1u << i)]) {
+            if (SBA_LUT_IS_WIN[root->bb.macro_won[root_cur] | (1u << m)]) {
+                wins_game = 1;
+            }
         }
         if (wins_game && arena[ch].wins / arena[ch].visits == best_wr) {
             best_idx = arena[ch].move;

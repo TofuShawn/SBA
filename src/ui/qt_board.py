@@ -23,6 +23,25 @@ from ui import qtui
 # O won, "D" drawn (full with no winner). Clicking any of them reveals.
 _MACRO_SEALED = (X, O, "D")
 
+# Precomputed unit octagon vertices for the O emblem (avoids 8x trig per mark per frame).
+_OCT_UNIT = tuple(
+    (math.cos(math.radians(22.5 + 45.0 * k)), math.sin(math.radians(22.5 + 45.0 * k)))
+    for k in range(8)
+)
+
+_COLOR_CACHE: dict[str, QColor] = {}
+
+
+def _qcolor(spec) -> QColor:
+    """Cached immutable QColor lookup for palette hex/rgba strings."""
+    if isinstance(spec, str):
+        c = _COLOR_CACHE.get(spec)
+        if c is None:
+            c = QColor(spec)
+            _COLOR_CACHE[spec] = c
+        return c
+    return QColor(spec)
+
 
 class BoardWidget(QWidget):
     cell_clicked = Signal(object)
@@ -75,14 +94,42 @@ class BoardWidget(QWidget):
         self._win_anim.valueChanged.connect(self._on_win_anim)
         self.setMinimumSize(300, 300)
 
+    def _cell_dirty_rect(self, move, pad=6.0):
+        if self.game is None or not self._valid_cell(move):
+            return None
+        _, cell, ox, oy = self._grid()
+        row, col = self._grid_cell(move)
+        # Stamp scales up to 1.25x, so expand dirty rect around the cell.
+        extra = max(pad, cell * 0.2)
+        return (
+            self._cell_rect(row, col, cell, ox, oy)
+            .adjusted(-extra, -extra, extra, extra)
+            .toAlignedRect()
+        )
+
+    def _macro_dirty_rect(self, m, pad=6.0):
+        if self.game is None or not isinstance(self.game, RustUltimateGame):
+            return None
+        _, cell, ox, oy = self._grid()
+        return self._macro_rect(m, cell, ox, oy).adjusted(-pad, -pad, pad, pad).toAlignedRect()
+
     def _on_stamp_anim(self, v):
         self._stamp_t = float(v)
-        self.update()
+        r = self._cell_dirty_rect(self._stamp_cell)
+        if r is not None:
+            self.update(r)
+        else:
+            self.update()
 
     def _on_stamp_done(self):
+        prev = self._stamp_cell
         self._stamp_cell = None
         self._stamp_t = 1.0
-        self.update()
+        r = self._cell_dirty_rect(prev)
+        if r is not None:
+            self.update(r)
+        else:
+            self.update()
 
     def animate_move(self, move):
         """Stamp-press animation for a freshly placed stone; skipped
@@ -174,7 +221,11 @@ class BoardWidget(QWidget):
 
     def _on_mask_anim(self, m, v):
         self._mask_blend[m] = float(v)
-        self.update()
+        r = self._macro_dirty_rect(m)
+        if r is not None:
+            self.update(r)
+        else:
+            self.update()
 
     def _finish_mask(self, m):
         anim = self._mask_anims.pop(m, None)
@@ -209,12 +260,20 @@ class BoardWidget(QWidget):
 
     def _on_reveal_anim(self, m, value):
         self._reveal_mix[m] = float(value)
-        self.update()
+        r = self._macro_dirty_rect(m)
+        if r is not None:
+            self.update(r)
+        else:
+            self.update()
 
     def _finish_reveal_anim(self, m):
         self._reveal_anims.pop(m, None)
         self._reveal_mix.pop(m, None)
-        self.update()
+        r = self._macro_dirty_rect(m)
+        if r is not None:
+            self.update(r)
+        else:
+            self.update()
 
     def _animate_reveal(self, m):
         target = 1.0 if m in self._revealed else 0.0
@@ -500,8 +559,9 @@ class BoardWidget(QWidget):
                 width=2.0,
                 tick=14.0,
             )
+        clip = QRectF(event.rect()).adjusted(-2.0, -2.0, 2.0, 2.0) if event is not None else None
         if isinstance(self.game, RustUltimateGame):
-            self._paint_ultimate(painter)
+            self._paint_ultimate(painter, clip)
         else:
             self._paint_normal(painter)
         if self._valid_cell(self.cursor):
@@ -511,7 +571,7 @@ class BoardWidget(QWidget):
 
     def _paint_cell(self, painter, rect, mark, is_flash, cell_id=None):
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(qtui.PAL["cell_filled"] if mark else qtui.PAL["cell_empty"]))
+        painter.setBrush(_qcolor(qtui.PAL["cell_filled"] if mark else qtui.PAL["cell_empty"]))
         painter.drawRect(rect)
         if mark in (X, O):
             stamping = cell_id is not None and cell_id == self._stamp_cell and self._stamp_t < 1.0
@@ -573,10 +633,7 @@ class BoardWidget(QWidget):
             # and the shape alone separates O from the straight-stroke X.
             cx, cy = rect.center().x(), rect.center().y()
             radius = rect.width() / 2.0 - pad
-            poly = QPolygonF()
-            for k in range(8):
-                ang = math.radians(22.5 + 45.0 * k)
-                poly.append(QPointF(cx + radius * math.cos(ang), cy + radius * math.sin(ang)))
+            poly = QPolygonF([QPointF(cx + radius * ux, cy + radius * uy) for ux, uy in _OCT_UNIT])
             painter.drawPolygon(poly)
 
     def _win_segment(self, line, centers, bounds):
@@ -656,40 +713,46 @@ class BoardWidget(QWidget):
 
     # -- Ultimate ----------------------------------------------------------
 
-    def _paint_ultimate(self, painter):
+    def _paint_ultimate(self, painter, clip=None):
         n, cell, ox, oy = self._grid()
-        self._paint_macro_regions(painter, cell, ox, oy)
-        self._paint_micro_cells(painter, cell, ox, oy)
+        self._paint_macro_regions(painter, cell, ox, oy, clip)
+        self._paint_micro_cells(painter, cell, ox, oy, clip)
         self._paint_policy_heat(painter, cell, ox, oy)
         self._paint_grid(painter, cell, ox, oy)
         self._paint_target_brackets(painter, cell, ox, oy)
-        self._paint_won_macros(painter, cell, ox, oy)
+        self._paint_won_macros(painter, cell, ox, oy, clip)
 
-    def _paint_macro_regions(self, painter, cell, ox, oy):
+    def _paint_macro_regions(self, painter, cell, ox, oy, clip=None):
         """Tint each macro chunk by state: won (X/O plate) or the active one."""
         for m in range(9):
             rect = self._macro_rect(m, cell, ox, oy)
+            if clip is not None and not clip.intersects(rect):
+                continue
             state = self.game.macro[m]
             if state == X:
-                painter.setBrush(QColor(qtui.PAL["macro_won_x"]))
+                painter.setBrush(_qcolor(qtui.PAL["macro_won_x"]))
             elif state == O:
-                painter.setBrush(QColor(qtui.PAL["macro_won_o"]))
+                painter.setBrush(_qcolor(qtui.PAL["macro_won_o"]))
             elif state == "D":
-                painter.setBrush(QColor(qtui.PAL["macro_won_d"]))
+                painter.setBrush(_qcolor(qtui.PAL["macro_won_d"]))
             elif m == self.game.active_macro and self.game.macro_open(m):
-                painter.setBrush(QColor(qtui.PAL["macro_active"]))
+                painter.setBrush(_qcolor(qtui.PAL["macro_active"]))
             else:
                 continue
             painter.setPen(Qt.NoPen)
             painter.drawRect(rect)
 
-    def _paint_micro_cells(self, painter, cell, ox, oy):
+    def _paint_micro_cells(self, painter, cell, ox, oy, clip=None):
         for m in range(9):
+            if clip is not None and not clip.intersects(self._macro_rect(m, cell, ox, oy)):
+                continue
             mr, mc = divmod(m, 3)
             for i in range(9):
                 row = mr * 3 + i // 3
                 col = mc * 3 + i % 3
                 rect = self._cell_rect(row, col, cell, ox, oy)
+                if clip is not None and not clip.intersects(rect):
+                    continue
                 self._paint_cell(
                     painter, rect, self.game.micro[m][i], self.flash_cell == (m, i), cell_id=(m, i)
                 )
@@ -743,7 +806,7 @@ class BoardWidget(QWidget):
             max(8.0, cell * 0.35),
         )
 
-    def _paint_won_macros(self, painter, cell, ox, oy):
+    def _paint_won_macros(self, painter, cell, ox, oy, clip=None):
         """Sealed macro chunks (X/O wins and full-board draws): a flat, opaque
         field label (no frosted glass — the blurred-under-tint composite read
         as dirty mottling), plus the big X/O/# badge; clicking fades it into
@@ -755,6 +818,8 @@ class BoardWidget(QWidget):
             if state not in _MACRO_SEALED:
                 continue
             rect = self._macro_rect(m, cell, ox, oy)
+            if clip is not None and not clip.intersects(rect.adjusted(-2.0, -2.0, 2.0, 2.0)):
+                continue
             blend = self._reveal_blend(m)
             mb = self._mask_blend.get(m, 1.0)  # win/draw-moment fade-in
             connected = whole is not None and m in whole

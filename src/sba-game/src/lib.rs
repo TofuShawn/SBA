@@ -216,38 +216,50 @@ impl SbaGame {
         OK
     }
 
-    /// Legal move codes k = m*9+i; same filter order as sba_game_legal:
-    /// closed macro / active-macro routing -> unoccupied cell.
-    pub fn legal(&self) -> Vec<i32> {
+    /// Writes legal move codes k = m*9+i into `out` without heap allocation
+    /// and returns the number of legal moves written. Same filter order as
+    /// sba_game_legal: closed macro / active-macro routing -> unoccupied cell.
+    pub fn legal_into(&self, out: &mut [i32; 81]) -> usize {
         if self.winner() != ONGOING {
-            return Vec::new();
+            return 0;
         }
+        let mut n = 0usize;
         if self.active >= 0 && self.macro_open(self.active as usize) {
             let m = self.active as usize;
             let occ = self.px[m] | self.po[m];
-            let mut legal = Vec::with_capacity(9);
-            let base = m * 9;
-            for i in 0..9usize {
-                if occ >> i & 1 == 0 {
-                    legal.push((base + i) as i32);
-                }
+            let base = (m * 9) as i32;
+            let mut emp = (!occ) & FULL9;
+            while emp != 0 {
+                let i = emp.trailing_zeros() as i32;
+                emp &= emp - 1;
+                out[n] = base + i;
+                n += 1;
             }
-            return legal;
+            return n;
         }
-        let mut legal = Vec::with_capacity(81);
         for m in 0..9usize {
             if !self.macro_open(m) {
                 continue;
             }
             let occ = self.px[m] | self.po[m];
-            let base = m * 9;
-            for i in 0..9usize {
-                if occ >> i & 1 == 0 {
-                    legal.push((base + i) as i32);
-                }
+            let base = (m * 9) as i32;
+            let mut emp = (!occ) & FULL9;
+            while emp != 0 {
+                let i = emp.trailing_zeros() as i32;
+                emp &= emp - 1;
+                out[n] = base + i;
+                n += 1;
             }
         }
-        legal
+        n
+    }
+
+    /// Legal move codes k = m*9+i; same filter order as sba_game_legal:
+    /// closed macro / active-macro routing -> unoccupied cell.
+    pub fn legal(&self) -> Vec<i32> {
+        let mut buf = [0i32; 81];
+        let n = self.legal_into(&mut buf);
+        buf[..n].to_vec()
     }
 
     /// The raw result: X_WINS / O_WINS / DRAW / ONGOING.
