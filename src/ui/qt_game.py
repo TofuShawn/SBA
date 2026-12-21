@@ -664,16 +664,6 @@ class GamePage(EndfieldPage):
         self.reveal_all_btn.clicked.connect(self.on_reveal_all_clicked)
         rate_row.addWidget(self.reveal_all_btn)
         self.board = BoardWidget()
-        self.board.setToolTip(
-            t(
-                "↑↓←→ / WASD: move cursor · Space: play · b: revert · p: pause (CvC)"
-                " · r: reveal/mask all chunks · [ ]: history · Home/End: first/latest"
-                " · 1-9: best move + cursor · ?: keys · Esc: menu",
-                "↑↓←→／WASD：移動游標 · Space：落子 · b：回退 · p：暫停（電腦對戰）"
-                " · r：翻開／遮罩全部小盤 · [ ]：歷史 · Home/End：開局／最新"
-                " · 1-9：最佳步＋游標 · ?：快捷鍵 · Esc：選單",
-            )
-        )
         self.board.cell_clicked.connect(self.on_cell_click)
         self.board.reveal_changed.connect(self._sync_reveal_btn)
         board_col.addWidget(self.board, 2)
