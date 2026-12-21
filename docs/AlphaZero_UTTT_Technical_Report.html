@@ -20,14 +20,14 @@ window.MathJax = {
 <div class="page">
 
 <header class="hero">
-  <span class="kicker">技術與編碼報告 · v1.6</span>
+  <span class="kicker">技術與編碼報告 · v1.7</span>
   <label class="theme-toggle" for="theme-light"><span class="to-paper"><b>Light</b> 紙本模式</span><span class="to-dark"><b>Dark</b> 深色模式</span></label>
   <h1>基於 AlphaZero 求解終極井字棋<span class="sub-line">完整技術與編碼報告</span></h1>
   <div class="sub">AlphaZero for Ultimate Tic-Tac-Toe：遊戲側演算法、原生 C／Rust 引擎層與自對弈訓練管線</div>
   <div class="meta">
     <span><em class="mlabel">作者</em><b>TofuShawn</b></span>
     <span><em class="mlabel">讀者對象</em><b>AI 與遊戲引擎開發人員</b></span>
-    <span><em class="mlabel">日期與版本</em><b>2026-08-21（v1.6 改寫：2026-12-20，對應 dev / D75）</b></span>
+    <span><em class="mlabel">日期與版本</em><b>2026-08-21（v1.6 改寫：2026-12-20；v1.7 改寫：2026-12-21，對應 dev / D97）</b></span>
     <span><em class="mlabel">專案與授權</em><b>E:\Project\SBA · CC BY-NC 4.0 / GPL-3.0-or-later</b></span>
   </div>
 </header>
@@ -69,11 +69,11 @@ window.MathJax = {
   <li><a href="#tbl7">表 7</a>　D75 配方修復與 Stage-1/2 完整消融矩陣（純網路 w=0、配對開局）</li>
   <li><a href="#tbl8">表 8</a>　s1v4（Round 1，累計 15,000 局、sims=1600）訓練曲線、對等預算與價值探針</li>
   <li><a href="#tbl9">表 9</a>　多進程自對弈的每局時間、加速比與硬體同步剖析</li>
-  <li><a href="#tbl10">表 10</a>　決策編號對照（D2–D75）</li>
+  <li><a href="#tbl10">表 10</a>　決策編號對照（D2–D97）</li>
   <li><a href="#tbl11">表 11</a>　數據來源與引用標註</li>
   <li><a href="#tbl12">表 12</a>　參考文獻（17 筆）</li>
   <li><a href="#tbl13">表 13</a>　符號表</li>
-  <li><a href="#tbl14">表 14</a>　版本紀錄（v1.0–v1.6）</li>
+  <li><a href="#tbl14">表 14</a>　版本紀錄（v1.0–v1.7）</li>
 </ol>
 <!-- FIGLIST:END -->
 </section>
@@ -109,11 +109,11 @@ window.MathJax = {
 </div>
 
 <h3>1.1 摘要</h3>
-<p>終極井字棋（UTTT）由 9 個 3×3 小九宮格組成，每手棋的位置會強制指定對手下一手必須進入的區域（若目標區已定局或填滿才改為全盤自由落子）。這個遞移規則讓局部戰術與全域去向綁在一起，固定深度的傳統窮舉搜尋很難覆蓋其分支深度。本報告沿遊戲側與深度學習側整理以 AlphaZero[1,2] 自對弈求解 UTTT 的完整實作，正文走讀皆以 <span class="kbd">src/core/game.py</span>、<span class="kbd">src/az/rustbridge.py</span>、<span class="kbd">src/engines/ai.py</span>、<span class="kbd">src/az/alphazero.py</span>、<span class="kbd">src/engines/</span>（C 核心）與 <span class="kbd">src/sba-game/</span>、<span class="kbd">src/sba-core/</span>（Rust 規則與推論層）原始碼為準，設計決定與 ROCm 環境紀錄則見 <span class="kbd">docs/decisions.md</span>（D1–D75）及 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
+<p>終極井字棋（UTTT）由 9 個 3×3 小九宮格組成，每手棋的位置會強制指定對手下一手必須進入的區域（若目標區已定局或填滿才改為全盤自由落子）。這個遞移規則讓局部戰術與全域去向綁在一起，固定深度的傳統窮舉搜尋很難覆蓋其分支深度。本報告沿遊戲側與深度學習側整理以 AlphaZero[1,2] 自對弈求解 UTTT 的完整實作，正文走讀皆以 <span class="kbd">src/core/game.py</span>、<span class="kbd">src/az/rustbridge.py</span>、<span class="kbd">src/engines/ai.py</span>、<span class="kbd">src/az/alphazero.py</span>、<span class="kbd">src/engines/</span>（C 核心）與 <span class="kbd">src/sba-game/</span>、<span class="kbd">src/sba-core/</span>（Rust 規則與推論層）原始碼為準，設計決定與 ROCm 環境紀錄則見 <span class="kbd">docs/decisions.md</span>（D1–D97）及 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
 
-<p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native C search backend (<span class="kbd">sba_engine.dll</span>, D25–D30), a torch-free Rust inference worker (<span class="kbd">sba_debug serve</span>, D72), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) unified on single <span class="kbd">.safetensors</span> weights (D74). After fixing an unpatched macro-major D4 permutation bug (which scrambled 7/8 of Ultimate targets), unmasked priors/KL losses, <span class="kbd">Adam</span> vs <span class="kbd">AdamW</span> drift, policy target sharpening, and Stage-1 target sharpness (D75), the pure-network (<span class="kbd">w=0</span>) model <span class="kbd">s1v4</span> (15,000 cumulative games, <span class="kbd">sims=1600</span>, Colab Pro L4) achieves <b>100.0%</b> raw policy vs Random (40W/0D/0L) and beats C-engine MCTS at all three equal-budget tiers: <b>93.8%</b> at 200v200 (36W/3D/1L, n = 40), <b>70.0%</b> at 800v800 (18W/6D/6L, n = 30, up from the 23.3% baseline), and <b>63.3%</b> at 1600v1600 (15W/8D/7L, n = 30).</p>
+<p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native search backend (<span class="kbd">sba_engine.dll</span> — Rust cdylib linking the C kernels, D25–D30, D97), a torch-free Rust inference worker (<span class="kbd">sba_debug serve</span>, D72), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) unified on single <span class="kbd">.safetensors</span> weights (D74). After fixing an unpatched macro-major D4 permutation bug (which scrambled 7/8 of Ultimate targets), unmasked priors/KL losses, <span class="kbd">Adam</span> vs <span class="kbd">AdamW</span> drift, policy target sharpening, and Stage-1 target sharpness (D75), the pure-network (<span class="kbd">w=0</span>) model <span class="kbd">s1v4</span> (15,000 cumulative games, <span class="kbd">sims=1600</span>, Colab Pro L4) achieves <b>100.0%</b> raw policy vs Random (40W/0D/0L) and beats C-engine MCTS at all three equal-budget tiers: <b>93.8%</b> at 200v200 (36W/3D/1L, n = 40), <b>70.0%</b> at 800v800 (18W/6D/6L, n = 30, up from the 23.3% baseline), and <b>63.3%</b> at 1600v1600 (15W/8D/7L, n = 30).</p>
 
-<p class="small"><b>閱讀慣例與版本基準（v1.6 / dev 912b8d0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史 2026-08 實測數據均保留原始數值供對照。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
+<p class="small"><b>閱讀慣例與版本基準（v1.7 / dev 795fe14）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史 2026-08 實測數據均保留原始數值供對照。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
 
 <h3>1.2 主要結果與工程紀錄</h3>
 <ul>
@@ -136,8 +136,8 @@ window.MathJax = {
       <div class="box"><b><span class="kbd">src/sba-game/src/lib.rs</span> → <span class="kbd">sba_game.dll</span></b><span>9×u16 位板狀態、合法手、D4 編碼張量 · <span class="kbd">az/rustbridge.py</span> 包裝</span></div>
     </div>
     <div class="branch val">
-      <div class="head">Native Search Backend (C)</div>
-      <div class="box"><b><span class="kbd">src/engines/*.c</span> → <span class="kbd">sba_engine.dll</span></b><span>MCTS / RAVE / GRAVE / Minimax Pro / Rollout · <span class="kbd">cengine.py</span> 橋接</span></div>
+      <div class="head">Native Search Backend (Rust cdylib + C kernels)</div>
+      <div class="box"><b><span class="kbd">src/sba-engine</span> + <span class="kbd">src/engines/*.c</span> → <span class="kbd">sba_engine.dll</span></b><span>MCTS / RAVE / GRAVE / Minimax Pro / Rollout · <span class="kbd">native.py</span> JSON 橋接（D97）</span></div>
     </div>
   </div>
 </div>
@@ -232,39 +232,51 @@ window.MathJax = {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-2">
-  <label class="codecap" for="cb-2"><span><span class="tag">src/sba-game/src/lib.rs</span> 第 219–251 行 — legal()：active_macro 與 Wildcard 兩種分支</span><span>遞移規則（Rust）</span><span class="code-hint"></span></label>
-  <pre><code class="language-rust">    /// Legal move codes k = m*9+i; same filter order as sba_game_legal:
-    /// closed macro / active-macro routing -&gt; unoccupied cell.
-    pub fn legal(&amp;self) -&gt; Vec&lt;i32&gt; {
+  <label class="codecap" for="cb-2"><span><span class="tag">src/sba-game/src/lib.rs</span> 第 219–263 行 — legal_into()/legal()：active_macro 與 Wildcard 兩種分支</span><span>遞移規則（Rust）</span><span class="code-hint"></span></label>
+  <pre><code class="language-rust">    /// Writes legal move codes k = m*9+i into `out` without heap allocation
+    /// and returns the number of legal moves written. Same filter order as
+    /// sba_game_legal: closed macro / active-macro routing -&gt; unoccupied cell.
+    pub fn legal_into(&amp;self, out: &amp;mut [i32; 81]) -&gt; usize {
         if self.winner() != ONGOING {
-            return Vec::new();
+            return 0;
         }
+        let mut n = 0usize;
         if self.active &gt;= 0 &amp;&amp; self.macro_open(self.active as usize) {
             let m = self.active as usize;
             let occ = self.px[m] | self.po[m];
-            let mut legal = Vec::with_capacity(9);
-            let base = m * 9;
-            for i in 0..9usize {
-                if occ &gt;&gt; i &amp; 1 == 0 {
-                    legal.push((base + i) as i32);
-                }
+            let base = (m * 9) as i32;
+            let mut emp = (!occ) &amp; FULL9;
+            while emp != 0 {
+                let i = emp.trailing_zeros() as i32;
+                emp &amp;= emp - 1;
+                out[n] = base + i;
+                n += 1;
             }
-            return legal;
+            return n;
         }
-        let mut legal = Vec::with_capacity(81);
         for m in 0..9usize {
             if !self.macro_open(m) {
                 continue;
             }
             let occ = self.px[m] | self.po[m];
-            let base = m * 9;
-            for i in 0..9usize {
-                if occ &gt;&gt; i &amp; 1 == 0 {
-                    legal.push((base + i) as i32);
-                }
+            let base = (m * 9) as i32;
+            let mut emp = (!occ) &amp; FULL9;
+            while emp != 0 {
+                let i = emp.trailing_zeros() as i32;
+                emp &amp;= emp - 1;
+                out[n] = base + i;
+                n += 1;
             }
         }
-        legal
+        n
+    }
+
+    /// Legal move codes k = m*9+i; same filter order as sba_game_legal:
+    /// closed macro / active-macro routing -&gt; unoccupied cell.
+    pub fn legal(&amp;self) -&gt; Vec&lt;i32&gt; {
+        let mut buf = [0i32; 81];
+        let n = self.legal_into(&amp;mut buf);
+        buf[..n].to_vec()
     }</code></pre>
 </div>
 
@@ -280,7 +292,7 @@ window.MathJax = {
 <p><span class="kbd">SbaGame::winner()</span>（第 160–171 行）以位元遮罩檢查 <span class="kbd">mx / mo</span> 是否滿足八條宏觀連線；小棋盤勝負由 <span class="kbd">micro_winner()</span>（第 138–151 行）檢查，全盤終局則透過 <span class="kbd">raw_result()</span> 回傳勝負或平局。因小九宮格可個別平局，UTTT 和棋率明顯高於普通 3×3。</p>
 
 <h3>2.4 RustUltimateGame：Rust 狀態層與等價性</h3>
-<div class="note"><b>v0.5.0+ 現況（D65）</b>：純 Python <span class="kbd">BitUltimateGame</span> 已退役，現行規則由 Rust 狀態層（<span class="kbd">src/sba-game/src/lib.rs</span>，595 行 → <span class="kbd">sba_game.dll</span>）與 <span class="kbd">src/az/rustbridge.py</span> 承載，等價性由 <span class="kbd">tests/test_rustgame.py</span> 與 <span class="kbd">tests/golden/</span> 錨定。</div>
+<div class="note"><b>v0.5.0+ 現況（D65）</b>：純 Python <span class="kbd">BitUltimateGame</span> 已退役，現行規則由 Rust 狀態層（<span class="kbd">src/sba-game/src/lib.rs</span>，678 行 → <span class="kbd">sba_game.dll</span>）與 <span class="kbd">src/az/rustbridge.py</span> 承載，等價性由 <span class="kbd">tests/test_rustgame.py</span> 與 <span class="kbd">tests/golden/</span> 錨定。</div>
 
 <p><span class="kbd">lib.rs</span> 以 9×u16 小棋盤（<span class="kbd">px/po</span>）與 9-bit 宏觀（<span class="kbd">mx/mo</span>）持有權威狀態並僅導出不透明 handle；Python 端 <span class="kbd">rustbridge.py</span> 僅鏡像 <span class="kbd">current</span> 與 <span class="kbd">active_macro</span> 以便免 FFI 讀取。</p>
 
@@ -385,10 +397,10 @@ pub struct SbaState {
         return child</code></pre>
 </div>
 
-<p>批量匯出兩條快路：<span class="kbd">sba_ffi()</span>（第 345–356 行，一次呼叫輸出 cengine 序列化的四件組）與 <span class="kbd">sba_planes_tensor()</span>（第 358–369 行，一次呼叫填滿整張 4×9×9 張量，<span class="kbd">alphazero.encode</span> 直接採用）。生命週期採<b>批次化釋放</b>：PUCT 展開每局製造數千個 wrapper，逐一 <span class="kbd">__del__</span> 釋放實測比 Python 版慢 30%，因此 handle 累積到 512 才批次釋放（<span class="kbd">_flush_handles</span>，第 89 行，atexit 註冊兜底）；已釋放／外部 handle 的呼叫一律回傳 <span class="kbd">ERR_CLOSED</span>，不會偽裝成棋規錯誤。</p>
+<p>批量匯出兩條快路：<span class="kbd">sba_ffi()</span>（第 348–359 行，一次呼叫輸出引擎序列化的四件組）與 <span class="kbd">sba_planes_tensor()</span>（第 361–372 行，一次呼叫填滿整張 4×9×9 張量，<span class="kbd">alphazero.encode</span> 直接採用）。生命週期採<b>批次化釋放</b>：PUCT 展開每局製造數千個 wrapper，逐一 <span class="kbd">__del__</span> 釋放實測比 Python 版慢 30%，因此 handle 累積到 512 才批次釋放（<span class="kbd">_flush_handles</span>，第 89 行，atexit 註冊兜底）；已釋放／外部 handle 的呼叫一律回傳 <span class="kbd">ERR_CLOSED</span>，不會偽裝成棋規錯誤。</p>
 
 <h3>2.5 狀態編碼 encode()：深度學習側的接口</h3>
-<p><span class="kbd">src/az/alphazero.py</span> 的 <span class="kbd">encode()</span>（第 101–119 行）將任意局面轉為固定形狀張量 <span class="kbd">[4, size, size]</span>（<span class="kbd">size = 3</span> 或 <span class="kbd">9</span>）：終極模式直接呼叫 <span class="kbd">game.sba_planes_tensor()</span> 經單次 Rust FFI 填滿 4×9×9 平面，普通模式則以 NumPy 建構後零拷貝轉為 <span class="kbd">torch.as_tensor()</span>。</p>
+<p><span class="kbd">src/az/alphazero.py</span> 的 <span class="kbd">encode()</span>（第 98–116 行）將任意局面轉為固定形狀張量 <span class="kbd">[4, size, size]</span>（<span class="kbd">size = 3</span> 或 <span class="kbd">9</span>）：終極模式直接呼叫 <span class="kbd">game.sba_planes_tensor()</span> 經單次 Rust FFI 填滿 4×9×9 平面，普通模式則以 NumPy 建構後零拷貝轉為 <span class="kbd">torch.as_tensor()</span>。</p>
 <table>
   <thead>
     <tr><th>通道</th><th>語意</th><th>數值定義</th><th>對應設計動機</th></tr>
@@ -404,7 +416,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-5">
-  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py</span> 第 117–135 行 — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py</span> 第 98–116 行 — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def encode(game):
     """Return tensor [4, size, size]:
     plane 0 = X marks, plane 1 = O marks, plane 2 = turn (1.0 if X to move),
@@ -429,8 +441,8 @@ pub struct SbaState {
 <h3>2.6 合法動作掩碼演進（v1.5 無掩碼 → D75 補齊掩碼與歸一化）</h3>
 <p>早期 v0.6.0 之前，MCTS 展開與訓練損失皆維持全 81 維 logits、不做合法遮罩與二次歸一化，導致機率質量外溢到非法格，且在殘局混入 Dirichlet 噪聲時進一步稀釋合法步先驗。<b>自 <span class="kbd">204fa60</span>（D75）起已修正此漂移</b>，網路輸出形狀仍維持固定 81 維（保留 D17 單一形狀快取優點），並在搜尋與訓練兩端補齊精確掩碼：</p>
 <ul>
-  <li><b>搜尋端（先驗歸一化）</b>：Python <span class="kbd">_legal_priors()</span>（<span class="kbd">src/az/alphazero.py</span> 第 263 行）與 Rust <span class="kbd">expand_with_priors()</span>（<span class="kbd">src/sba-core/src/tree.rs</span>）皆於合法集合內重新歸一化先驗（總和 ≤ 0 或非有限值時退回均勻分佈），且在混入 Dirichlet 噪聲之前完成；<span class="kbd">tests/golden/wave_golden.{npz,json}</span> 已同步重生並通過 40 局面精確等價驗證。</li>
-  <li><b>訓練端（損失遮罩）</b>：<span class="kbd">legal_mask_from_states()</span>（第 290 行）直接從 <span class="kbd">[B, 4, H, W]</span> 平面推導精確的 macro-major <span class="kbd">m*9+i</span> 合法遮罩（不改動 <span class="kbd">.safetensors</span> 格式），在 <span class="kbd">_optimize_step()</span> 將非法 logits 遮為 <span class="kbd">-1e9</span> 並以 <span class="kbd">torch.where(target &gt; 0, ...)</span> 防止非法格梯度與 NaN。</li>
+  <li><b>搜尋端（先驗歸一化）</b>：Rust <span class="kbd">expand_with_priors()</span>（<span class="kbd">src/sba-core/src/tree.rs</span>）於合法集合內重新歸一化先驗（總和 ≤ 0 或非有限值時退回均勻分佈），且在混入 Dirichlet 噪聲之前完成（Python 鏡像 <span class="kbd">_legal_priors()</span> 已隨 D94 退役）；<span class="kbd">tests/golden/wave_golden.{npz,json}</span> 已同步重生並通過 40 局面精確等價驗證。</li>
+  <li><b>訓練端（損失遮罩）</b>：<span class="kbd">legal_mask_from_states()</span>（第 185 行）直接從 <span class="kbd">[B, 4, H, W]</span> 平面推導精確的 macro-major <span class="kbd">m*9+i</span> 合法遮罩（不改動 <span class="kbd">.safetensors</span> 格式），在 <span class="kbd">_optimize_step()</span> 將非法 logits 遮為 <span class="kbd">-1e9</span> 並以 <span class="kbd">torch.where(target &gt; 0, ...)</span> 防止非法格梯度與 NaN。</li>
 </ul>
 </section>
 
@@ -438,37 +450,30 @@ pub struct SbaState {
 <h2><span class="no">3</span>遊戲側演算法與優化<span class="side game">遊戲側</span></h2>
 
 <h3>3.1 Basic：吃子、擋棋與位置偏好</h3>
-<p><span class="kbd">get_basic_move()</span>（<span class="kbd">src/analysis/books.py</span> 第 14–54 行）是純規則基線對手，按固定優先序選步：</p>
+<p><span class="kbd">get_basic_move()</span>（<span class="kbd">src/sba-engine/src/books.rs</span> 第 118–194 行，D97 自 <span class="kbd">src/analysis/books.py</span> 移植）是純規則基線對手，按固定優先序選步：</p>
 <ol>
-  <li><b>能贏就贏</b>：測試 <span class="kbd">apply_clone_result == player</span>（第 19–21 行），有立即致勝手便直接回傳。</li>
-  <li><b>避免送勝</b>：過濾會讓對手下一手直接獲勝的敗著（第 23–31 行），若有安全步則僅從安全步挑選。</li>
-  <li><b>位置偏好</b>：普通模式採「中心 → 角落 → 邊」（第 33–36 行）；終極模式依宏觀中心 +6、微觀中心 +4、宏觀角落 +2、微觀角落 +1 計分（第 38–53 行）。</li>
+  <li><b>能贏就贏</b>：測試落子後 <span class="kbd">result == player</span>（第 128–132 行），有立即致勝手便直接回傳。</li>
+  <li><b>避免送勝</b>：過濾會讓對手下一手直接獲勝的敗著（第 134–152 行），若有安全步則僅從安全步挑選。</li>
+  <li><b>位置偏好</b>：普通模式採「中心 → 角落 → 邊」（第 154–162 行）；終極模式依宏觀中心 +6、微觀中心 +4、宏觀角落 +2、微觀角落 +1 計分（第 163–191 行）。</li>
 </ol>
 
 <h3>3.2 Minimax：alpha-beta 剪枝與 C 端求解</h3>
-<p>Minimax 家族已全面下沉 C（<span class="kbd">src/engines/sba_minimax.c</span>）：普通模式由 <span class="kbd">negamax_normal()</span>／<span class="kbd">sba_minimax_normal()</span>（第 118–175 行）實作 fail-hard alpha-beta[10] 並依中心優先順序（<span class="kbd">ORDER = {4,0,2,6,8,1,3,5,7}</span>）打破平分（原 Python 基準實測空盤節點數由 549,946 降至 20,866，節省 96.2%）；終極模式則由 <span class="kbd">ab_ultt()</span>／<span class="kbd">sba_minimax_ultimate()</span>（第 297–346+ 行）限深並搭配 <span class="kbd">eval_ultt</span> 靜態評估。</p>
+<p>Minimax 家族已全面下沉 C（<span class="kbd">src/engines/sba_minimax.c</span>）：普通模式由 <span class="kbd">negamax_normal_bb()</span>／<span class="kbd">sba_minimax_normal()</span>（第 126–184 行）實作 fail-hard alpha-beta[10] 並依中心優先順序（<span class="kbd">ORDER = {4,0,2,6,8,1,3,5,7}</span>）打破平分（原 Python 基準實測空盤節點數由 549,946 降至 20,866，節省 96.2%）；終極模式則由 <span class="kbd">ab_ultt_bb()</span>／<span class="kbd">sba_minimax_ultimate()</span>（第 279–373 行）限深並搭配 <span class="kbd">eval_ultt_bb</span> 靜態評估。</p>
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-6">
-  <label class="codecap" for="cb-6"><span><span class="tag">src/engines/sba_minimax.c</span> 第 118–142 行 — negamax_normal：C 端 alpha-beta 求解核心</span><span>Minimax（C）</span><span class="code-hint"></span></label>
-  <pre><code class="language-c">/* negamax value from the perspective of the side to move; 10 = win,
- * 0 = draw, -10 = loss (depth-adjusted on the caller side) */
-static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
-                              int32_t beta) {
-    int32_t w = normal_winner(b);
-    if (w != 0) return -10;              /* previous mover just won */
-    int32_t any = 0;
-    for (int32_t i = 0; i &lt; 9; i++) {
-        if (b[i] == 0) { any = 1; break; }
-    }
-    if (!any) return 0;
+  <label class="codecap" for="cb-6"><span><span class="tag">src/engines/sba_minimax.c</span> 第 126–143 行 — negamax_normal_bb：C 端 alpha-beta 求解核心</span><span>Minimax（C）</span><span class="code-hint"></span></label>
+  <pre><code class="language-c">static int32_t negamax_normal_bb(uint16_t my, uint16_t op, int32_t alpha,
+                                 int32_t beta) {
+    if (SBA_LUT_IS_WIN[op]) return -10;   /* previous mover just won */
+    uint16_t emp = (uint16_t)(~(my | op) &amp; SBA_FULL9);
+    if (emp == 0) return 0;
 
     int32_t best = -100;
-    int32_t opp = player == 1 ? 2 : 1;
-    for (int32_t i = 0; i &lt; 9; i++) {
-        if (b[i] != 0) continue;
-        b[i] = player;
-        int32_t v = -negamax_normal(b, opp, -beta, -alpha);
-        b[i] = 0;
+    while (emp) {
+        int32_t i = sba_bb_ctz16(emp);
+        emp &amp;= (uint16_t)(emp - 1u);
+        int32_t v = -negamax_normal_bb(op, (uint16_t)(my | (1u &lt;&lt; i)),
+                                       -beta, -alpha);
         if (v &gt; best) best = v;
         if (v &gt; alpha) alpha = v;
         if (alpha &gt;= beta) break;
@@ -497,55 +502,78 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c1">
-  <label class="codecap" for="cb-c1"><span><span class="tag">src/engines/sba_minimax.c</span> 第 233–266 行 — eval_ultt：宏觀／微觀靜態評估與 parity 殘局表</span><span>靜態評估（C）</span><span class="code-hint"></span></label>
-  <pre><code class="language-c">static double eval_ultt(const SbaState *st, int32_t player, int32_t use_tb) {
-    int32_t opp = player == 1 ? 2 : 1;
-    double score = 0.0;
+  <label class="codecap" for="cb-c1"><span><span class="tag">src/engines/sba_minimax.c</span> 第 203–259 行 — eval_ultt_bb：宏觀／微觀靜態評估與 parity 殘局表</span><span>靜態評估（C）</span><span class="code-hint"></span></label>
+  <pre><code class="language-c">static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t use_tb) {
+    int32_t me = player - 1;
+    int32_t op = me ^ 1;
     if (use_tb) tb_init();
-    for (int32_t m = 0; m &lt; SBA_N_MACROS; m++) {
-        int32_t state = st-&gt;macro[m];
-        if (state == player) { score += 1000; continue; }
-        if (state == opp) { score -= 1000; continue; }
-        if (state != 0) continue;    /* full-draw macro */
-        const int32_t *c = st-&gt;cells + m * 9;
-        int32_t mine = 0, theirs = 0, empty = 0;
-        for (int32_t i = 0; i &lt; 9; i++) {
-            if (c[i] == player) mine++;
-            else if (c[i] == opp) theirs++;
-            else empty++;
-        }
-        if (use_tb &amp;&amp; empty &lt;= 2) {
-            int32_t v = g_tb[tb_key(c)];
+
+    uint16_t mw_me = bb-&gt;macro_won[me];
+    uint16_t mw_op = bb-&gt;macro_won[op];
+    double score = 1000.0 * (double)(SBA_LUT_POPCOUNT9[mw_me]
+                                     - SBA_LUT_POPCOUNT9[mw_op]);
+
+    uint16_t om = bb-&gt;macro_open;
+    while (om) {
+        int32_t m = sba_bb_ctz16(om);
+        om &amp;= (uint16_t)(om - 1u);
+        uint16_t my = bb-&gt;p[me][m];
+        uint16_t th = bb-&gt;p[op][m];
+        uint16_t emp = (uint16_t)(~(my | th) &amp; SBA_FULL9);
+        int32_t n_emp = SBA_LUT_POPCOUNT9[emp];
+        int32_t n_my = SBA_LUT_POPCOUNT9[my];
+        int32_t n_th = SBA_LUT_POPCOUNT9[th];
+        if (use_tb &amp;&amp; n_emp &lt;= 2) {
+            int32_t v = g_tb[tb_key_bb(bb-&gt;p[0][m], bb-&gt;p[1][m])];
             if (v != 127) {
                 /* tb_solve(c, 1) stored values from the side-to-move at
                  * parity (mine + theirs): even plies -&gt; X (1), odd -&gt; O (2). */
-                int32_t tb_cur = ((mine + theirs) &amp; 1) ? 2 : 1;
+                int32_t tb_cur = ((n_my + n_th) &amp; 1) ? 2 : 1;
                 int32_t sign = (tb_cur == player) ? 1 : -1;
-                score += 80.0 * v * sign;
+                score += 80.0 * (double)(v * sign);
                 continue;
             }
         }
-        score += 40.0 * fork_count(st-&gt;cells, m, player);
-        score -= 40.0 * fork_count(st-&gt;cells, m, opp);
-        score += 3.0 * count_threats(st-&gt;cells, m, player);
-        score -= 3.0 * count_threats(st-&gt;cells, m, opp);
-        score += 0.5 * mine;
-        score -= 0.5 * theirs;
-    }</code></pre>
+        int32_t f_me = SBA_LUT_POPCOUNT9[SBA_LUT_FORK_CELLS[my] &amp; emp];
+        int32_t f_op = SBA_LUT_POPCOUNT9[SBA_LUT_FORK_CELLS[th] &amp; emp];
+        int32_t t_me = bb_count_threats(my, th, emp);
+        int32_t t_op = bb_count_threats(th, my, emp);
+        score += 40.0 * (double)(f_me - f_op);
+        score += 3.0 * (double)(t_me - t_op);
+        score += 0.5 * (double)(n_my - n_th);
+    }
+
+    uint16_t mopen = bb-&gt;macro_open;
+    if ((SBA_LUT_WIN_CELLS[mw_me] &amp; mopen) != 0u) {
+        for (int32_t l = 0; l &lt; 8; l++) {
+            uint16_t lm = SBA_LINE_MASKS[l];
+            if (SBA_LUT_POPCOUNT9[mw_me &amp; lm] == 2 &amp;&amp; (mopen &amp; lm) != 0u)
+                score += 20.0;
+        }
+    }
+    if ((SBA_LUT_WIN_CELLS[mw_op] &amp; mopen) != 0u) {
+        for (int32_t l = 0; l &lt; 8; l++) {
+            uint16_t lm = SBA_LINE_MASKS[l];
+            if (SBA_LUT_POPCOUNT9[mw_op &amp; lm] == 2 &amp;&amp; (mopen &amp; lm) != 0u)
+                score -= 20.0;
+        }
+    }
+    return score;
+}</code></pre>
 </div>
 
-<p>殘局表本身是<b>惰性建表</b>：<span class="kbd">g_tb</span> 以 <span class="kbd">127</span> 為「未解」哨兵，<span class="kbd">tb_solve</span> 用 negamax 逐鍵遞迴、<span class="kbd">tb_init</span> 一次填滿並以 <span class="kbd">atomic_int g_tb_ready</span> 保證只跑一次（D51；導出 <span class="kbd">sba_minimax_tb_init</span> 供載入期呼叫），數學上與 <span class="kbd">src/analysis/tablebase.py</span> 的 3<sup>9</sup> = 19,683 鍵表庫同構，以 <span class="kbd">int8_t</span> 緊湊儲存。</p>
+<p>殘局表本身是<b>惰性建表</b>：<span class="kbd">g_tb</span> 以 <span class="kbd">127</span> 為「未解」哨兵，<span class="kbd">tb_solve</span> 用 negamax 逐鍵遞迴、<span class="kbd">tb_init</span> 一次填滿並以 <span class="kbd">atomic_int g_tb_ready</span> 保證只跑一次（D51；導出 <span class="kbd">sba_minimax_tb_init</span> 供載入期呼叫），數學上與 <span class="kbd">src/sba-engine/src/tablebase.rs</span> 的 3<sup>9</sup> = 19,683 鍵表庫同構（原 Python 版 <span class="kbd">src/analysis/tablebase.py</span> 已隨 D97 退役），以 <span class="kbd">int8_t</span> 緊湊儲存。</p>
 <h3>3.4 Minimax Pro：C 端 negamax + 置換表 + Killer/LMR/Aspiration + 疊代加深</h3>
-<p>終極模式進階搜尋已下沉至 <span class="kbd">sba_minimax_pro()</span>（<span class="kbd">src/engines/sba_minimax.c</span> 第 701–817 行，經 <span class="kbd">cengine._c_minimax_pro</span> 傳參；D19 根節點排序修正後與普通 Minimax 統計持平）：</p>
+<p>終極模式進階搜尋已下沉至 <span class="kbd">sba_minimax_pro()</span>（<span class="kbd">src/engines/sba_minimax.c</span> 第 723–844 行，經 <span class="kbd">native.py</span> → <span class="kbd">engine.rs parse_pro</span> 下傳（D97 取代 <span class="kbd">cengine._c_minimax_pro</span>）；D19 根節點排序修正後與普通 Minimax 統計持平）：</p>
 <ul>
-  <li><b>獨立置換表與鍵設計</b>：每次搜尋以 <span class="kbd">calloc</span> 配置最多 <span class="kbd">2<sup>18</sup></span> 槽（第 720–727 行），徹底隔離並發搜尋；<span class="kbd">pro_key()</span>（第 479 行起）編碼盤面、宏觀態、<span class="kbd">player</span> 與 <span class="kbd">active</span>，避免不同合法集錯用快取。</li>
-  <li><b>走法排序與 Killer／LMR</b>：<span class="kbd">pro_order_moves()</span>（第 601 行起）整合 TT 最佳步、雙 Killer 槽、阻斷致勝與位置偏好；<span class="kbd">pro_negamax()</span>（第 632–699 行）在開關啟用時於深層非首要分支執行 LMR 縮深試探。</li>
-  <li><b>Aspiration Window 與時間上限</b>：疊代加深第 d 層以上一層分數 ± max(200, 10%) 開窗，越界則全窗重搜（第 755–803 行）；<span class="kbd">pro_elapsed_ms(t0) &gt; time_limit_ms</span> 即設定逾時旗標並回傳當前最佳解（第 777–780 行）。</li>
+  <li><b>獨立置換表與鍵設計</b>：每次搜尋以 <span class="kbd">calloc</span> 配置 2 的冪容量置換槽（封頂 2<sup>20</sup>、收錄受 <span class="kbd">tt_max</span> 節流；第 738–747 行），徹底隔離並發搜尋；<span class="kbd">pro_key_bb()</span>（第 459–484 行）以 4 個 64 位字精確編碼盤面、宏觀態、<span class="kbd">player</span> 與 <span class="kbd">active</span>（195 位元、零雜湊碰撞），避免不同合法集錯用快取。</li>
+  <li><b>走法排序與 Killer／LMR</b>：<span class="kbd">pro_order_moves_bb()</span>（第 612–643 行）整合 TT 最佳步、雙 Killer 槽、阻斷致勝與位置偏好；<span class="kbd">pro_negamax_bb()</span>（第 646–721 行）在開關啟用時於深層非首要分支執行 LMR 縮深試探。</li>
+  <li><b>Aspiration Window 與時間上限</b>：疊代加深第 d 層以上一層分數 ± max(200, 10%) 開窗，越界則全窗重搜（第 777–782、808–830 行）；<span class="kbd">pro_elapsed_ms(t0) &gt; time_limit_ms</span> 即設定逾時旗標並回傳當前最佳解（第 801–804 行）。</li>
 </ul>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-7">
-  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 792–844 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 775–832 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
   <pre><code class="language-c">    for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
         double alpha = -1e300, beta = 1e300;
         if (o-&gt;use_aspiration &amp;&amp; d &gt; 1 &amp;&amp; have_prev) {
@@ -557,16 +585,18 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
         /* root ordering always by eval when enabled (depth = -1 sentinel) */
         int32_t moves[81];
         double scores[81];
-        int32_t n = pro_order_moves(&amp;st, player, -1, &amp;ps, o, use_tb,
-                                    moves, scores);
+        int32_t n = pro_order_moves_bb(&amp;bb, player, active, -1, &amp;ps, o, use_tb,
+                                       moves, scores);
         double bv = -1e300;
         int32_t bm = -1;
         double root_alpha = alpha;
         for (int32_t i = 0; i &lt; n; i++) {
-            SbaState child = st;
-            sba_apply(&amp;child, moves[i] / 9, moves[i] % 9);
-            double val = -pro_negamax(&amp;child, d - 1, -beta, -root_alpha, &amp;ps, o,
-                                      use_tb);
+            SbaBB child = bb;
+            int32_t next_active = -1;
+            sba_bb_apply(&amp;child, moves[i] / 9, moves[i] % 9, cur, &amp;next_active);
+            double val = -pro_negamax_bb(&amp;child, next_player, next_active,
+                                         d - 1, -beta, -root_alpha, &amp;ps, o,
+                                         use_tb);
             if (ps.timed_out) break;
             if (val &gt; bv) { bv = val; bm = moves[i]; }
             if (val &gt; root_alpha) root_alpha = val;
@@ -583,10 +613,13 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
             bm = -1;
             double full_alpha = -1e300;
             for (int32_t i = 0; i &lt; n; i++) {
-                SbaState child = st;
-                sba_apply(&amp;child, moves[i] / 9, moves[i] % 9);
-                double val = -pro_negamax(&amp;child, d - 1, -1e300, -full_alpha,
-                                          &amp;ps, o, use_tb);
+                SbaBB child = bb;
+                int32_t next_active = -1;
+                sba_bb_apply(&amp;child, moves[i] / 9, moves[i] % 9, cur,
+                             &amp;next_active);
+                double val = -pro_negamax_bb(&amp;child, next_player, next_active,
+                                             d - 1, -1e300, -full_alpha, &amp;ps, o,
+                                             use_tb);
                 if (ps.timed_out) break;
                 if (val &gt; bv) { bv = val; bm = moves[i]; }
                 if (val &gt; full_alpha) full_alpha = val;
@@ -602,81 +635,124 @@ static int32_t negamax_normal(int32_t *b, int32_t player, int32_t alpha,
 </div>
 
 <h3>3.5 MCTS 家族：C 引擎承載</h3>
-<div class="note"><b>v0.5.0+ 現況（D65）</b>：原純 Python MCTS（709 行）已退役，現行 MCTS 家族[8]完全由 C 引擎（<span class="kbd">sba_mcts.c</span>）經 <span class="kbd">ai.py</span>／<span class="kbd">cengine.py</span> 承載，僅支援 Ultimate 盤面。</div>
+<div class="note"><b>v0.5.0+ 現況（D65）</b>：原純 Python MCTS（709 行）已退役，現行 MCTS 家族[8]完全由 C 引擎（<span class="kbd">sba_mcts.c</span>）經 <span class="kbd">ai.py</span>／<span class="kbd">native.py</span> 承載（D97 起取代 <span class="kbd">cengine.py</span>），僅支援 Ultimate 盤面。</div>
 
 <p>派發閘門 <span class="kbd">_mcts_move</span> 先攔截 Normal 盤面並驗證 <span class="kbd">c_mcts</span> 與引擎 DLL 均成立（任一缺漏即拋出 <span class="kbd">RuntimeError</span>，無 Python 回退），再分派至對應 C 樹：</p>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c2">
-  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/ai.py</span> 第 178–198 行 — _mcts_move：家族派發與能力閘門</span><span>派發面</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def _mcts_move(game, ai_type, budget, on_progress=None, trace=None):
-    """The MCTS-family dispatch — the native C tree search IS the engine.
+  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/native.py</span> 第 228–290 行 — move()：家族派發與能力閘門（D97：JSON 邊界 sba_engine_request）</span><span>派發面</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">def move(
+    game,
+    ai_type,
+    budget=800,
+    depth=3,
+    *,
+    opts=None,
+    rave_k=150,
+    tree_reuse=True,
+    opening_book=True,
+    multithreaded=False,
+    workers=8,
+    pro=None,
+    book=None,
+):
+    """Run one engine move; returns {'move', 'note', 'top', 'progress'}.
 
-    The pure-Python MCTS stack retired with the removal project: without
-    the engine DLL there is no MCTS backend, so this raises instead of
-    degrading to a search that no longer exists. Normal boards have no C
-    tree either (the kernels serialize Ultimate layouts only).
+    `move` is decoded to `(m, i)` / int / None; `top` is a list of
+    `(text, share, wr)` or None; `progress` is the final thinking event dict
+    or None.
     """
-    if isinstance(game, NormalGame):
-        raise RuntimeError("the MCTS family applies to Ultimate boards only")
-    if not (_ce.available(engine=True) and cfg_engine("c_mcts", True)):
-        raise RuntimeError("the MCTS family requires the native engine (python dev.py build)")
-    if ai_type == "MCTS":
-        mv = _c_mcts_move(game, budget, on_progress, trace)
-    else:
-        mv = _c_rave_grave_move(
-            game, budget, grave=(ai_type == "MCTS+GRAVE"), on_progress=on_progress, trace=trace
-        )
-    if mv is None:
-        raise RuntimeError(f"{ai_type}: the native engine returned no move")
-    return mv</code></pre>
+    payload = {
+        "op": "move",
+        "game": game_payload(game),
+        "ai_type": ai_type,
+        "budget": int(budget),
+        "depth": int(depth),
+        "opts": opts
+        if opts is not None
+        else {
+            "uct_c": 1.4,
+            "dynamic_uct": True,
+            "rollout_heuristic": True,
+            "micro_tablebase": True,
+            "symmetry": True,
+            "use_pattern": False,
+        },
+        "rave_k": int(rave_k),
+        "tree_reuse": bool(tree_reuse),
+        "opening_book": bool(opening_book),
+        "multithreaded": bool(multithreaded),
+        "workers": int(workers),
+        "pro": pro
+        if pro is not None
+        else {
+            "use_lmr": True,
+            "use_killers": True,
+            "use_aspiration": True,
+            "use_eval_ordering": True,
+            "micro_tablebase": True,
+            "tt_max": 300000,
+            "time_limit_ms": 8000,
+        },
+        "book": book,
+    }
+    resp = request(payload)
+    top = resp.get("top")
+    return {
+        "move": _decode_move(resp.get("move")),
+        "note": resp.get("note"),
+        "top": None if top is None else [(str(t[0]), float(t[1]), float(t[2])) for t in top],
+        "progress": resp.get("progress"),
+    }</code></pre>
 </div>
 
 <p>三個入口的差異只在 C 側樹型：<b>MCTS</b> 走完整樹並支援根並行（§5.4）；<b>MCTS+RAVE／GRAVE</b> 走 <span class="kbd">_c_rave_grave_move</span>——單線程（RAVE 統計的根並行是獨立專案），樹重用掛在 <span class="kbd">_C_PREV['RAVE']</span>／<span class="kbd">['GRAVE']</span>，bias 由 <span class="kbd">rave_k</span> 開關驅動；<b>Flat MCTS</b>（研究基線，不在選單）走平坦核，每著法以獨立 playout 評分。Tree-reuse 的所有權規則（D63：熱 arena 在 <span class="kbd">_TREE_REUSE_LOCK</span> 下 pop、獨佔直到寫回）與 §5.4 的根並行共用同一套槽位契約。</p>
 <h3>3.6 殘局表 Solver 與開局書</h3>
-<p>普通 3×3 井字棋的 3<sup>9</sup> = 19,683 個盤面已由 <span class="kbd">src/analysis/tablebase.py</span> 轉為預計算表庫驅動（D38）：<span class="kbd">build_tablebase()</span>（第 108–116 行）優先讀取 <span class="kbd">data/tt_normal.bin</span>（缺失才執行 <span class="kbd">_build_tablebase_dfs()</span>）；<span class="kbd">solver_move()</span>（第 158–174 行）專責普通模式完美落子（終極模式 Solver 由 <span class="kbd">ai._get_ai_move_impl</span> 導流至原生 C 樹）；<span class="kbd">build_micro_tablebase()</span>（第 149–155 行）為共用別名。</p>
+<p>普通 3×3 井字棋的 3<sup>9</sup> = 19,683 個盤面已由預計算表庫驅動（D38）：<span class="kbd">Tablebase::solve()</span>（<span class="kbd">src/sba-engine/src/tablebase.rs</span> 第 70–80 行）以記憶化 DFS 一次求解全表，<span class="kbd">data/tt_normal.bin</span> 改由 Rust 寫出、僅供核對讀回；<span class="kbd">solver_move()</span>（第 155–179 行）專責普通模式完美落子（終極模式 Solver 由 <span class="kbd">ai</span> 導流至原生 C 樹）。原 Python 版 <span class="kbd">src/analysis/tablebase.py</span>（<span class="kbd">build_tablebase()</span>／<span class="kbd">build_micro_tablebase()</span>）已隨 D97 退役。</p>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-13">
-  <label class="codecap" for="cb-13"><span><span class="tag">src/analysis/tablebase.py</span> 第 108–116、149–174 行 — build_tablebase 與 solver_move：表驅動 3^9 查表</span><span>Solver</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def build_tablebase():
-    global _TABLEBASE
-    if _TABLEBASE is not None:
-        return _TABLEBASE
-    table = _read_tablebase_file()
-    if table is None:
-        table = _build_tablebase_dfs()
-    _TABLEBASE = table
-    return _TABLEBASE
-def build_micro_tablebase():
-    """Exact minimax values for a single 3x3 micro (side-to-move view).
-
-    The Normal-game tablebase already covers exactly these 3^9 states, so
-    this is a thin alias that keeps the intent readable at call sites.
-    """
-    return build_tablebase()
-
-
-def solver_move(game, mcts_budget=800):
-    """Perfect play on Normal (Ultimate solvers route via get_ai_move's
-    native C tree — see ai._get_ai_move_impl)."""
-    if not isinstance(game, NormalGame):
-        raise RuntimeError("solver_move applies to Normal boards only")
-    table = build_tablebase()
-    current = game.current
-    best_moves, best_val = [], -math.inf
-    for m in game.legal_moves():
-        board = game.board[:]
-        board[m] = current
-        val = -table[_board_key(board)]
-        if val &gt; best_val:
-            best_val, best_moves = val, [m]
-        elif val == best_val:
-            best_moves.append(m)
-    return random.choice(best_moves)</code></pre>
+  <label class="codecap" for="cb-13"><span><span class="tag">src/sba-engine/src/tablebase.rs</span> 第 70–80、155–179 行 — Tablebase::solve() 與 solver_move()：表驅動 3^9 查表（D97：Rust 求解）</span><span>Solver</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">    pub fn solve() -&gt; Tablebase {
+        let mut memo = vec![2i8; STATES];
+        let mut board = [EMPTY; 9];
+        dfs(&amp;mut board, X, &amp;mut memo);
+        for v in memo.iter_mut() {
+            if *v == 2 {
+                *v = UNREACHABLE;
+            }
+        }
+        Tablebase { values: memo }
+    }
+pub fn solver_move(game: &amp;Normal) -&gt; Option&lt;usize&gt; {
+    use rand::Rng;
+    let tb = global();
+    let current = game.player();
+    let mut best_moves = Vec::new();
+    let mut best_val = i8::MIN;
+    for m in game.legal() {
+        let mut board = game.cells;
+        board[m] = current;
+        let Some(val) = tb.value_of(&amp;board).map(|v| -v) else {
+            continue;
+        };
+        if val &gt; best_val {
+            best_val = val;
+            best_moves = vec![m];
+        } else if val == best_val {
+            best_moves.push(m);
+        }
+    }
+    if best_moves.is_empty() {
+        return None;
+    }
+    let idx = rand::thread_rng().gen_range(0..best_moves.len());
+    Some(best_moves[idx])
+}</code></pre>
 </div>
 
-<p><b>開局書</b>：<span class="kbd">ULTIMATE_BOOK</span>（<span class="kbd">src/analysis/books.py</span> 第 62–76 行）提供中心／角落起手的回應表，可由 <span class="kbd">config.toml</span> 覆寫；<span class="kbd">opening_book_move()</span>（第 95 行起）僅於 0–1 手觸發並驗證合法性。</p>
+<p><b>開局書</b>：<span class="kbd">Book::default_book()</span>（<span class="kbd">src/sba-engine/src/books.rs</span> 第 40–49 行）提供中心／角落起手的回應表，可由 <span class="kbd">config.toml</span> 覆寫；<span class="kbd">opening_book_move()</span>（第 197 行起）僅於 0–1 手觸發並驗證合法性（原 <span class="kbd">ULTIMATE_BOOK</span>／<span class="kbd">src/analysis/books.py</span> 已隨 D97 退役）。</p>
 
 <h3>3.7 優化重點小結</h3>
 <p class="tbl-cap" id="tbl1">表 1　優化項目與量測結論摘要</p>
@@ -701,7 +777,7 @@ def solver_move(game, mcts_budget=800):
 </table>
 
 <h3>3.8 原生 C 引擎後端（D25–D30）</h3>
-<p>§3.1–§3.7 的搜尋熱路徑現已下沉至 <span class="kbd">src/engines/</span> 編譯而成的單一 <span class="kbd">sba_engine.dll</span>，由 <span class="kbd">native/cengine.py</span>（現位於 <span class="kbd">src/engines/</span>）擔任 ctypes 邊界。C 核心拆為四個模組：<span class="kbd">sba_ultt.h/.c</span>（共用規則）、<span class="kbd">sba_rollout.c</span>（plain／pattern／trace rollout）、<span class="kbd">sba_mcts.c</span>（完整 MCTS 樹）與 <span class="kbd">sba_minimax.c</span>（Minimax 家族），並於 v0.5.0（D65）移除所有純 Python 回退。</p>
+<p>§3.1–§3.7 的搜尋熱路徑現已下沉至 <span class="kbd">src/sba-engine</span>（Rust cdylib，靜態連結 <span class="kbd">src/engines/</span> C 核心）編譯而成的單一 <span class="kbd">sba_engine.dll</span>，由 <span class="kbd">src/engines/native.py</span> 以單一 JSON 入口（<span class="kbd">sba_engine_request</span>）擔任 FFI 邊界（D97 取代原 ctypes 橋 <span class="kbd">cengine.py</span>）。C 核心拆為四個模組：<span class="kbd">sba_ultt.h/.c</span>（共用規則）、<span class="kbd">sba_rollout.c</span>（plain／pattern／trace rollout）、<span class="kbd">sba_mcts.c</span>（完整 MCTS 樹）與 <span class="kbd">sba_minimax.c</span>（Minimax 家族），並於 v0.5.0（D65）移除所有純 Python 回退。</p>
 
 <table>
   <thead>
@@ -721,7 +797,7 @@ def solver_move(game, mcts_budget=800):
 <h2><span class="no">4</span>AlphaZero 神經網路與 MCTS 整合<span class="side dl">深度學習側</span></h2>
 
 <h3>4.1 AZNet：雙頭殘差網路</h3>
-<p><span class="kbd">ResBlock</span>[11]（<span class="kbd">src/az/alphazero.py</span> 第 143–154 行）與 <span class="kbd">AZNet</span>（第 157–181 行）構成標準 AlphaZero[1] 雙頭架構（含 BatchNorm[12] 正規化）：</p>
+<p><span class="kbd">ResBlock</span>[11]（<span class="kbd">src/az/alphazero.py</span> 第 131–142 行）與 <span class="kbd">AZNet</span>（第 145–169 行）構成標準 AlphaZero[1] 雙頭架構（含 BatchNorm[12] 正規化）：</p>
 <ul>
   <li><b>輸入</b>：<span class="kbd">[4, size, size]</span>（見 2.5 節 <span class="kbd">encode()</span>）。</li>
   <li><b>輸入卷積</b>：<span class="kbd">conv_in</span>（4→128 通道，3×3、padding=1）+ BatchNorm + ReLU。</li>
@@ -733,7 +809,7 @@ def solver_move(game, mcts_budget=800):
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-14">
-  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py</span> 第 159–197 行 — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py</span> 第 131–169 行 — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
   <pre><code class="language-python">class ResBlock(nn.Module):
     def __init__(self, channels):
         super().__init__()
@@ -799,7 +875,7 @@ class AZNet(nn.Module):
 </div>
 
 <h3>4.2 損失函數</h3>
-<p>共用訓練步 <span class="kbd">_optimize_step()</span>（<span class="kbd">src/az/alphazero.py</span> 第 929 行；單進程與多進程訓練共用）的損失為<b>遮罩後</b> Policy 損失與 Value MSE 之和，優化器自 <span class="kbd">204fa60</span>（D75）起已修正為真正的 <span class="kbd">torch.optim.AdamW</span>[13]（先前程式碼誤用 <span class="kbd">Adam</span>，與 D22 文件不符）：</p>
+<p>共用訓練步 <span class="kbd">_optimize_step()</span>（<span class="kbd">src/az/alphazero.py</span> 第 577 行；D94 後為唯一訓練步）的損失為<b>遮罩後</b> Policy 損失與 Value MSE 之和，優化器自 <span class="kbd">204fa60</span>（D75）起已修正為真正的 <span class="kbd">torch.optim.AdamW</span>[13]（先前程式碼誤用 <span class="kbd">Adam</span>，與 D22 文件不符）：</p>
 <div class="formula">\[
 L = L_p + L_v = -\frac{1}{B}\sum_{b=1}^{B}\sum_{a \in \mathcal{A}(s_b)} \pi_{b,a}\,\log \hat p^{\text{mask}}_{b,a}
     + \frac{1}{B}\sum_{b=1}^{B} \left(v_b - z_b\right)^2
@@ -808,6 +884,7 @@ L = L_p + L_v = -\frac{1}{B}\sum_{b=1}^{B}\sum_{a \in \mathcal{A}(s_b)} \pi_{b,a
 
 <h3>4.3 神經引導 MCTS：四步驟逐段解析</h3>
 <p><span class="kbd">mcts_search()</span>（第 266–373 行）實作標準 AlphaZero 語意的四步驟迴圈，並以葉子並行批推理執行（見 4.4）：</p>
+<div class="note"><b>v1.7 現況（D94）</b>：Python <span class="kbd">mcts_search</span>／<span class="kbd">SearchNode</span> 已隨 D94 退役，四步驟語意現由 Rust <span class="kbd">sba-core</span>（<span class="kbd">tree.rs</span>／<span class="kbd">wave.rs</span>，見下方程式碼區塊）承載；下列行號為退役前 Python 實作的歷史定位。</div>
 
 <h4>4.3.1 Selection：PUCT[4] 與 Q 的存儲視角</h4>
 <p><span class="kbd">SearchNode.best_child()</span>（<span class="kbd">src/az/alphazero.py</span> 第 229–244 行；PUCT 式在第 241 行）的選擇公式為：</p>
@@ -841,117 +918,89 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/az/alphazero.py</span> 第 315–375 行 — mcts_search（一）：初始化、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def mcts_search(
-    game,
-    model,
-    budget,
-    c_puct=1.5,
-    batch_size=BATCH_SIZE,
-    dirichlet_alpha=None,
-    dirichlet_eps=DIRICHLET_EPS,
-):
-    """Neural-guided MCTS with leaf-parallel batched inference (standard AZ).
+  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 38–94 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
+fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32) {
+    while cur != NO_NODE {
+        let node = &amp;mut tree.nodes[cur as usize];
+        node.v_visits += 1.0;
+        node.v_wins += VIRTUAL_LOSS;
+        cur = node.parent;
+    }
+}
 
-    Every node is expanded in full (all children created with priors) on its
-    first visit, so selection always descends to an unexpanded leaf. Up to
-    ``batch_size`` leaves are selected per round (virtual loss keeps parallel
-    workers on different branches) and evaluated with one batched network call,
-    cutting per-iteration kernel-launch overhead on ROCm/CUDA.
+/// Wave-mode backprop: strip virtual stats and accumulate sign-flipped real
+/// stats in one leaf-&gt;root walk.
+fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, mut value: f32) {
+    while cur != NO_NODE {
+        let node = &amp;mut tree.nodes[cur as usize];
+        node.v_visits -= 1.0;
+        node.v_wins -= VIRTUAL_LOSS;
+        node.visits += 1.0;
+        node.wins += value;
+        value = -value;
+        cur = node.parent;
+    }
+}
 
-    Returns (root SearchNode, {move: visit_count}).
-
-    ``dirichlet_alpha`` adds exploration noise to the root's priors on its
-    first expansion: pass ``'auto'`` for 10/len(moves) (standard AZ scaling)
-    or a float for a fixed concentration; None (default) means no noise.
-
-    The leaf value is the pure network's (D58, the recipe the exe trains
-    on) — the heuristic-rollout blend retired with the Python MCTS stack.
-    """
-    model.eval()  # inference: BatchNorm must use running stats, not batch stats
-    root_state = game.clone()
-    root = SearchNode(root_state, None)
-
-    def backprop(path, value):
-        for n in path:
-            n.v_visits -= 1
-            n.v_wins -= VIRTUAL_LOSS
-        for n in reversed(path):
-            n.visits += 1
-            n.wins += value
-            n.q = n.wins / n.visits
-            value = -value
-
-    iterations = 0
-    while iterations &lt; budget:
-        leaves = []  # (path, node) unexpanded leaves -&gt; value batch
-        queued = set()  # node ids already collected this round
-        while iterations &lt; budget and len(leaves) &lt; batch_size:
-            node = root
-            path = [root]
-            while node.children:
-                node = node.best_child(c_puct)
-                path.append(node)
-            if node.untried and id(node) in queued:
-                break  # every reachable leaf is already queued: evaluate now
-            queued.add(id(node))
-            for n in path:
-                n.v_visits += 1
-                n.v_wins += VIRTUAL_LOSS
-            iterations += 1
-            if node.untried == []:
-                backprop(path, terminal_value(node.state))
-            else:
-                leaves.append((path, node))</code></pre>
+/// Leaf-parallel wave search — mcts_search's batched loop. Per round: select up to
+/// `batch_size` leaves under virtual loss, stop at an already-queued unexpanded leaf,
+/// backprop terminals immediately, then one batched evaluate followed by real backprop
+/// + full expansion in selection order. Real stats settle only between waves.
+fn search_wave(
+    tree: &amp;mut Tree,
+    eval: &amp;mut dyn Evaluator,
+    limits: &amp;SearchLimits,
+    rng: &amp;mut dyn RngCore,
+) -&gt; Result&lt;(), String&gt; {
+    let mut iterations: u32 = 0;
+    let mut batch: Vec&lt;u32&gt; = Vec::with_capacity(limits.batch_size);
+    while iterations &lt; limits.sims {
+        let wave_id = tree.next_wave_stamp();
+        batch.clear();
+        while iterations &lt; limits.sims &amp;&amp; batch.len() &lt; limits.batch_size {
+            let leaf = tree.descend(limits.c_puct);
+            let leaf_node = &amp;tree.nodes[leaf as usize];
+            let terminal = leaf_node.state.is_over();
+            // python :373-374: stop collecting once an unexpanded leaf would queue twice
+            if !terminal &amp;&amp; leaf_node.queued_wave == wave_id {
+                break;
+            }
+            iterations += 1;
+            if terminal {
+                let tv = terminal_value(leaf_node.state.result());
+                tree.backprop(leaf, tv);
+            } else {
+                tree.nodes[leaf as usize].queued_wave = wave_id;
+                add_virtual_loss(tree, leaf);
+                batch.push(leaf);
+            }
+        }</code></pre>
 </div>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/az/alphazero.py</span> 第 377–420 行 — mcts_search（二）：批次推論、clone_apply 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">        # One batched forward, padded to a fixed shape so MIOpen keeps one kernel.
-        if leaves:
-            n_real = len(leaves)
-            pad = batch_size - n_real
-            states = torch.stack([encode(node.state) for _, node in leaves]).to(DEVICE)
-            if pad:
-                # Tile to exactly batch_size rows: odd shapes hit a slow MIOpen kernel.
-                reps = -(-batch_size // n_real)  # ceil
-                states = states.repeat((reps,) + (1,) * (states.dim() - 1))
-                states = states[:batch_size]
-            policies, values = model(states)
-            joined = (
-                torch.cat((F.softmax(policies[:n_real], dim=1), values[:n_real]), dim=1)
-                .cpu()
-                .numpy()
-            )
-            probs_batch = joined[:, :-1]
-            values_batch = joined[:, -1]
-            for (path, node), probs, value in zip(leaves, probs_batch, values_batch, strict=False):
-                backprop(path, float(value))
-                if node.untried:
-                    # expand in full (idempotent: duplicate leaves skip)
-                    moves = node.untried
-                    legal_p = _legal_priors(probs, node.state, moves)
-                    if dirichlet_alpha is not None and node is root:
-                        alpha = 10.0 / len(moves) if dirichlet_alpha == "auto" else dirichlet_alpha
-                        eta = np.random.dirichlet([alpha] * len(moves))
-                        node.priors = {
-                            m: (1.0 - dirichlet_eps) * p + dirichlet_eps * float(e)
-                            for m, p, e in zip(moves, legal_p, eta, strict=False)
-                        }
-                    else:
-                        node.priors = dict(zip(moves, legal_p, strict=False))
-                    for m in moves:
-                        if isinstance(node.state, rustbridge.RustUltimateGame):
-                            # clone + apply in one FFI round trip
-                            child_state = node.state.clone_apply(*m)
-                        else:
-                            child_state = node.state.clone()
-                            apply_move(child_state, m)
-                        node.children.append(SearchNode(child_state, m))
-                    node.untried = []
-    counts = {child.move: child.visits for child in root.children}
-    return root, counts</code></pre>
+  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 95–114 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">        // ---- ONE batched evaluate, then real backprop + expansion each ----
+        if !batch.is_empty() {
+            let planes: Vec&lt;[f32; 324]&gt; = batch
+                .iter()
+                .map(|&amp;id| tree.nodes[id as usize].state.planes())
+                .collect();
+            let replies = eval.evaluate_batch(planes)?;
+            if replies.len() != batch.len() {
+                return Err(format!(
+                    "evaluator returned {} rows for {} leaves (strict zip, python :409)",
+                    replies.len(),
+                    batch.len()
+                ));
+            }
+            for (leaf, (logits, value)) in batch.drain(..).zip(replies) {
+                let probs = softmax81(&amp;logits);
+                backprop_wave(tree, leaf, value);
+                expand_with_priors(tree, leaf, &amp;probs, limits, rng)?;
+            }
+        }</code></pre>
 </div>
 
 <h3>4.4 同步批次整合（非異步）：葉子並行批推理</h3>
@@ -978,89 +1027,112 @@ p(a) \propto N(s,a)^{1/\tau}
 <h2><span class="no">5</span>核心程式碼深度拆解<span class="side both">雙側</span></h2>
 
 <h3>5.1 自對弈迴圈與訓練更新：(s, π, z) 的生成與共用步驟</h3>
-<p>自 D74–D75 起，兩階段自對弈分工明確：<b>Stage 1</b> 強制走原生 <span class="kbd">sba_selfplay --mode pure-mcts</span>（純 C 樹搜尋蒸餾，不再保留 Python fallback）；<b>Stage 2</b> 走 Python <span class="kbd">mp.Pool</span>（GPU 批推理）或原生 <span class="kbd">sba_selfplay</span>（burn/wgpu），每步產生未銳化的三元組 <span class="kbd">(s, π, z)</span>。預設 <span class="kbd">replay_cap = 3000</span> 局、<span class="kbd">steps_per_game = 1</span>（<span class="kbd">204fa60</span> 修正，降低對近期局的過擬合），並修正 <span class="kbd">_aug_perms(9)</span> 將 macro-major 走法索引 <span class="kbd">m*9+i</span> 透過空間座標 <span class="kbd">(mr*3+ir, mc*3+ic)</span> 正確映射 D4 8 態對稱（修復先前 7/8 終極模式樣本錯位的嚴重缺陷）。</p>
+<p>自 D74–D75 起，兩階段自對弈分工明確：<b>Stage 1</b> 強制走原生 <span class="kbd">sba_selfplay --mode pure-mcts</span>（純 C 樹搜尋蒸餾，不再保留 Python fallback）；<b>Stage 2</b> 走原生 <span class="kbd">sba_selfplay</span>（burn/wgpu 或 Vulkan/CoopMat；Python <span class="kbd">mp.Pool</span> 通道已隨 D94 退役），每步產生未銳化的三元組 <span class="kbd">(s, π, z)</span>。預設 <span class="kbd">replay_cap = 3000</span> 局、<span class="kbd">steps_per_game = 1</span>（<span class="kbd">204fa60</span> 修正，降低對近期局的過擬合），並修正 <span class="kbd">_aug_perms(9)</span> 將 macro-major 走法索引 <span class="kbd">m*9+i</span> 透過空間座標 <span class="kbd">(mr*3+ir, mc*3+ic)</span> 正確映射 D4 8 態對稱（修復先前 7/8 終極模式樣本錯位的嚴重缺陷）。</p>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/az/alphazero.py</span> 第 798–845 行 — self_play_game：神經網路 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def self_play_game(
-    make_game_fn,
-    model,
-    sims,
-    temp,
-    dirichlet_eps=DIRICHLET_EPS,
-    value_target="root_mean",
-    temp_moves=0,
-):
-    game = make_game_fn()
-    states, targets, players, values = [], [], [], []
-    ply = 0
-    while not game.is_over():
-        legal = game.legal_moves()
-        root, counts = mcts_search(
-            game, model, sims, dirichlet_alpha="auto", dirichlet_eps=dirichlet_eps
-        )
-        value = _root_value(root)
-        n = np.array([counts.get(m, 0) for m in legal], dtype=np.float64)
-        n = n + 1e-8
-        # Standard AlphaZero: train on raw visit proportions (temp=1.0); apply
-        # sampling temperature ONLY when selecting the move to play.
-        target_p = n / n.sum()
-        eff_temp = sampling_temp(ply, temp, temp_moves, TEMP_MIN)
-        if eff_temp &gt; 0.01:
-            sample_p = n ** (1.0 / eff_temp)
-            sample_p = sample_p / sample_p.sum()
-        else:
-            sample_p = np.zeros_like(n)
-            sample_p[int(np.argmax(n))] = 1.0
-        states.append(encode(game))
-        target = np.zeros(size_of(game) ** 2, dtype=np.float32)
-        for mv, pr in zip(legal, target_p, strict=False):
-            target[move_index(game, mv)] = pr
-        targets.append(target)
-        players.append(game.current)
-        values.append(value)
-        idx = int(np.random.choice(len(legal), p=sample_p))
-        apply_move(game, legal[idx])
-        ply += 1
-    result = game.result()
-    if value_target == "root_mean":
-        zs = list(values)
-    else:
-        zs = []
-        for p in players:
-            zs.append(0.0 if result == "D" else (1.0 if p == result else -1.0))
-    return states, targets, zs</code></pre>
+  <label class="codecap" for="cb-18"><span><span class="tag">src/sba-core/src/runner.rs</span> 第 181–243 行 — play_game_with_target/play_game_with_schedule：神經 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">pub fn play_game_with_target(
+    start: SbaGame,
+    eval: &amp;mut dyn Evaluator,
+    limits: &amp;SearchLimits,
+    temp: f32,
+    value_target: ValueTarget,
+    rng: &amp;mut dyn RngCore,
+) -&gt; Result&lt;GameOutcome, String&gt; {
+    play_game_with_schedule(start, eval, limits, temp, 0, 0.05, value_target, rng)
+}
+
+/// Same as [`play_game_with_target`] with optional per-ply `temp_moves` cutoff.
+#[allow(clippy::too_many_arguments)]
+pub fn play_game_with_schedule(
+    start: SbaGame,
+    eval: &amp;mut dyn Evaluator,
+    limits: &amp;SearchLimits,
+    temp: f32,
+    temp_moves: usize,
+    temp_min: f32,
+    value_target: ValueTarget,
+    rng: &amp;mut dyn RngCore,
+) -&gt; Result&lt;GameOutcome, String&gt; {
+    let mut st = start;
+    let mut states = Vec::new();
+    let mut policy = Vec::new();
+    let mut values = Vec::new();
+    let mut movers = Vec::new();
+    let mut ply = 0usize;
+    while !st.is_over() {
+        let (counts, zt) = search_position(st, eval, limits, rng)?;
+        if counts.is_empty() {
+            return Err(String::from(
+                "search_position returned empty counts for non-terminal state",
+            ));
+        }
+        let target = distribution(&amp;counts, 1.0);
+        let eff_temp = sampling_temp(ply, temp, temp_moves, temp_min);
+        let sample_p = if (eff_temp - 1.0).abs() &lt; 1e-6 {
+            target.clone()
+        } else {
+            distribution(&amp;counts, eff_temp)
+        };
+        movers.push(st.current_player());
+        states.extend_from_slice(&amp;st.planes());
+        policy.extend_from_slice(&amp;target);
+        values.push(zt);
+        let k = sample_move_from_target(&amp;counts, &amp;sample_p, rng);
+        if st.apply(k / 9, k % 9) != OK {
+            return Err(format!("search selected illegal move {k}"));
+        }
+        ply += 1;
+    }
+    Ok(finish_game_outcome(
+        &amp;st,
+        limits.sims,
+        value_target,
+        states,
+        policy,
+        values,
+        movers,
+    ))
+}</code></pre>
 </div>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 929–1003 行 — _optimize_step：D4 增強、KL／CE 損失與固定 128 批次</span><span>訓練步</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def _optimize_step(model, optimizer, replay, steps_per_game, augment, size, policy_loss):
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 577–669 行 — _optimize_step：D4 增強、KL／CE 損失、固定 128 批次與選配 AMP</span><span>訓練步</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">def _optimize_step(
+    model,
+    optimizer,
+    replay,
+    steps_per_game,
+    augment,
+    size,
+    policy_loss,
+    *,
+    amp_dtype=None,
+    scaler=None,
+):
     """One game's worth of SGD steps on a replay batch.
 
-    Shared by the single-process and the multiprocess trainer: the two copies
-    used to be identical apart from variable names, so every change to the
-    loss or the augmentation had to be made twice.
+    Every loss / augmentation change lands here (the single training loop —
+    the mp.Pool trainer retired with D94).
     """
     model.train()
-    total_loss = 0.0
-    total_lp = 0.0
-    total_lv = 0.0
     lengths = np.array([len(g[0]) for g in replay], dtype=np.int64)
     total_pos = int(lengths.sum())
     if total_pos &lt;= 0:
         model.eval()
         return 0.0, 0.0, 0.0
+    # Accumulate step losses on-device so we only synchronize GPU -&gt; CPU once
+    # per game instead of twice per SGD step.
+    total_lp_t = torch.zeros((), dtype=torch.float32, device=DEVICE)
+    total_lv_t = torch.zeros((), dtype=torch.float32, device=DEVICE)
     # Uniform over POSITIONS: sample a flat index into the concatenated replay
-    # and map it back to (game, position) with a cumulative offset. The old
-    # loop drew a game ∝ its length and then a position inside it — the same
-    # marginal distribution, but 128 Python-level draws per step instead of
-    # one vectorised call. Offsets are rebuilt per step because the replay
-    # changes between games.
+    # and map it back to (game, position) with a cumulative offset.
     offsets = np.zeros(len(lengths), dtype=np.int64)
     if len(lengths) &gt; 1:
         np.cumsum(lengths[:-1], out=offsets[1:])
+    use_amp = amp_dtype is not None and DEVICE.type == "cuda"
     for _ in range(steps_per_game):
         # Fixed batch size (with replacement when replay is small) keeps one
         # tensor shape per process: MIOpen only looks up kernels once.
@@ -1072,20 +1144,24 @@ p(a) \propto N(s,a)^{1/\tau}
         zs_batch = []
         for g_idx, p_idx in zip(gi.tolist(), pi.tolist(), strict=True):
             g_states, g_targets, g_zs = replay[g_idx]
-            st_i = g_states[p_idx]
-            tg_i = g_targets[p_idx]
-            if augment:
-                t = random.randrange(8)
-                if t:
-                    st_i, tg_i = _augment_sample(st_i, tg_i, t, size)
-            states_batch.append(st_i)
-            targets_batch.append(tg_i)
+            states_batch.append(g_states[p_idx])
+            targets_batch.append(g_targets[p_idx])
             zs_batch.append(g_zs[p_idx])
-        batch = torch.stack(states_batch).to(DEVICE)
-        target = torch.stack([torch.as_tensor(tg) for tg in targets_batch]).to(DEVICE)
-        z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE)
-        optimizer.zero_grad()
-        pred_p, pred_v = model(batch)
+        batch_cpu = torch.stack(states_batch)
+        targets_np = np.asarray(targets_batch, dtype=np.float32).copy()
+        if augment:
+            batch_cpu, targets_np = _augment_batch(batch_cpu, targets_np, size)
+        batch = batch_cpu.to(DEVICE, non_blocking=True)
+        target = torch.from_numpy(targets_np).to(DEVICE, non_blocking=True)
+        z = torch.tensor(zs_batch, dtype=torch.float32).to(DEVICE, non_blocking=True)
+        optimizer.zero_grad(set_to_none=True)
+        if use_amp:
+            with torch.amp.autocast(device_type="cuda", dtype=amp_dtype):
+                pred_p, pred_v = model(batch)
+            pred_p = pred_p.float()
+            pred_v = pred_v.float()
+        else:
+            pred_p, pred_v = model(batch)
         legal_mask = legal_mask_from_states(batch)
         has_legal = legal_mask.any(dim=1, keepdim=True)
         safe_mask = torch.where(has_legal, legal_mask, torch.ones_like(legal_mask))
@@ -1102,19 +1178,26 @@ p(a) \propto N(s,a)^{1/\tau}
             ce_terms = torch.where(target &gt; 0, -(logp * target), torch.zeros_like(logp))
             loss_p = ce_terms.sum(dim=1).mean()
         loss_v = F.mse_loss(pred_v[:, 0], z)
-        (loss_p + loss_v).backward()
-        optimizer.step()
-        lp = float(loss_p.detach())
-        lv = float(loss_v.detach())
-        total_lp += lp
-        total_lv += lv
-        total_loss += lp + lv
+        loss = loss_p + loss_v
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
+        total_lp_t += loss_p.detach()
+        total_lv_t += loss_v.detach()
+    total_lp = float(total_lp_t.item())
+    total_lv = float(total_lv_t.item())
+    total_loss = total_lp + total_lv
     model.eval()
     return total_loss, total_lp, total_lv</code></pre>
 </div>
 
 <h3>5.2 多進程自對弈：_train_multiprocess</h3>
 <p><span class="kbd">_train_multiprocess()</span>（第 1418 行起）把自對弈分散到 worker 行程：</p>
+<div class="note"><b>v1.7 現況（D94）</b>：Python <span class="kbd">_train_multiprocess</span>／<span class="kbd">_mp_play_game</span> 已退役；現行多進程自對弈由 <span class="kbd">rustselfplay.py</span> 派發 K 個 <span class="kbd">sba_selfplay</span> 執行檔承載（下方程式碼區塊），下列行號為退役前 Python 實作的歷史定位。</div>
 <ul>
   <li><b>spawn 池與交錯暖機</b>：<span class="kbd">mp.get_context("spawn")</span>（第 1479 行）確保 Windows 相容，首波以 1.5 秒間隔啟動（第 1505–1510 行）避免同時建立 HIP/CUDA context 造成驅動崩潰；各 worker 透過 <span class="kbd">_mp_worker_init</span>（第 732–750 行）將 log 導入檔案。</li>
   <li><b>權重隨任務與超時重派</b>：<span class="kbd">submit()</span> 將 <span class="kbd">state_dict()</span> 拷至 CPU 後送出（第 1483–1500 行），<span class="kbd">_mp_play_game()</span>（第 753–782 行）載入執行；若逾時 <span class="kbd">MP_GAME_TIMEOUT</span> 無回傳則重派（第 1525–1539 行），主行程維持唯一優化者，呼叫共用 <span class="kbd">_optimize_step()</span>（第 1566–1568 行）。</li>
@@ -1123,179 +1206,258 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/alphazero.py</span> 第 1721–1810 行 — _train_multiprocess：spawn 池、交錯暖機、超時重派與主進程訓練</span><span>多進程</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">    mpctx = mp.get_context("spawn")
-    results_q = mpctx.Queue()
-    pool = mpctx.Pool(workers, initializer=_mp_worker_init, initargs=(results_q,))
-
-    def submit(idx):
-        weights = {k: v.cpu() for k, v in model.state_dict().items()}
-        return pool.apply_async(
-            _mp_play_game,
-            (
-                idx,
-                weights,
-                size,
-                channels,
-                blocks,
-                sims,
-                dirichlet_eps,
-                games,
-                game_type,
-                value_target,
-                cfg.temp_moves,
-            ),
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/rustselfplay.py</span> 第 261–298、421–482 行 — _partition_round/run_round：K 個 exe 進程分攤、共用截止時限與整輪重派</span><span>多進程</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">def _partition_round(args, procs):
+    """Split one round across `procs` exe processes: disjoint game
+    counts (games/procs rounded up for every process except the last, which
+    takes the remainder — the total stays exactly args.games), disjoint
+    seed bases (args.seed_base + k*games_per_proc — the per-process offsets
+    are contiguous, so the merged round replays the SAME seed stream a
+    single process would: seed = seed_base + absolute round index),
+    disjoint record filenames (--start-idx = the process's first absolute
+    round index), and each process's EXACT slice of the round's linear temp
+    schedule (the exe interpolates temp_start→temp_end over its own games,
+    and linear interpolation between the endpoints of a linear function is
+    that function, so per-game temps match the single-process round).
+    Game threads split evenly too: `threads // procs` per process (min 1)
+    so the CPU shape stays comparable to the single-process round."""
+    per = math.ceil(args.games / procs)
+    specs = []
+    for k in range(procs):
+        first = k * per
+        if first &gt;= args.games:
+            break  # more processes than games: the tail stays idle
+        count = min(per, args.games - first)
+        # the exe's per-game temp: temp_start + (temp_end - temp_start) *
+        # i/(games-1) — slice it at this process's absolute round indices
+        span = max(1, args.games - 1)
+        lo = args.temp_start + (args.temp_end - args.temp_start) * first / span
+        hi = args.temp_start + (args.temp_end - args.temp_start) * (first + count - 1) / span
+        specs.append(
+            replace(
+                args,
+                games=count,
+                threads=max(1, args.threads // procs),
+                seed_base=args.seed_base + first,
+                start_idx=first,
+                temp_start=lo,
+                temp_end=hi,
+            )
         )
+    return specs
+def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, procs=1):
+    """Run one exe round; returns {games_done, crashed, stderr_tail, temps}.
 
-    next_idx = 1
-    first_wave = min(workers, games)
-    for k in range(min(workers * 2, games)):
-        if 0 &lt; k &lt; first_wave:
-            # every first task makes its worker build a HIP/CUDA context;
-            # 8 simultaneous inits crashed the whole GPU stack (explorer
-            # died with python) - stagger them so contexts come up one by
-            # one; later tasks reuse warm workers
-            time.sleep(1.5)
-        submit(next_idx)
-        next_idx += 1
+    `args` is a RoundArgs (the round's parameters); `exe` is the binary to
+    spawn. stdout is the exe's JSONL event stream (start → (game_done|
+    batch_stats)* → clean exit 0): game_done events are counted toward
+    games_done, every other type — including future ones — is ignored, and
+    non-JSON lines are skipped. crashed is True on a nonzero exit, when
+    fewer than `args.games` game_done events arrived, or when an exe stayed
+    silent for `timeout` seconds.
 
-    done = 0
-    pos_total = 0
-    stage = 2
-    # every game still waiting for a result. A worker that dies mid-game
-    # (GPU OOM, driver reset) never puts anything on the queue, so a bare
-    # get() would block the whole run forever; the timeout turns that into
-    # a resubmission instead.
-    pending = set(range(1, games + 1))
+    `procs` splits the round across K concurrent exe processes
+    (see _partition_round) writing disjoint record names into the SAME
+    out dir; the merged round is ONE round — games_done sums across the
+    processes, one selfplay_round event fires, and the FIRST failure
+    (timeout or crash) kills every sibling so the retry contract stays
+    the historical one round = one re-dispatch.
+
+    The watchdog is a deadline, not a per-line gap: a daemon reader thread
+    pumps stdout into a queue while stderr is drained concurrently into a
+    bounded tail — a stderr write bigger than the pipe buffer (a
+    RUST_BACKTRACE panic) would otherwise wedge the exe mid-round with
+    stdout stalled — and the main loop waits on the queue with the
+    remaining budget. The `timeout` budget is round-total, fixed once at
+    spawn and SHARED by all K processes (train() sizes it
+    `max(MP_GAME_TIMEOUT, round_games*120)`) — blowing it → proc.kill(),
+    crashed=True, stderr tail reported.
+
+    `popen` replaces subprocess.Popen (tests inject a fake); `on_event`, if
+    given, receives {"type": "selfplay_round", "games_done": n,
+    "crashed": bool} once at the end — game_done events are collected, not
+    forwarded raw.
+
+    The result also carries "temps": {round_game_index: temp} — the ACTUAL
+    per-game sampling temperatures the exe reported in its game_done events
+    (B4: the CSV/event temp is the exe's truth, never a recomputation).
+    Missing keys mean that game's event carried no temp (callers fall back
+    to the round schedule themselves).
+    """
+    deadline = time.monotonic() + timeout
+    abort = threading.Event()
+    specs = [args] if procs &lt;= 1 else _partition_round(args, procs)
+    watchers = []
     try:
-        while done &lt; games:
-            try:
-                idx, data = results_q.get(timeout=MP_GAME_TIMEOUT)
-            except queue.Empty:
-                lost = min(pending) if pending else None
-                if lost is None:
-                    break
-                if on_event:
-                    on_event({"type": "worker_lost", "game": lost})
-                else:
-                    print(
-                        "[%s] no result for game %d after %ds; resubmitting"
-                        % (game_type, lost, MP_GAME_TIMEOUT),
-                        flush=True,
-                    )
-                submit(lost)
-                continue
-            if idx not in pending:
-                # a duplicate produced by a resubmitted game: the first result
-                # for this index already counted, do not count it twice
-                continue
-            pending.discard(idx)
-            done += 1
-            if progress:
-                progress.advance(task)
-            if isinstance(data, Exception):
-                if on_event:
-                    on_event({"type": "worker_failed", "game": idx, "error": str(data)})
-                else:
-                    print(
-                        "[%s] self-play worker failed game %d: %s" % (game_type, idx, data),
-                        flush=True,
-                    )
-            else:
-                states, targets, zs = data
-                pos_total += len(states)
-                replay.append((states, targets, zs))
-                if len(replay) &gt; replay_cap:
-                    if isinstance(replay, deque):
-                        replay.popleft()
-                    else:
-                        replay.pop(0)
-                optimizer.param_groups[0]["lr"] = lr * max(0.2, 1.0 - done / games)
-                total_loss, total_lp, total_lv = _optimize_step(
-                    model, optimizer, replay, steps_per_game, augment, size, policy_loss
-                )</code></pre>
+        for spec in specs:
+            watchers.append(  # noqa: PERF401 - preserve partial watchers for cleanup on error
+                _ProcWatch(
+                    [exe, *build_round_cmd(spec)],
+                    spec.games,
+                    deadline,
+                    abort,
+                    popen,
+                    first_game=spec.start_idx,
+                )
+            )
+    except Exception:
+        abort.set()
+        for w in watchers:
+            with contextlib.suppress(Exception):
+                w.proc.kill()
+                w.proc.wait()
+        raise</code></pre>
 </div>
 
 <h3>5.3 C Minimax Pro：negamax + 置換表 + 六開關</h3>
-<div class="note"><b>v0.5.0+ 現況（D65）</b>：原 Python 版 <span class="kbd">engines/minimax.py</span> 已退役，現行由 C 端 <span class="kbd">sba_minimax_pro</span> 與 <span class="kbd">cengine._c_minimax_pro</span> 承載。</div>
+<div class="note"><b>v0.5.0+ 現況（D65）</b>：原 Python 版 <span class="kbd">engines/minimax.py</span> 已退役，現行由 C 端 <span class="kbd">sba_minimax_pro</span> 承載，呼叫端為 <span class="kbd">native.py</span> → <span class="kbd">engine.rs parse_pro</span>（D97 取代 <span class="kbd">cengine._c_minimax_pro</span>）。</div>
 
-<p><span class="kbd">_c_minimax_pro</span> 將 Settings 頁六項剪枝／時間參數（<span class="kbd">tt_max</span>、<span class="kbd">use_lmr</span>、<span class="kbd">use_killers</span>、<span class="kbd">use_aspiration</span>、<span class="kbd">use_eval_ordering</span>、<span class="kbd">pro_time_ms</span>）明確下傳 C 端，避免開關在 <span class="kbd">c_minimax</span> 啟用時失效：</p>
+<p><span class="kbd">parse_pro/parse_pro_time</span>（<span class="kbd">engine.rs</span>；D97 取代 <span class="kbd">_c_minimax_pro</span>）將 Settings 頁剪枝／時間參數（<span class="kbd">tt_max</span>、<span class="kbd">use_lmr</span>、<span class="kbd">use_killers</span>、<span class="kbd">use_aspiration</span>、<span class="kbd">use_eval_ordering</span>、<span class="kbd">micro_tablebase</span>、<span class="kbd">time_limit_ms</span>）明確下傳 C 端，避免開關失效：</p>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/engines/cengine.py</span> 第 747–765 行 — _c_minimax_pro：開關直達 C</span><span>Opts 橋</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def _c_minimax_pro(game, depth):
-    &quot;&quot;&quot;Minimax Pro via the C backend; None -&gt; Python fallback.
+  <label class="codecap" for="cb-c3"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 111–145 行 — parse_pro/parse_pro_time：開關直達 C（D97）</span><span>Opts 橋</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">fn parse_pro(v: Option&lt;&amp;Value&gt;) -&gt; CProOpts {
+    let mut o = CProOpts::default();
+    let Some(x) = v else { return o };
+    for (key, slot) in [
+        ("use_lmr", 0usize),
+        ("use_killers", 1),
+        ("use_aspiration", 2),
+        ("use_eval_ordering", 3),
+        ("micro_tablebase", 4),
+    ] {
+        if let Some(b) = x.get(key).and_then(truthy) {
+            let val = b as i32;
+            match slot {
+                0 =&gt; o.use_lmr = val,
+                1 =&gt; o.use_killers = val,
+                2 =&gt; o.use_aspiration = val,
+                3 =&gt; o.use_eval_ordering = val,
+                _ =&gt; o.micro_tablebase = val,
+            }
+        }
+    }
+    if let Some(n) = x.get("tt_max").and_then(Value::as_i64) {
+        o.tt_max = n as i32;
+    }
+    o
+}
 
-    The four pruning switches are C-side capabilities too (sba_minimax_pro
-    reads o-&gt;use_*), but minimax_pro defaults them all to True. Passing them
-    explicitly is what keeps the MINIMAX PRUNING group on the settings page
-    from being a no-op whenever c_minimax is on.
-    &quot;&quot;&quot;
-    if not available(engine=True):
-        return None
-    return minimax_pro(
-        game,
-        depth,
-        time_limit_ms=int(cfg_engine(&quot;pro_time_ms&quot;, 8000)),
-        use_lmr=bool(cfg_engine(&quot;use_lmr&quot;, True)),
-        use_killers=bool(cfg_engine(&quot;use_killers&quot;, True)),
-        use_aspiration=bool(cfg_engine(&quot;use_aspiration&quot;, True)),
-        use_eval_ordering=bool(cfg_engine(&quot;use_eval_ordering&quot;, True)),
-    )</code></pre>
+fn parse_pro_time(v: Option&lt;&amp;Value&gt;) -&gt; (CProOpts, i32) {
+    let pro = parse_pro(v);
+    let ms = v
+        .and_then(|x| x.get("time_limit_ms"))
+        .and_then(Value::as_i64)
+        .unwrap_or(8000) as i32;
+    (pro, ms)
+}</code></pre>
 </div>
 
-<p>C 側 <span class="kbd">sba_minimax_pro</span>（<span class="kbd">sba_minimax.c</span> 第 701 行起）依序執行：終局檢查 → <span class="kbd">calloc</span> 配置最多 <span class="kbd">2<sup>18</sup></span> 置換槽與歸零 <span class="kbd">killers</span> → 疊代加深與 <span class="kbd">eval_ultt</span> 靜態評估，並於 <span class="kbd">clock()</span> 超越 <span class="kbd">pro_time_ms</span> 時立即回傳當前最佳手。</p>
+<p>C 側 <span class="kbd">sba_minimax_pro</span>（<span class="kbd">sba_minimax.c</span> 第 723 行起）依序執行：終局檢查 → <span class="kbd">calloc</span> 配置置換槽（2 的冪容量、封頂 2<sup>20</sup>）與歸零 <span class="kbd">killers</span>（第 742–751 行）→ 疊代加深與 <span class="kbd">eval_ultt_bb</span> 靜態評估，並於 <span class="kbd">pro_elapsed_ms()</span> 超越 <span class="kbd">time_limit_ms</span> 時立即回傳當前最佳手。</p>
 
 <h3>5.4 C 樹根並行與樹重用：_c_mcts_move</h3>
-<div class="note"><b>v0.5.0+ 現況（D65）</b>：原 Python 並行合併路徑已退役；現行 <span class="kbd">_c_mcts_move</span> 於 ctypes 釋放 GIL 後執行真正並行，並依 <b>D63 獨佔所有權</b>管理重用樹。</div>
+<div class="note"><b>v0.5.0+ 現況（D65）</b>：原 Python 並行合併路徑已退役；現行樹根並行與重用樹由 <span class="kbd">engine.rs mcts_move</span> 承載（D97，<span class="kbd">_c_mcts_move</span> 移植，見下方），Python 側仍於 FFI 呼叫釋放 GIL 後執行真正並行，並依 <b>D63 獨佔所有權</b>管理重用樹。</div>
 
 <p><span class="kbd">threads = min(workers, budget // 400)</span>；僅執行緒 0 在 <span class="kbd">_TREE_REUSE_LOCK</span> 下 pop 並攜帶熱樹，其餘執行緒由零起跑，確保合併統計不重複計數：</p>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/engines/cengine.py</span> 第 670–710 行 — 執行緒編排與重用 pop</span><span>根並行</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">    c_opts = _c_search_opts()
-    # the multithreaded switch gates root parallelization; workers caps it
-    threads = int(cfg_engine(&quot;workers&quot;, 8) or 1) if cfg_engine(&quot;multithreaded&quot;, False) else 1
-    threads = max(1, min(threads, max(1, budget // 400)))
-    # the switch gates BOTH ends of the reuse cycle: no prev passed in, and
-    # the fresh arena is dropped on return (the _CTree finalizer frees it) —
-    # storing it would pin a dead arena between moves
-    reuse = bool(cfg_engine(&quot;tree_reuse&quot;, True))
-    prev = _pop_prev(&quot;MCTS&quot;, reuse)
-    results: list[Any] = []
-    parked = False
-    try:
-        if threads &lt;= 1:
-            results = [mcts_search(game, budget, opts=c_opts, prev=prev)]
-        else:
-            per = max(100, budget // threads)
-            slots: list[Any] = [None] * threads
-            errors: list[BaseException | None] = [None] * threads
+  <label class="codecap" for="cb-c4"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 46–64、203–277 行 — pop_prev/park_prev 與 mcts_move：執行緒編排與重用 pop（D97）</span><span>根並行</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">fn pop_prev(key: &amp;'static str, reuse: bool) -&gt; Option&lt;CTree&gt; {
+    if !reuse {
+        return None;
+    }
+    lock_cache().remove(key)
+}
 
-            def _work(k):
-                try:
-                    slots[k] = mcts_search(game, per, opts=c_opts, prev=prev if k == 0 else None)
-                except BaseException as exc:
-                    errors[k] = exc
+/// Store `tree` in `key`'s slot, or restore `prev` when the slot stayed empty.
+fn park_prev(key: &amp;'static str, tree: Option&lt;CTree&gt;, prev: Option&lt;CTree&gt;, reuse: bool) {
+    if !reuse {
+        return;
+    }
+    let mut map = lock_cache();
+    if let Some(t) = tree {
+        map.insert(key, t);
+    } else if let Some(p) = prev {
+        map.entry(key).or_insert(p);
+    }
+}
+/// MCTS with root parallelization + tree reuse (the `_c_mcts_move` port).
+fn mcts_move(
+    game: &amp;sba_game::SbaGame,
+    budget: u32,
+    opts: &amp;CSearchOpts,
+    reuse: bool,
+    multithreaded: bool,
+    workers: i64,
+) -&gt; (Option&lt;Move&gt;, Vec&lt;CRootStat&gt;) {
+    let threads = if multithreaded { workers.max(1) } else { 1 };
+    let threads = threads.min(((budget / 400).max(1)) as i64).max(1) as usize;
+    let prev = pop_prev("MCTS", reuse);
+    let mut merged: Vec&lt;CRootStat&gt; = Vec::new();
+    let mut parked_tree: Option&lt;CTree&gt; = None;
+    let mut single_mv: Option&lt;i32&gt; = None;
 
-            workers = [threading.Thread(target=_work, args=(k,)) for k in range(threads)]
-            for w in workers:
-                w.start()
-            for w in workers:
-                w.join()
-            first_err = next((e for e in errors if e is not None), None)
-            if first_err is not None:
-                raise first_err
-            results = [r for r in slots if r]
+    if threads &lt;= 1 {
+        let seed = rand::thread_rng().gen::&lt;u64&gt;();
+        if let Some((mv, stats, tree)) =
+            capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+        {
+            single_mv = mv;
+            merged = stats;
+            parked_tree = tree;
+        }
+    } else {
+        let per = ((budget / threads as u32).max(100)) as i32;
+        type Slot = Option&lt;(Option&lt;i32&gt;, Vec&lt;CRootStat&gt;, Option&lt;CTree&gt;)&gt;;
+        let results: Vec&lt;Slot&gt; = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            for k in 0..threads {
+                let prev_ref = if k == 0 { prev.as_ref() } else { None };
+                handles.push(scope.spawn(move || {
+                    let seed = rand::thread_rng().gen::&lt;u64&gt;();
+                    capi::mcts_search(game, per, seed, opts, prev_ref)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or(None))
+                .collect()
+        });
+        for (_, stats, tree) in results.into_iter().flatten() {
+            if parked_tree.is_none() {
+                parked_tree = tree;
+            }
+            for s in stats {
+                if let Some(e) = merged.iter_mut().find(|e| e.move_code == s.move_code) {
+                    e.visits += s.visits;
+                    e.wins += s.wins;
+                    e.draws += s.draws;
+                } else {
+                    merged.push(s);
+                }
+            }
+        }
+    }
 
-        stats, tree = _merge_mcts_results(results)
-        _park_prev(&quot;MCTS&quot;, tree, prev if not stats else None, reuse)
-        parked = True
-    finally:
-        if not parked:
-            _park_prev(&quot;MCTS&quot;, None, prev, reuse)</code></pre>
+    let stats_empty = merged.is_empty();
+    park_prev(
+        "MCTS",
+        parked_tree,
+        if stats_empty { prev } else { None },
+        reuse,
+    );
+    if stats_empty {
+        return (None, merged);
+    }
+    let move_code = if threads &lt;= 1 &amp;&amp; single_mv.is_some() {
+        single_mv
+    } else {
+        pick_merged_move(game, &amp;merged, budget)
+    };
+    (move_code.map(from_code), merged)
+}</code></pre>
 </div>
 
 <p>合併與所有權的交接（<span class="kbd">_merge_mcts_results</span> / <span class="kbd">_park_prev</span>）：四元統計 <span class="kbd">(visits, wins, mover, draws)</span> 逐鍵相加（mover 計數也曾因只加首線程而靜默失真）；活 arena 取第一個非空者寫回 <span class="kbd">_C_PREV['MCTS']</span>；搜尋半途陣亡且無新 arena 時，把<b>未動過的熱樹原樣歸還</b>槽位（<span class="kbd">sba_mcts_search</span> 對 prev 是唯讀——不會污染）。D63 的所有權規則貫穿全段：熱 arena 在鎖下 <b>pop</b>，搜尋獨佔直到寫回；並行的 analysis 錯過槽位便自建 arena，絕不讀取搜尋中的樹。</p>
@@ -1534,7 +1696,7 @@ p(a) \propto N(s,a)^{1/\tau}
 <h3>7.2 後續方向</h3>
 <ul>
   <li><b>Round 2 訓練與混合價值目標</b>：由於 <span class="kbd">s1v4</span> 在 15,000 局尚未出現平台期，後續可測試混合目標（如 <span class="kbd">0.7 * root_mean + 0.3 * terminal</span>）搭配 Stage-1 replay carry-over，或延長 <span class="kbd">sims=1600/3200</span> 蒸餾，並補齊對 Minimax Pro／GRAVE 的標準化多預算對戰矩陣。</li>
-  <li><b>原生推論管線（<span class="kbd">docs/PROPOSAL.md</span>）</b>：取代或加速現行 <span class="kbd">burn/wgpu</span>（載入期折疊 13 層 Conv+BatchNorm、單 caller 跳過 2ms padding、評估原生 Vulkan <span class="kbd">ash</span> / CoopMat 或 CPU SIMD 推論線）。</li>
+  <li><b>原生推論管線（<span class="kbd">docs/PROPOSAL.md</span>）</b>：Step 0–2 已落地並成為預設後端（D76–D79：載入期折疊 Conv+BatchNorm、單一 CommandBuffer、Vulkan <span class="kbd">ash</span> / CoopMat 卷積，<span class="kbd">sba_selfplay</span> 實測 12.5×）；餘項為 CPU SIMD 推論線與殘餘優化。</li>
   <li><b>低預算搜尋與訓練容錯</b>：評估 Gumbel AlphaZero[17]（可比預算 \(T \ge 162\)）、MuZero[14] / LightZero[15] 及等參數架構對照；為多進程 worker 補齊中斷後自動續訓，並評估微觀殘局（空格 ≤ 2）直查 <span class="kbd">build_micro_tablebase()</span> 與 158 萬參數網路 CPU 量化／剪枝。</li>
 </ul>
 </section>
@@ -1543,7 +1705,7 @@ p(a) \propto N(s,a)^{1/\tau}
 <h2><span class="no">附</span>附錄：資料來源、決策對照與差異註記</h2>
 
 <h3>A.1 決策編號對照（docs/decisions.md）</h3>
-<p class="tbl-cap" id="tbl10">表 10　決策編號對照（D2–D75）</p>
+<p class="tbl-cap" id="tbl10">表 10　決策編號對照（D2–D97）</p>
 <table>
   <thead>
     <tr><th>編號</th><th>決策</th><th>報告引用處</th></tr>
@@ -1590,10 +1752,17 @@ p(a) \propto N(s,a)^{1/\tau}
     <tr><td>D70–D73</td><td>三分授權 <span class="kbd">NOTICE</span>；模糊 SVG 背景；免 <span class="kbd">torch</span> <span class="kbd">sba_debug serve</span> 推論；<span class="kbd">dev.py check</span> 統一 10 門禁</td><td>§1.1、A.6</td></tr>
     <tr><td>D74</td><td>單一 <span class="kbd">.safetensors</span> 權重、跨語言配方契約、否決 <span class="kbd">burn 0.21.0</span>、退役 Python Stage-1 包裝</td><td>§1、§5.1、§6.1</td></tr>
     <tr><td>D75</td><td>修復 macro-major D4、遮罩 prior/KL、真 <span class="kbd">AdamW</span>、未銳化目標與 <span class="kbd">worker.rs</span> 競態；Colab L4 <span class="kbd">s1v4</span> 全面勝過 C MCTS</td><td>§1、§2.6、§4.2、§6.2、§6.4、§7</td></tr>
+    <tr><td>D76–D79</td><td>原生 Vulkan 推論管線（<span class="kbd">weights.rs</span> 折疊、<span class="kbd">ash</span> 單一 CommandBuffer、CoopMat 卷積）；<span class="kbd">sba_selfplay</span> 實測 12.5×</td><td>§5.1、§7.2</td></tr>
+    <tr><td>D80–D84</td><td>QtCharts 自繪替代、依賴瘦身、啟動章戳、Vulkan RAII、勝率圖斜率配色</td><td>—（UI 章，本報告未涵蓋）</td></tr>
+    <tr><td>D85–D86</td><td>Engine Lab 與 INFERENCE 卡表面化原生推理引擎</td><td>—（UI 章，本報告未涵蓋）</td></tr>
+    <tr><td>D87–D93</td><td>勝率圖分析輔助、回放續行、快捷鍵與復盤打磨</td><td>—（UI 章，本報告未涵蓋）</td></tr>
+    <tr><td>D94</td><td>退役 Python 搜尋／自對弈堆疊與 torch 執行期回退；eval gauge 改走原生</td><td>§4.3、§5.1、§5.2、A.3</td></tr>
+    <tr><td>D95–D96</td><td>Settings 依影響重新分區；移除 <span class="kbd">c_mcts</span>／<span class="kbd">c_minimax</span> 開關</td><td>—（UI 章，本報告未涵蓋）</td></tr>
+    <tr><td>D97</td><td>傳統引擎搬進 Rust cdylib <span class="kbd">sba-engine</span>；<span class="kbd">native.py</span> JSON 邊界取代 <span class="kbd">cengine.py</span>；<span class="kbd">analysis/</span> 刪除</td><td>§3.1、§3.4、§3.6、§3.8、§5.3、§5.4</td></tr>
     <tr><td>其餘</td><td>D1、D5–D7、D9–D10、D16、D24、D40、D42、D44–D45、D47、D49、D52、D62：入口、授權、字型、UI、CLI、CI 與工具鏈</td><td>—（與本報告內容無直接對應）</td></tr>
   </tbody>
 </table>
-<p class="src-label">D19–D23 為 v1.1 補列，D25–D35 為 v1.4 補列，D36–D69 為 v1.5 補列，D70–D75 為 v1.6 補列；其中未在內文展開者列此僅為與 <span class="kbd">docs/decisions.md</span> 對齊。</p>
+<p class="src-label">D19–D23 為 v1.1 補列，D25–D35 為 v1.4 補列，D36–D69 為 v1.5 補列，D70–D75 為 v1.6 補列，D76–D97 為 v1.7 補列；其中未在內文展開者列此僅為與 <span class="kbd">docs/decisions.md</span> 對齊。</p>
 
 <h3>A.2 數據來源與引用標註</h3>
 <p class="tbl-cap" id="tbl11">表 11　數據來源與引用標註</p>
@@ -1634,14 +1803,14 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <h3>A.3 差異與誠實註記</h3>
 <ol>
-  <li><b>SearchNode 註解 vs 實際展開</b>：類別註解（<span class="kbd">src/az/alphazero.py</span> 第 193–200 行）仍稱「逐一展開」，但 <span class="kbd">mcts_search</span> 實為<b>首次訪問全展開</b>（標準 AZ，D13）；本報告以實作為準。</li>
-  <li><b>PUCT 分母（v1.2 更正）</b>：<span class="kbd">src/az/alphazero.py</span> 含經典 AZ 的 <span class="kbd">+1</span>（\(c\,P\sqrt{N+N_v}/(1+N+N_v)\)），僅 C 引擎傳統樹為 UCT（<span class="kbd">sba_mcts.c</span>、<span class="kbd">sba_rave.c</span>）。</li>
+  <li><b>SearchNode 註解 vs 實際展開</b>：類別註解（D94 退役前的 <span class="kbd">src/az/alphazero.py</span> 第 193–200 行）仍稱「逐一展開」，但 <span class="kbd">mcts_search</span> 實為<b>首次訪問全展開</b>（標準 AZ，D13）；本報告以實作為準。</li>
+  <li><b>PUCT 分母（v1.2 更正）</b>：神經引導搜尋（現行 <span class="kbd">src/sba-core</span>）含經典 AZ 的 <span class="kbd">+1</span>（\(c\,P\sqrt{N+N_v}/(1+N+N_v)\)），僅 C 引擎傳統樹為 UCT（<span class="kbd">sba_mcts.c</span>、<span class="kbd">sba_rave.c</span>）。</li>
   <li><b>bitboard 開關（已退役）</b>：舊開關已隨純 Python 堆疊於 D65 移除；現行位板固定內建於 Rust 狀態層（D48，§2.4）。</li>
   <li><b>BATCH_SIZE 演進</b>：D13 記錄 16、D17 固定 256；現行程式碼為 256。</li>
   <li><b>損失曲線與勝率圖基準</b>：圖 1 中 800 局（3.37→1.29）僅起訖端點以虛線示意，6000 局已改繪表 6 全部 12 個檢查點（呈現 3500 局 3.087 震盪）；圖 1–4 為 2026-08 舊配方歷史量測，圖 5–6 為 D75 修復後同量規（<span class="kbd">open=2, seed=2026</span>）之單次完整 run。</li>
   <li><b>加速比與牆鐘不互推</b>：「3.17 s/局 → 2.96×」與「7.1 h → 62 min」屬不同時期量測，不可直接相乘比較。</li>
   <li><b>硬體與樣本誤差棒</b>：本機量測於 Windows 原生 ROCm（RX 7900 XTX，WSL2 僅作備案見 <span class="kbd">docs/rocm-wsl2.md</span>）；D75 大規模戰役於 Google Colab Pro L4 GPU（CUDA 13.0，12 vCPU）執行。所有對戰分數保守誤差上界為 \(n=40\Rightarrow\pm 8\%\)、\(n=30\Rightarrow\pm 9\%\)。</li>
-  <li><b>程式碼區塊逐字對齊</b>：v1.6 程式碼區塊已全數同步並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對。</li>
+  <li><b>程式碼區塊逐字對齊</b>：v1.7 程式碼區塊已全數同步並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對。</li>
 </ol>
 
 <h3 id="a4">A.4 參考文獻</h3>
@@ -1727,7 +1896,7 @@ python docs/static-build/check-report-blocks.py
 </code></pre>
 
 <h3>A.7 版本紀錄</h3>
-<p class="tbl-cap" id="tbl14">表 14　版本紀錄（v1.0–v1.6）</p>
+<p class="tbl-cap" id="tbl14">表 14　版本紀錄（v1.0–v1.7）</p>
 <table>
   <thead>
     <tr><th>版本</th><th>日期</th><th>變更</th></tr>
@@ -1740,12 +1909,13 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.4</td><td>2026-11-07</td><td>新增 §3.8 原生 C 引擎後端（D25–D30）；§1、§3.5.4、§3.6、§5.5 同步 C 化現況；sba.toml 更名 config.toml（D28）；移除 §6.5 雲端資源雜談與研究軌章節；表 10 對照延伸至 D35</td></tr>
     <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 10 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
     <tr><td>v1.6</td><td>2026-12-20</td><td>對齊 <span class="kbd">dev</span> <span class="kbd">912b8d0</span> / D70–D75：更新 §1、§2.6、§4.2、§4.3.2、§4.5、§5.1、§6.0–6.4、§7、A.1–A.3；新增表 7–8 與圖 5–6（完整 <span class="kbd">s1v2</span>→<span class="kbd">s1v3</span>→<span class="kbd">s2v3</span>→<span class="kbd">s2v3_rm</span>→<span class="kbd">s1v4</span> 消融與 10-bin 收斂曲線、RX 7900 XTX vs Colab L4 剖析）</td></tr>
+    <tr><td>v1.7</td><td>2026-12-21</td><td>同步程式碼區塊、行內行號與退役<b>現況</b>註記至 <span class="kbd">dev</span> <span class="kbd">795fe14</span>（D94/D97）：§2.4–§2.6、§3.1–§3.8、§4.1–§4.3、§5.1–§5.4、§7.2、A.1–A.3；表 10 補列 D76–D97；正文歷史敘述與量測數據保留 v1.6 基準</td></tr>
   </tbody>
 </table>
 </section>
 
 <footer>
-  本報告 v1.6：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/、src/sba-game/ 與 src/sba-core/，dev 912b8d0 現況）與 docs/decisions.md（D1–D75）、docs/rocm-wsl2.md 撰寫；
+  本報告 v1.7：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/、src/sba-engine/、src/sba-game/ 與 src/sba-core/，dev 795fe14 現況；正文敘述沿 v1.6 / dev 912b8d0 基準）與 docs/decisions.md（D1–D97）、docs/rocm-wsl2.md 撰寫；
   所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later；內嵌元件保留各自授權：Noto Sans TC © 2014–2021 Adobe（SIL OFL 1.1，見 docs/assets/fonts/OFL.txt）、highlight.js 主題（BSD-3-Clause）與 MathJax 3（Apache-2.0）。
 </footer>
 

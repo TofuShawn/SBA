@@ -588,9 +588,8 @@ def _optimize_step(
 ):
     """One game's worth of SGD steps on a replay batch.
 
-    Shared by the single-process and the multiprocess trainer: the two copies
-    used to be identical apart from variable names, so every change to the
-    loss or the augmentation had to be made twice.
+    Every loss / augmentation change lands here (the single training loop —
+    the mp.Pool trainer retired with D94).
     """
     model.train()
     lengths = np.array([len(g[0]) for g in replay], dtype=np.int64)
