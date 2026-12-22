@@ -330,6 +330,7 @@ pub struct AppState {
     pub analysis: AnalysisState,
     pub ai_thinking: bool,
     pub cvc_paused: bool,
+    pub cvc_auto: bool,
     pub next_ai_due: Option<Instant>,
     pub gen: u64,
     pub status_line: String,
@@ -368,10 +369,11 @@ impl AppState {
             cursor_rc: (4, 4),
             revealed_macros: [false; 9],
             highlight_move: None,
-            assistant_enabled: true,
+            assistant_enabled: false,
             analysis: AnalysisState::default(),
             ai_thinking: false,
             cvc_paused: false,
+            cvc_auto: true,
             next_ai_due: None,
             gen: 1,
             status_line: String::from("方向鍵 / WASD 移動，Enter 開始對局，S 儲存 config.toml"),
@@ -395,6 +397,22 @@ impl AppState {
             self.o_engine_idx
         };
         list[idx % list.len()]
+    }
+
+    pub fn is_side_human(&self, side: u8) -> bool {
+        match self.play_mode {
+            PlayMode::PvP => true,
+            PlayMode::CvC => false,
+            PlayMode::PvC => (side == 0 && self.human_is_x) || (side == 1 && !self.human_is_x),
+        }
+    }
+
+    pub fn side_label_for(&self, side: u8) -> String {
+        if self.is_side_human(side) {
+            String::from("玩家 (Human)")
+        } else {
+            self.engine_name_for_side(side).to_string()
+        }
     }
 
     pub fn is_human_turn(&self) -> bool {

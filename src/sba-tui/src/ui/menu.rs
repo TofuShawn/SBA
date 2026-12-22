@@ -1,198 +1,364 @@
 // Copyright (c) 2026 TofuShawn
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Endfield-styled Menu & live Settings screen (pure ASCII-safe symbols).
+//! Centered Menu & live Settings screen mirroring `src/ui/tui.py`'s
+//! `MenuScreen`: title + subtitle, honest AlphaZero runtime line, radio
+//! indicators, visual sliders, switches, dynamic visibility by `PlayMode`,
+//! and prominent `[ 開始遊戲 ]` button.
 
-use crate::state::{AppState, PlayMode};
+use crate::state::{AppState, BoardKind, PlayMode};
 use crate::theme::Palette;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-pub const MENU_ITEMS: usize = 12;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuField {
+    BoardKind,
+    PlayMode,
+    HumanSide,
+    OpponentEngine,
+    XEngine,
+    OEngine,
+    MctsBudget,
+    MinimaxDepth,
+    Workers,
+    Assistant,
+    CvcSpeed,
+    CvcAuto,
+    RewindMode,
+    Theme,
+    StartGame,
+}
+
+pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
+    let mut fields = vec![MenuField::BoardKind, MenuField::PlayMode];
+    match app.play_mode {
+        PlayMode::PvP => {}
+        PlayMode::PvC => {
+            fields.push(MenuField::HumanSide);
+            fields.push(MenuField::OpponentEngine);
+            fields.push(MenuField::MctsBudget);
+            fields.push(MenuField::MinimaxDepth);
+        }
+        PlayMode::CvC => {
+            fields.push(MenuField::XEngine);
+            fields.push(MenuField::OEngine);
+            fields.push(MenuField::MctsBudget);
+            fields.push(MenuField::MinimaxDepth);
+            fields.push(MenuField::CvcSpeed);
+            fields.push(MenuField::CvcAuto);
+        }
+    }
+    fields.push(MenuField::Workers);
+    fields.push(MenuField::Assistant);
+    fields.push(MenuField::RewindMode);
+    fields.push(MenuField::Theme);
+    fields.push(MenuField::StartGame);
+    fields
+}
+
+fn radio_line(options: &[(&str, bool)], pal: Palette) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    for (idx, &(lbl, active)) in options.iter().enumerate() {
+        if idx > 0 {
+            out.push(Span::raw("   "));
+        }
+        if active {
+            out.push(Span::styled(
+                format!("(o) {lbl}"),
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            out.push(Span::styled(
+                format!("( ) {lbl}"),
+                Style::default().fg(pal.muted),
+            ));
+        }
+    }
+    out
+}
+
+fn slider_bar(frac: f64, width: usize) -> String {
+    let pos = (frac.clamp(0.0, 1.0) * (width.saturating_sub(1)) as f64).round() as usize;
+    let mut s = String::with_capacity(width);
+    for i in 0..width {
+        if i == pos {
+            s.push('O');
+        } else if i < pos {
+            s.push('=');
+        } else {
+            s.push('-');
+        }
+    }
+    s
+}
 
 pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
+    // Center a max-76-column column just like `tui.py` (`#menu-form { max-width: 72 }`)
+    let target_w = area.width.min(76);
+    let pad_x = area.width.saturating_sub(target_w) / 2;
+    let centered = Rect::new(area.x + pad_x, area.y, target_w, area.height);
+
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(5),
-            Constraint::Min(15),
-            Constraint::Length(3),
+            Constraint::Length(4), // title + subtitle + NN runtime line
+            Constraint::Min(14),   // settings form card
+            Constraint::Length(2), // status + shortcut footer
         ])
-        .margin(1)
-        .split(area);
+        .split(centered);
 
-    // Top Endfield hero masthead
-    let az_badge = match (&app.az_info, &app.az_error) {
-        (Some(info), _) => Span::styled(
-            format!("  NATIVE VULKAN NN | {}  ", info.short_label()),
-            Style::default()
-                .fg(pal.accent_ink)
-                .bg(pal.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        (None, Some(err)) => Span::styled(
-            format!("  AZ 離線 ({err})  "),
-            Style::default().fg(pal.muted),
-        ),
-        (None, None) => Span::styled("  正在探測 sba_debug...  ", Style::default().fg(pal.muted)),
-    };
-
-    let hero = Paragraph::new(vec![
-        Line::from(vec![
+    // Header
+    let nn_line = match (&app.az_info, &app.az_error) {
+        (Some(info), _) => Line::from(vec![
+            Span::styled("AlphaZero 神經網路: ", Style::default().fg(pal.muted)),
             Span::styled(
-                "SBA | ULTIMATE TIC-TAC-TOE",
-                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                info.short_label(),
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
             ),
-            Span::raw("   "),
-            az_badge,
         ]),
-        Line::from(Span::styled(
-            "原生 Rust 終端介面 (sba_engine 進程內直連 | sba_debug Vulkan 推論)",
+        (None, Some(err)) => Line::from(Span::styled(
+            format!("AlphaZero 離線 ({err})"),
             Style::default().fg(pal.muted),
         )),
+        (None, None) => Line::from(Span::styled(
+            "正在探測 sba_debug Vulkan 推論...",
+            Style::default().fg(pal.muted),
+        )),
+    };
+    let hero = Paragraph::new(vec![
+        Line::from(Span::styled(
+            "Ultimate Tic Tac Toe - Basically Awful (SBA)",
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            "終極井字棋 | 原生 Rust 終端介面",
+            Style::default().fg(pal.muted),
+        )),
+        nn_line,
     ])
-    .block(pal.plain_block(true));
+    .alignment(Alignment::Center);
     frame.render_widget(hero, outer[0]);
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
-        .split(outer[1]);
+    // Centered settings card
+    let fields = visible_fields(app);
+    let cursor = app.menu_cursor.min(fields.len().saturating_sub(1));
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(fields.len() + 2);
 
-    // Left: interactive menu rows
-    let workers_str = if app.cfg.engine.multithreaded {
-        if app.cfg.engine.workers <= 0 {
-            String::from("開啟 (自動偵測核心)")
-        } else {
-            format!("開啟 ({} 核心)", app.cfg.engine.workers)
-        }
-    } else {
-        String::from("關閉 (單執行緒)")
-    };
-
-    let rows: Vec<(&str, String)> = vec![
-        ("棋盤模式", app.board_kind.label().to_string()),
-        ("對戰模式", app.play_mode.label().to_string()),
-        (
-            "玩家執子 (PvC)",
-            if app.play_mode == PlayMode::PvC {
-                if app.human_is_x {
-                    String::from("X (先手)")
-                } else {
-                    String::from("O (後手)")
-                }
-            } else {
-                String::from("-")
-            },
-        ),
-        ("X 方引擎", app.engine_name_for_side(0).to_string()),
-        ("O 方引擎", app.engine_name_for_side(1).to_string()),
-        (
-            "MCTS / AZ 模擬數",
-            format!("{}", app.cfg.session.mcts_budget),
-        ),
-        (
-            "Minimax 深度",
-            format!("d = {}", app.cfg.session.minimax_depth),
-        ),
-        ("C 樹根並行 (config.toml)", workers_str),
-        (
-            "AI 助手即時分析",
-            if app.assistant_enabled {
-                format!("開啟 ({} sims)", app.cfg.engine.assistant_sims)
-            } else {
-                String::from("關閉")
-            },
-        ),
-        ("回退續行模式", app.rewind_mode.as_str().to_string()),
-        ("介面主題", app.theme.as_str().to_string()),
-        (">  開始對局", String::from("[Enter]")),
-    ];
-
-    let mut lines = Vec::with_capacity(rows.len() + 2);
-    for (idx, (label, val)) in rows.iter().enumerate() {
-        let selected = idx == app.menu_cursor;
-        let is_start = idx == MENU_ITEMS - 1;
-        let prefix = if selected { "> " } else { "  " };
-        let line_style = if selected {
+    for (idx, &field) in fields.iter().enumerate() {
+        let selected = idx == cursor;
+        let ptr = if selected { "> " } else { "  " };
+        let label_st = if selected {
             Style::default()
                 .fg(pal.accent_ink)
                 .bg(pal.accent)
                 .add_modifier(Modifier::BOLD)
-        } else if is_start {
-            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(pal.ink)
         };
-        let val_style = if selected {
-            line_style
-        } else {
-            Style::default().fg(pal.muted)
-        };
-        lines.push(Line::from(vec![
-            Span::styled(format!("{prefix}{label:<20}"), line_style),
-            Span::styled(format!("  {val}"), val_style),
-        ]));
+        let mut row: Vec<Span<'static>> = Vec::new();
+
+        match field {
+            MenuField::StartGame => {
+                lines.push(Line::raw(""));
+                let btn_st = if selected {
+                    Style::default()
+                        .fg(pal.accent_ink)
+                        .bg(pal.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
+                };
+                row.push(Span::styled("  [ 開始遊戲  Enter ]", btn_st));
+            }
+            MenuField::BoardKind => {
+                row.push(Span::styled(format!("{ptr}{:<14}", "遊戲類型"), label_st));
+                row.push(Span::raw("  "));
+                row.extend(radio_line(
+                    &[
+                        ("Normal 3x3", app.board_kind == BoardKind::Normal),
+                        ("Ultimate 9x9", app.board_kind == BoardKind::Ultimate),
+                    ],
+                    pal,
+                ));
+            }
+            MenuField::PlayMode => {
+                row.push(Span::styled(format!("{ptr}{:<14}", "模式"), label_st));
+                row.push(Span::raw("  "));
+                row.extend(radio_line(
+                    &[
+                        ("PvP", app.play_mode == PlayMode::PvP),
+                        ("PvC", app.play_mode == PlayMode::PvC),
+                        ("CvC", app.play_mode == PlayMode::CvC),
+                    ],
+                    pal,
+                ));
+            }
+            MenuField::HumanSide => {
+                row.push(Span::styled(format!("{ptr}{:<14}", "先手"), label_st));
+                row.push(Span::raw("  "));
+                row.extend(radio_line(
+                    &[
+                        ("你先手 - X", app.human_is_x),
+                        ("電腦先手 - O", !app.human_is_x),
+                    ],
+                    pal,
+                ));
+            }
+            MenuField::OpponentEngine => {
+                let (lbl, side) = if app.human_is_x {
+                    ("電腦 (O) 引擎", 1u8)
+                } else {
+                    ("電腦 (X) 引擎", 0u8)
+                };
+                row.push(Span::styled(format!("{ptr}{lbl:<14}"), label_st));
+                row.push(Span::styled(
+                    format!("  < {} >", app.engine_name_for_side(side)),
+                    Style::default().fg(pal.ink),
+                ));
+            }
+            MenuField::XEngine => {
+                row.push(Span::styled(
+                    format!("{ptr}{:<14}", "玩家 X 引擎"),
+                    label_st,
+                ));
+                row.push(Span::styled(
+                    format!("  < {} >", app.engine_name_for_side(0)),
+                    Style::default()
+                        .fg(pal.x_color)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            MenuField::OEngine => {
+                row.push(Span::styled(
+                    format!("{ptr}{:<14}", "玩家 O 引擎"),
+                    label_st,
+                ));
+                row.push(Span::styled(
+                    format!("  < {} >", app.engine_name_for_side(1)),
+                    Style::default()
+                        .fg(pal.o_color)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            MenuField::MctsBudget => {
+                let frac = (app.cfg.session.mcts_budget as f64 - 100.0) / 6300.0;
+                row.push(Span::styled(format!("{ptr}{:<14}", "MCTS 強度"), label_st));
+                row.push(Span::styled(
+                    format!(
+                        "  [{}] {:>4}",
+                        slider_bar(frac, 18),
+                        app.cfg.session.mcts_budget
+                    ),
+                    Style::default().fg(pal.ink),
+                ));
+            }
+            MenuField::MinimaxDepth => {
+                let frac = (app.cfg.session.minimax_depth as f64 - 1.0) / 7.0;
+                row.push(Span::styled(
+                    format!("{ptr}{:<14}", "Minimax 深度"),
+                    label_st,
+                ));
+                row.push(Span::styled(
+                    format!(
+                        "  [{}] d={}",
+                        slider_bar(frac, 18),
+                        app.cfg.session.minimax_depth
+                    ),
+                    Style::default().fg(pal.ink),
+                ));
+            }
+            MenuField::CvcSpeed => {
+                let ms = app.cvc_delay_ms.clamp(100, 1000);
+                let frac = (ms as f64 - 100.0) / 900.0;
+                row.push(Span::styled(
+                    format!("{ptr}{:<14}", "電腦對戰速度"),
+                    label_st,
+                ));
+                row.push(Span::styled(
+                    format!("  [{}] {:.1}s", slider_bar(frac, 18), ms as f64 / 1000.0),
+                    Style::default().fg(pal.ink),
+                ));
+            }
+            MenuField::CvcAuto => {
+                row.push(Span::styled(format!("{ptr}{:<14}", "自動進行"), label_st));
+                let st = if app.cvc_auto {
+                    Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.muted)
+                };
+                row.push(Span::styled(
+                    if app.cvc_auto {
+                        "  [ ON ]"
+                    } else {
+                        "  [ OFF ]"
+                    },
+                    st,
+                ));
+            }
+            MenuField::Workers => {
+                let txt = if app.cfg.engine.multithreaded {
+                    if app.cfg.engine.workers <= 0 {
+                        String::from("  開啟 (自動)")
+                    } else {
+                        format!("  開啟 ({} 核)", app.cfg.engine.workers)
+                    }
+                } else {
+                    String::from("  關閉 (單執行緒)")
+                };
+                row.push(Span::styled(format!("{ptr}{:<14}", "C 樹根並行"), label_st));
+                row.push(Span::styled(txt, Style::default().fg(pal.ink)));
+            }
+            MenuField::Assistant => {
+                row.push(Span::styled(format!("{ptr}{:<14}", "AI 助手"), label_st));
+                let st = if app.assistant_enabled {
+                    Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.muted)
+                };
+                let val = if app.assistant_enabled {
+                    format!("  [ ON ] ({} sims)", app.cfg.engine.assistant_sims)
+                } else {
+                    String::from("  [ OFF ] (對局時可點擊開啟)")
+                };
+                row.push(Span::styled(val, st));
+            }
+            MenuField::RewindMode => {
+                row.push(Span::styled(format!("{ptr}{:<14}", "回退續行"), label_st));
+                row.push(Span::styled(
+                    format!("  {}", app.rewind_mode.as_str()),
+                    Style::default().fg(pal.ink),
+                ));
+            }
+            MenuField::Theme => {
+                row.push(Span::styled(format!("{ptr}{:<14}", "介面主題"), label_st));
+                row.push(Span::styled(
+                    format!("  {}", app.theme.as_str()),
+                    Style::default().fg(pal.ink),
+                ));
+            }
+        }
+        lines.push(Line::from(row));
     }
 
-    let menu_widget =
-        Paragraph::new(lines).block(pal.panel_block(" 選單與設定 | W/S 選擇 | A/D 調整 ", false));
-    frame.render_widget(menu_widget, cols[0]);
+    let form = Paragraph::new(lines).block(pal.panel_block(" 遊戲設定 ", false));
+    frame.render_widget(form, outer[1]);
 
-    // Right: key guide & config path
-    let help_lines = vec![
-        Line::from(Span::styled(
-            "對局快捷鍵 (對齊桌面版 D90-D93)",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        )),
-        Line::raw(""),
-        Line::from("  WASD / 方向鍵   移動訊號黃游標"),
-        Line::from("  Space / Enter   在游標格落子"),
-        Line::from("  滑鼠左鍵        直接點擊落子"),
-        Line::from("  1 - 9           高亮並移至第 n 最佳步"),
-        Line::from("  [ / ]           逐步前後瀏覽棋譜"),
-        Line::from("  Home / End      跳至開局 / 最新步"),
-        Line::from("  b               悔棋 (回退一回合)"),
-        Line::from("  p               暫停 / 繼續 CvC"),
-        Line::from("  r               翻開 / 遮罩全部封存小盤"),
-        Line::from("  Shift+A / Tab   開關 AI 助手"),
-        Line::from("  t               切換 DARK / IKB / LIGHT"),
-        Line::from("  Esc             返回主選單"),
-        Line::raw(""),
-        Line::from(Span::styled(
-            format!("設定檔: {}", app.cfg_path.display()),
-            Style::default().fg(pal.muted),
-        )),
-    ];
-    let help_widget = Paragraph::new(help_lines)
-        .wrap(Wrap { trim: false })
-        .block(pal.panel_block(" 操作說明 ", false));
-    frame.render_widget(help_widget, cols[1]);
-
-    // Bottom status bar
-    let status_style = if app.status_is_error {
+    let status_st = if app.status_is_error {
         Style::default().fg(pal.danger)
     } else {
         Style::default().fg(pal.muted)
     };
-    let footer = Paragraph::new(Line::from(vec![
-        Span::styled(&app.status_line, status_style),
-        Span::styled("  |  ", Style::default().fg(pal.border)),
-        Span::styled(
-            "Shift+S",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" 儲存 config.toml  "),
-        Span::styled(
-            "Q",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" 離開"),
-    ]))
-    .alignment(Alignment::Left)
-    .block(pal.plain_block(false));
+    let footer = Paragraph::new(vec![
+        Line::from(Span::styled(&app.status_line, status_st)),
+        Line::from(Span::styled(
+            "W/S 選擇 | A/D 調整 | Enter 開始 | Shift+S 儲存 config.toml | Q 離開",
+            Style::default().fg(pal.muted),
+        )),
+    ])
+    .alignment(Alignment::Center);
     frame.render_widget(footer, outer[2]);
 }

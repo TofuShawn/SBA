@@ -1,152 +1,470 @@
 // Copyright (c) 2026 TofuShawn
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Header bar, right-side telemetry HUD (win-rate sparkline, AI Assistant top
-//! moves, move history), and bottom shortcut legend.
-//! Pure ASCII symbols (zero East Asian Ambiguous-width characters) so Windows
-//! `conhost.exe` stays 100% glitch-free.
+//! Topbar with clickable buttons, board control bar (`[悔棋] [暫停] [前進] 0/0`),
+//! colored status line, and the 4 stacked right-side cards matching `src/ui/tui.py`:
+//! Game Info, Best Moves (collapsed by default, click to toggle), History, and
+//! CvC Controls (only visible in CvC mode).
 
-use crate::state::AppState;
+use crate::state::{AppState, BoardKind, MovePos, PlayMode};
 use crate::theme::Palette;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Sparkline};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
-    let snap = app.current_snapshot();
-    let turn_span = if snap.is_over() {
-        let txt = match snap.result_code() {
-            1 => " 終局: X 勝 ",
-            2 => " 終局: O 勝 ",
-            _ => " 終局: 和局 ",
-        };
-        Span::styled(
-            txt,
-            Style::default()
-                .fg(pal.accent_ink)
-                .bg(pal.accent)
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        let side = snap.current_side();
-        let col = if side == 0 { pal.x_color } else { pal.o_color };
-        let think = if app.ai_thinking {
-            " (思考中...)"
-        } else {
-            ""
-        };
-        Span::styled(
-            format!(
-                " 輪到 {} | {}{think}",
-                snap.current_char(),
-                app.engine_name_for_side(side)
-            ),
-            Style::default().fg(col).add_modifier(Modifier::BOLD),
-        )
-    };
-
-    let mut spans = vec![
-        Span::styled(
-            "SBA ",
-            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("{} | {} ", app.board_kind.label(), app.play_mode.label()),
-            Style::default().fg(pal.muted),
-        ),
-        Span::styled("| ", Style::default().fg(pal.border)),
-        turn_span,
-    ];
-    if !app.last_move_note.is_empty() {
-        spans.push(Span::styled(" | ", Style::default().fg(pal.border)));
-        spans.push(Span::styled(
-            app.last_move_note.clone(),
-            Style::default().fg(pal.muted),
-        ));
-    }
-
-    let hdr = Paragraph::new(Line::from(spans)).block(pal.plain_block(false));
-    frame.render_widget(hdr, area);
+pub struct TopbarHitboxes {
+    pub btn_new: Rect,
+    pub btn_again: Option<Rect>,
+    pub btn_menu: Rect,
 }
 
-pub fn draw_sidebar(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
+pub struct CtrlbarHitboxes {
+    pub btn_revert: Rect,
+    pub btn_pause: Option<Rect>,
+    pub btn_forward: Rect,
+}
+
+pub struct SidebarHitboxes {
+    pub assistant_toggle: Rect,
+    pub assist_rows: Vec<(Rect, MovePos)>,
+    pub cvc_speed_minus: Option<Rect>,
+    pub cvc_speed_plus: Option<Rect>,
+    pub cvc_auto_toggle: Option<Rect>,
+}
+
+pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) -> TopbarHitboxes {
+    let block = pal.plain_block(false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let show_again = app.current_snapshot().is_over();
+    let cols = if show_again {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Min(16),
+                Constraint::Length(10),
+                Constraint::Length(12),
+                Constraint::Length(8),
+            ])
+            .split(inner)
+    } else {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Min(16),
+                Constraint::Length(10),
+                Constraint::Length(0),
+                Constraint::Length(8),
+            ])
+            .split(inner)
+    };
+
+    let title = match app.board_kind {
+        BoardKind::Ultimate => "Ultimate Tic Tac Toe - 終極井字棋",
+        BoardKind::Normal => "Normal Tic Tac Toe - 普通井字棋",
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            title,
+            Style::default().fg(pal.ink).add_modifier(Modifier::BOLD),
+        )),
+        cols[0],
+    );
+
+    let btn_style = Style::default()
+        .fg(pal.ink)
+        .bg(pal.panel)
+        .add_modifier(Modifier::BOLD);
+    let btn_accent = Style::default()
+        .fg(pal.accent_ink)
+        .bg(pal.accent)
+        .add_modifier(Modifier::BOLD);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(" [新遊戲] ", btn_style)),
+        cols[1],
+    );
+    let btn_again = if show_again {
+        frame.render_widget(
+            Paragraph::new(Span::styled(" [再玩一次] ", btn_accent)),
+            cols[2],
+        );
+        Some(cols[2])
+    } else {
+        None
+    };
+    frame.render_widget(Paragraph::new(Span::styled(" [選單] ", btn_style)), cols[3]);
+
+    TopbarHitboxes {
+        btn_new: cols[1],
+        btn_again,
+        btn_menu: cols[3],
+    }
+}
+
+pub fn draw_ctrlbar(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    pal: Palette,
+) -> CtrlbarHitboxes {
+    let is_cvc = app.play_mode == PlayMode::CvC;
+    let pause_w = if is_cvc { 9 } else { 0 };
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Length(6),
-            Constraint::Length(10),
-            Constraint::Min(6),
+            Constraint::Length(8),
+            Constraint::Length(pause_w),
+            Constraint::Length(8),
+            Constraint::Min(10),
         ])
         .split(area);
 
-    // 1. Win-rate gauge & sparkline
-    let (xr, dr, or) = app.analysis.rates;
-    let rate_title = format!(" 勝率曲線 | X {xr:.0}% / D {dr:.0}% / O {or:.0}% ");
-    let spark_data: Vec<u64> = app
-        .history
-        .iter()
-        .take(app.step_idx + 1)
-        .filter_map(|e| e.x_win_pct.map(|p| p.clamp(0.0, 100.0).round() as u64))
-        .collect();
-    let spark = Sparkline::default()
-        .block(pal.panel_block(rate_title, false))
-        .data(spark_data)
-        .max(100)
-        .style(Style::default().fg(pal.accent));
-    frame.render_widget(spark, chunks[0]);
+    let btn_st = Style::default().fg(pal.ink).add_modifier(Modifier::BOLD);
+    frame.render_widget(Paragraph::new(Span::styled("[悔棋]", btn_st)), cols[0]);
 
-    // 2. AI Assistant Top Moves (1..7)
-    let mut assist_lines = Vec::new();
-    if !app.assistant_enabled {
-        assist_lines.push(Line::from(Span::styled(
-            "助手已關閉 (按 Shift+A / Tab 開啟)",
-            Style::default().fg(pal.muted),
-        )));
-    } else if app.analysis.loading && app.analysis.items.is_empty() {
-        assist_lines.push(Line::from(Span::styled(
-            "分析中...",
-            Style::default().fg(pal.muted),
-        )));
-    } else if app.analysis.items.is_empty() {
-        assist_lines.push(Line::from(Span::styled(
-            "無推薦著法",
-            Style::default().fg(pal.muted),
-        )));
+    let btn_pause = if is_cvc {
+        let lbl = if app.cvc_paused {
+            "[繼續]"
+        } else {
+            "[暫停]"
+        };
+        let st = if app.cvc_paused {
+            Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
+        } else {
+            btn_st
+        };
+        frame.render_widget(Paragraph::new(Span::styled(lbl, st)), cols[1]);
+        Some(cols[1])
     } else {
-        for (idx, it) in app.analysis.items.iter().take(7).enumerate() {
-            let bar_n = ((it.pct / 100.0) * 8.0).round().clamp(0.0, 8.0) as usize;
-            let bar_filled = "#".repeat(bar_n);
-            let bar_empty = ".".repeat(8 - bar_n);
-            let is_hl = app.highlight_move == Some(it.mv);
-            let num_style = if is_hl {
+        None
+    };
+
+    frame.render_widget(Paragraph::new(Span::styled("[前進]", btn_st)), cols[2]);
+
+    let step_txt = format!(
+        " {} / {}",
+        app.step_idx,
+        app.history.len().saturating_sub(1)
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(step_txt, Style::default().fg(pal.muted))),
+        cols[3],
+    );
+
+    CtrlbarHitboxes {
+        btn_revert: cols[0],
+        btn_pause,
+        btn_forward: cols[2],
+    }
+}
+
+pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
+    let snap = app.current_snapshot();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    match snap.result_code() {
+        1 => {
+            spans.push(Span::styled(
+                " X ",
                 Style::default()
                     .fg(pal.accent_ink)
-                    .bg(pal.accent)
-                    .add_modifier(Modifier::BOLD)
+                    .bg(pal.x_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(
+                " 玩家 X 獲勝！",
+                Style::default()
+                    .fg(pal.x_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        2 => {
+            spans.push(Span::styled(
+                " O ",
+                Style::default()
+                    .fg(pal.accent_ink)
+                    .bg(pal.o_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(
+                " 玩家 O 獲勝！",
+                Style::default()
+                    .fg(pal.o_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        3 => {
+            spans.push(Span::styled(
+                " - 平局！",
+                Style::default().fg(pal.ink).add_modifier(Modifier::BOLD),
+            ));
+        }
+        _ => {
+            let side = snap.current_side();
+            let side_col = if side == 0 { pal.x_color } else { pal.o_color };
+            spans.push(Span::styled(
+                format!(" {} ", snap.current_char()),
+                Style::default()
+                    .fg(pal.accent_ink)
+                    .bg(side_col)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            if app.is_human_turn() {
+                spans.push(Span::styled(
+                    format!(" 玩家 {} | 輪到你", snap.current_char()),
+                    Style::default().fg(pal.ink).add_modifier(Modifier::BOLD),
+                ));
+                if !app.last_move_note.is_empty() {
+                    spans.push(Span::styled(
+                        format!(" | {}", app.last_move_note),
+                        Style::default().fg(pal.muted),
+                    ));
+                }
             } else {
-                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
-            };
-            assist_lines.push(Line::from(vec![
-                Span::styled(format!("{} ", idx + 1), num_style),
-                Span::styled(
-                    format!("{:<10}", it.mv.label()),
-                    Style::default().fg(pal.ink),
+                let kind = app.engine_name_for_side(side);
+                let think = if app.ai_thinking {
+                    "思考中..."
+                } else {
+                    "AI 回合"
+                };
+                spans.push(Span::styled(
+                    format!(" 電腦 ({kind}) | {think}"),
+                    Style::default().fg(pal.ink).add_modifier(Modifier::BOLD),
+                ));
+            }
+            spans.push(Span::styled(
+                format!(
+                    " | 步 {}/{}",
+                    app.step_idx,
+                    app.history.len().saturating_sub(1)
                 ),
-                Span::styled(bar_filled, Style::default().fg(pal.ok)),
-                Span::styled(bar_empty, Style::default().fg(pal.border)),
-                Span::styled(format!(" {:>3.0}% ", it.pct), Style::default().fg(pal.ok)),
-                Span::styled(it.reason.clone(), Style::default().fg(pal.muted)),
-            ]));
+                Style::default().fg(pal.muted),
+            ));
+            if let crate::state::GameSnapshot::Ultimate(u) = snap {
+                let active = u.active();
+                if active >= 0 {
+                    spans.push(Span::styled(
+                        format!(" | B{}", active + 1),
+                        Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                    ));
+                }
+            }
+            if app.play_mode == PlayMode::CvC && app.cvc_paused {
+                spans.push(Span::styled(
+                    " | 已暫停",
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                ));
+            }
         }
     }
-    let assist =
-        Paragraph::new(assist_lines).block(pal.panel_block(" AI 助手推薦 (按 1-9 高亮) ", false));
-    frame.render_widget(assist, chunks[1]);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
 
-    // 3. Move history list (last visible rows)
-    let avail = chunks[2].height.saturating_sub(2) as usize;
+fn bar_str(frac: f64, width: usize) -> (String, String) {
+    let n = (frac.clamp(0.0, 1.0) * width as f64).round() as usize;
+    ("#".repeat(n), ".".repeat(width - n))
+}
+
+pub fn draw_sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    pal: Palette,
+) -> SidebarHitboxes {
+    let is_cvc = app.play_mode == PlayMode::CvC;
+    let assist_h = if app.assistant_enabled { 10 } else { 3 };
+    let cvc_h = if is_cvc { 5 } else { 0 };
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(6),        // 0: Game Info card
+            Constraint::Length(assist_h), // 1: Best Moves card (collapsed when off)
+            Constraint::Min(5),           // 2: History card
+            Constraint::Length(cvc_h),    // 3: CvC Controls (only in CvC)
+        ])
+        .split(area);
+
+    // ---- Card 1: Game Info ----------------------------------------------
+    let info_block = pal.panel_block(" 遊戲資訊 ", false);
+    let info_inner = info_block.inner(chunks[0]);
+    frame.render_widget(info_block, chunks[0]);
+
+    let mode_tag = match app.play_mode {
+        PlayMode::PvP => "PvP",
+        PlayMode::PvC => "PvC",
+        PlayMode::CvC => "CvC",
+    };
+    let meta = if app.play_mode == PlayMode::PvP {
+        format!("{} | {mode_tag}", app.board_kind.label())
+    } else {
+        format!(
+            "{} | {mode_tag} | MCTS {} | 深度 {}",
+            app.board_kind.label(),
+            app.cfg.session.mcts_budget,
+            app.cfg.session.minimax_depth
+        )
+    };
+    let sw_lbl = if app.assistant_enabled {
+        "[ ON  ]"
+    } else {
+        "[ OFF ]"
+    };
+    let sw_st = if app.assistant_enabled {
+        Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(pal.muted)
+    };
+    let info_lines = vec![
+        Line::from(Span::styled(meta, Style::default().fg(pal.muted))),
+        Line::from(vec![
+            Span::styled(
+                "X ",
+                Style::default()
+                    .fg(pal.x_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(app.side_label_for(0), Style::default().fg(pal.ink)),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "O ",
+                Style::default()
+                    .fg(pal.o_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(app.side_label_for(1), Style::default().fg(pal.ink)),
+        ]),
+        Line::from(vec![
+            Span::styled("AI 助手  ", Style::default().fg(pal.muted)),
+            Span::styled(sw_lbl, sw_st),
+            Span::styled("  (點擊切換)", Style::default().fg(pal.muted)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(info_lines), info_inner);
+    let assistant_toggle = Rect::new(
+        info_inner.x,
+        info_inner.y + info_inner.height.saturating_sub(1),
+        info_inner.width,
+        1,
+    );
+
+    // ---- Card 2: Best Moves (collapsed by default) ----------------------
+    let mut assist_rows: Vec<(Rect, MovePos)> = Vec::new();
+    let assist_title = if app.assistant_enabled {
+        " 最佳棋步 (點擊或按 1-9 高亮) "
+    } else {
+        " 最佳棋步 (已隱藏) "
+    };
+    let assist_block = pal.panel_block(assist_title, false);
+    let assist_inner = assist_block.inner(chunks[1]);
+    frame.render_widget(assist_block, chunks[1]);
+
+    if !app.assistant_enabled {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "點擊上方 AI 助手或按 Tab 開啟",
+                Style::default().fg(pal.muted),
+            )),
+            assist_inner,
+        );
+    } else if app.analysis.loading && app.analysis.items.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled("分析中...", Style::default().fg(pal.muted))),
+            assist_inner,
+        );
+    } else {
+        let (xr, _dr, or) = app.analysis.rates;
+        let tot = xr + or;
+        let (xf, of) = if tot > 0.0 {
+            (xr / tot, or / tot)
+        } else {
+            (0.5, 0.5)
+        };
+        let (xb, xe) = bar_str(xf, 8);
+        let (ob, oe) = bar_str(of, 8);
+        let mut lines = Vec::new();
+        lines.push(Line::from(vec![
+            Span::styled(
+                "X ",
+                Style::default()
+                    .fg(pal.x_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(xb, Style::default().fg(pal.x_color)),
+            Span::styled(xe, Style::default().fg(pal.border)),
+            Span::styled(
+                format!(" {:>3.0}%  ", xf * 100.0),
+                Style::default().fg(pal.ink),
+            ),
+            Span::styled(
+                "O ",
+                Style::default()
+                    .fg(pal.o_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(ob, Style::default().fg(pal.o_color)),
+            Span::styled(oe, Style::default().fg(pal.border)),
+            Span::styled(
+                format!(" {:>3.0}%", of * 100.0),
+                Style::default().fg(pal.ink),
+            ),
+        ]));
+        lines.push(Line::raw(""));
+
+        if app.analysis.items.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "沒有可分析的棋步",
+                Style::default().fg(pal.muted),
+            )));
+        } else {
+            for (idx, it) in app.analysis.items.iter().take(5).enumerate() {
+                let is_hl = app.highlight_move == Some(it.mv);
+                let mark = if is_hl { ">" } else { " " };
+                let num_st = if is_hl {
+                    Style::default()
+                        .fg(pal.accent_ink)
+                        .bg(pal.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
+                };
+                let row_y = assist_inner.y + 2 + idx as u16;
+                if row_y < assist_inner.y + assist_inner.height {
+                    assist_rows.push((
+                        Rect::new(assist_inner.x, row_y, assist_inner.width, 1),
+                        it.mv,
+                    ));
+                }
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{mark}{}", idx + 1), num_st),
+                    Span::styled(
+                        format!("  {:<10}", it.mv.label()),
+                        Style::default().fg(pal.ink),
+                    ),
+                    Span::styled(format!("{:>3.0}%  ", it.pct), Style::default().fg(pal.ok)),
+                    Span::styled(it.reason.clone(), Style::default().fg(pal.muted)),
+                ]));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines), assist_inner);
+    }
+
+    // ---- Card 3: History ------------------------------------------------
+    let hist_title = format!(
+        " 棋譜 ({}/{} | {}) ",
+        app.step_idx,
+        app.history.len().saturating_sub(1),
+        app.rewind_mode.as_str()
+    );
+    let hist_block = pal.panel_block(hist_title, false);
+    let hist_inner = hist_block.inner(chunks[2]);
+    frame.render_widget(hist_block, chunks[2]);
+
+    let avail = hist_inner.height as usize;
     let total = app.history.len();
     let start = if total > avail {
         let half = avail / 2;
@@ -157,32 +475,126 @@ pub fn draw_sidebar(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette)
     let mut hist_lines = Vec::new();
     for i in start..total.min(start + avail) {
         let e = &app.history[i];
-        let mv_str = e
-            .last_move
-            .map(|m| m.label())
-            .unwrap_or_else(|| String::from("開局"));
         let is_cur = i == app.step_idx;
-        let style = if is_cur {
-            Style::default()
-                .fg(pal.accent_ink)
-                .bg(pal.accent)
-                .add_modifier(Modifier::BOLD)
+        let mark = if is_cur { ">" } else { " " };
+        if i == 0 {
+            let st = if is_cur {
+                Style::default()
+                    .fg(pal.accent_ink)
+                    .bg(pal.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(pal.muted)
+            };
+            hist_lines.push(Line::from(Span::styled(format!(" 0{mark} - 開局"), st)));
+        } else {
+            let side_ch = if i % 2 == 1 { "X" } else { "O" };
+            let side_col = if i % 2 == 1 { pal.x_color } else { pal.o_color };
+            let mv_str = e.last_move.map(|m| m.label()).unwrap_or_default();
+            if is_cur {
+                hist_lines.push(Line::from(Span::styled(
+                    format!("{i:>2}{mark} {side_ch} {mv_str}"),
+                    Style::default()
+                        .fg(pal.accent_ink)
+                        .bg(pal.accent)
+                        .add_modifier(Modifier::BOLD),
+                )));
+            } else {
+                hist_lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("{i:>2}  {side_ch} "),
+                        Style::default().fg(pal.muted),
+                    ),
+                    Span::styled(
+                        mv_str,
+                        Style::default().fg(side_col).add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            }
+        }
+    }
+    frame.render_widget(Paragraph::new(hist_lines), hist_inner);
+
+    // ---- Card 4: CvC Controls (only in CvC mode) ------------------------
+    let (mut cvc_speed_minus, mut cvc_speed_plus, mut cvc_auto_toggle) = (None, None, None);
+    if is_cvc && chunks[3].height >= 4 {
+        let cvc_block = pal.panel_block(" 電腦對戰控制 ", false);
+        let cvc_inner = cvc_block.inner(chunks[3]);
+        frame.render_widget(cvc_block, chunks[3]);
+
+        let speed_row = Rect::new(cvc_inner.x, cvc_inner.y, cvc_inner.width, 1);
+        let speed_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(7),
+                Constraint::Length(4),
+                Constraint::Min(10),
+                Constraint::Length(4),
+                Constraint::Length(6),
+            ])
+            .split(speed_row);
+
+        frame.render_widget(
+            Paragraph::new(Span::styled("速度  ", Style::default().fg(pal.muted))),
+            speed_cols[0],
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "[-]",
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            )),
+            speed_cols[1],
+        );
+        let ms = app.cvc_delay_ms.clamp(100, 1000);
+        let (sf, se) = bar_str((ms as f64 - 100.0) / 900.0, 10);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(sf, Style::default().fg(pal.accent)),
+                Span::styled(se, Style::default().fg(pal.border)),
+            ])),
+            speed_cols[2],
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "[+]",
+                Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            )),
+            speed_cols[3],
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" {:.1}s", ms as f64 / 1000.0),
+                Style::default().fg(pal.ink),
+            )),
+            speed_cols[4],
+        );
+        cvc_speed_minus = Some(speed_cols[1]);
+        cvc_speed_plus = Some(speed_cols[3]);
+
+        let auto_row = Rect::new(cvc_inner.x, cvc_inner.y + 1, cvc_inner.width, 1);
+        let auto_lbl = if app.cvc_auto { "[ ON  ]" } else { "[ OFF ]" };
+        let auto_st = if app.cvc_auto {
+            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(pal.muted)
         };
-        hist_lines.push(Line::from(Span::styled(
-            format!("{:>2}. {:<10} {}", i, mv_str, e.mover_tag),
-            style,
-        )));
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("自動進行  ", Style::default().fg(pal.muted)),
+                Span::styled(auto_lbl, auto_st),
+            ])),
+            auto_row,
+        );
+        cvc_auto_toggle = Some(auto_row);
     }
-    let hist_title = format!(
-        " 棋譜 ({}/{} | {}) ",
-        app.step_idx,
-        total.saturating_sub(1),
-        app.rewind_mode.as_str()
-    );
-    let hist = Paragraph::new(hist_lines).block(pal.panel_block(hist_title, false));
-    frame.render_widget(hist, chunks[2]);
+
+    SidebarHitboxes {
+        assistant_toggle,
+        assist_rows,
+        cvc_speed_minus,
+        cvc_speed_plus,
+        cvc_auto_toggle,
+    }
 }
 
 pub fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
@@ -191,10 +603,17 @@ pub fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
     } else {
         Style::default().fg(pal.ink)
     };
+    let extra = if app.play_mode == PlayMode::CvC {
+        " | P 暫停"
+    } else {
+        ""
+    };
     let lines = vec![
         Line::from(Span::styled(app.status_line.clone(), st_style)),
         Line::from(Span::styled(
-            "WASD/方向鍵 移動 | Space 落子 | 1-9 提示 | [/] 棋譜 | B 悔棋 | R 翻開遮罩 | P 暫停 | N 新局 | Esc 選單 | Q 離開",
+            format!(
+                "B 悔棋{extra} | 1-9 最佳步 | [/] 歷史 | WASD/方向鍵 游標 | Space 落子 | Tab 助手 | R 遮罩 | Esc 選單 | Q 離開"
+            ),
             Style::default().fg(pal.muted),
         )),
     ];

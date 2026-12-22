@@ -16,8 +16,8 @@ mod ui;
 mod worker;
 
 use crate::state::{AppState, MovePos, PlayMode, RewindMode, Screen};
-use crate::ui::menu::MENU_ITEMS;
-use crate::ui::BoardHitbox;
+use crate::ui::menu::{visible_fields, MenuField};
+use crate::ui::GameHitboxes;
 use crate::worker::{WorkerReq, WorkerResp};
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -79,7 +79,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> 
     let (tx_req, rx_resp) = worker::spawn_worker();
     let _ = tx_req.send(WorkerReq::ProbeAz);
 
-    let mut last_hitbox: Option<BoardHitbox> = None;
+    let mut last_hitboxes: Option<GameHitboxes> = None;
     let mut prev_screen = app.screen;
 
     loop {
@@ -97,7 +97,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> 
 
         // 3. Render current frame
         terminal.draw(|frame| {
-            last_hitbox = ui::draw(frame, &app);
+            last_hitboxes = ui::draw(frame, &app);
         })?;
 
         // 4. Poll terminal input (30 ms cadence keeps UI responsive while AI thinks)
@@ -109,7 +109,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> 
                     }
                 }
                 Event::Mouse(me) if app.screen == Screen::Game => {
-                    handle_mouse(&mut app, &tx_req, me, last_hitbox);
+                    handle_mouse(&mut app, &tx_req, me, last_hitboxes.clone());
                 }
                 _ => {}
             }
@@ -218,7 +218,7 @@ fn maybe_drive_ai(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
     if app.is_human_turn() {
         return;
     }
-    if app.play_mode == PlayMode::CvC && app.cvc_paused {
+    if app.play_mode == PlayMode::CvC && (app.cvc_paused || !app.cvc_auto) {
         return;
     }
     if let Some(due) = app.next_ai_due {
@@ -265,22 +265,26 @@ fn handle_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent) -> 
 }
 
 fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent) -> bool {
+    let fields = visible_fields(app);
+    let count = fields.len();
+    app.menu_cursor = app.menu_cursor.min(count.saturating_sub(1));
+    let active_field = fields[app.menu_cursor];
     match key.code {
         KeyCode::Char('q') | KeyCode::Char('Q') => return true,
         KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('k') => {
-            app.menu_cursor = (app.menu_cursor + MENU_ITEMS - 1) % MENU_ITEMS;
+            app.menu_cursor = (app.menu_cursor + count - 1) % count;
         }
         KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('j') => {
-            app.menu_cursor = (app.menu_cursor + 1) % MENU_ITEMS;
+            app.menu_cursor = (app.menu_cursor + 1) % count;
         }
         KeyCode::Left | KeyCode::Char('a') | KeyCode::Char('h') => {
-            adjust_menu_row(app, -1);
+            adjust_menu_field(app, active_field, -1);
         }
         KeyCode::Right | KeyCode::Char('d') | KeyCode::Char('l') | KeyCode::Char(' ') => {
-            if app.menu_cursor == MENU_ITEMS - 1 {
+            if active_field == MenuField::StartGame {
                 start_game(app, tx_req);
             } else {
-                adjust_menu_row(app, 1);
+                adjust_menu_field(app, active_field, 1);
             }
         }
         KeyCode::Enter => {
@@ -301,34 +305,44 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
     false
 }
 
-fn adjust_menu_row(app: &mut AppState, delta: isize) {
+fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
     let eng_len = app.engine_list().len();
-    match app.menu_cursor {
-        0 => {
+    match field {
+        MenuField::BoardKind => {
             app.board_kind = app.board_kind.toggle();
             let new_len = app.engine_list().len();
             app.x_engine_idx %= new_len;
             app.o_engine_idx %= new_len;
         }
-        1 => {
+        MenuField::PlayMode => {
             app.play_mode = if delta >= 0 {
                 app.play_mode.next()
             } else {
                 app.play_mode.next().next()
             };
+            let new_count = visible_fields(app).len();
+            app.menu_cursor = app.menu_cursor.min(new_count.saturating_sub(1));
         }
-        2 => {
+        MenuField::HumanSide => {
             app.human_is_x = !app.human_is_x;
         }
-        3 => {
+        MenuField::OpponentEngine => {
+            let slot = if app.human_is_x {
+                &mut app.o_engine_idx
+            } else {
+                &mut app.x_engine_idx
+            };
+            *slot = ((*slot as isize + delta).rem_euclid(eng_len as isize)) as usize;
+        }
+        MenuField::XEngine => {
             app.x_engine_idx =
                 ((app.x_engine_idx as isize + delta).rem_euclid(eng_len as isize)) as usize;
         }
-        4 => {
+        MenuField::OEngine => {
             app.o_engine_idx =
                 ((app.o_engine_idx as isize + delta).rem_euclid(eng_len as isize)) as usize;
         }
-        5 => {
+        MenuField::MctsBudget => {
             let cur = BUDGET_PRESETS
                 .iter()
                 .position(|&b| b >= app.cfg.session.mcts_budget)
@@ -337,11 +351,11 @@ fn adjust_menu_row(app: &mut AppState, delta: isize) {
                 (cur as isize + delta).clamp(0, (BUDGET_PRESETS.len() - 1) as isize) as usize;
             app.cfg.session.mcts_budget = BUDGET_PRESETS[next];
         }
-        6 => {
+        MenuField::MinimaxDepth => {
             let next = (app.cfg.session.minimax_depth as isize + delta).clamp(1, 8) as i32;
             app.cfg.session.minimax_depth = next;
         }
-        7 => {
+        MenuField::Workers => {
             let cur_val = if !app.cfg.engine.multithreaded {
                 -1
             } else {
@@ -360,14 +374,21 @@ fn adjust_menu_row(app: &mut AppState, delta: isize) {
                 app.cfg.engine.workers = val;
             }
         }
-        8 => {
+        MenuField::CvcSpeed => {
+            let next = (app.cvc_delay_ms as isize + delta * 100).clamp(100, 1000) as u64;
+            app.cvc_delay_ms = next;
+        }
+        MenuField::CvcAuto => {
+            app.cvc_auto = !app.cvc_auto;
+        }
+        MenuField::Assistant => {
             app.assistant_enabled = !app.assistant_enabled;
         }
-        9 => {
+        MenuField::RewindMode => {
             app.rewind_mode = app.rewind_mode.toggle();
             app.cfg.session.rewind_continue = app.rewind_mode.as_str().to_string();
         }
-        10 => {
+        MenuField::Theme => {
             app.theme = if delta >= 0 {
                 app.theme.next()
             } else {
@@ -375,7 +396,7 @@ fn adjust_menu_row(app: &mut AppState, delta: isize) {
             };
             app.cfg.session.theme = app.theme.as_str().to_string();
         }
-        _ => {}
+        MenuField::StartGame => {}
     }
 }
 
@@ -387,7 +408,8 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
             app.ai_thinking = false;
             app.gen = app.gen.wrapping_add(1);
             app.status_is_error = false;
-            app.status_line = String::from("已返回主選單 | Enter 開始新對局 | S 儲存 config.toml");
+            app.status_line =
+                String::from("已返回主選單 | Enter 開始新對局 | Shift+S 儲存 config.toml");
         }
         KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('W') => app.move_cursor(-1, 0),
         KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('S') => app.move_cursor(1, 0),
@@ -446,8 +468,7 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
             app.toggle_reveal_all();
         }
         KeyCode::Char('A') | KeyCode::Tab => {
-            app.assistant_enabled = !app.assistant_enabled;
-            trigger_analysis(app, tx_req);
+            toggle_assistant(app, tx_req);
         }
         KeyCode::Char('t') | KeyCode::Char('T') => {
             app.theme = app.theme.next();
@@ -461,19 +482,88 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
     false
 }
 
+fn toggle_assistant(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
+    app.assistant_enabled = !app.assistant_enabled;
+    if !app.assistant_enabled {
+        app.highlight_move = None;
+    }
+    trigger_analysis(app, tx_req);
+}
+
+fn rect_hit(r: ratatui::layout::Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
 fn handle_mouse(
     app: &mut AppState,
     tx_req: &Sender<WorkerReq>,
     me: MouseEvent,
-    hitbox: Option<BoardHitbox>,
+    hitboxes: Option<GameHitboxes>,
 ) {
     if let MouseEventKind::Down(MouseButton::Left) = me.kind {
-        if let Some(hb) = hitbox {
-            if let Some((r, c)) = hb.hit(me.column, me.row) {
-                app.cursor_rc = (r, c);
-                if app.is_human_turn() {
-                    try_human_move(app, tx_req, (r, c));
-                }
+        let Some(hb) = hitboxes else { return };
+        let (x, y) = (me.column, me.row);
+
+        if rect_hit(hb.btn_new, x, y) || hb.btn_again.is_some_and(|r| rect_hit(r, x, y)) {
+            start_game(app, tx_req);
+            return;
+        }
+        if rect_hit(hb.btn_menu, x, y) {
+            app.screen = Screen::Menu;
+            app.ai_thinking = false;
+            app.gen = app.gen.wrapping_add(1);
+            app.status_is_error = false;
+            app.status_line =
+                String::from("已返回主選單 | Enter 開始新對局 | Shift+S 儲存 config.toml");
+            return;
+        }
+        if rect_hit(hb.btn_revert, x, y) {
+            app.undo_turn();
+            trigger_analysis(app, tx_req);
+            return;
+        }
+        if hb.btn_pause.is_some_and(|r| rect_hit(r, x, y)) {
+            app.cvc_paused = !app.cvc_paused;
+            app.status_is_error = false;
+            app.status_line = if app.cvc_paused {
+                String::from("CvC 已暫停 (按 P 繼續)")
+            } else {
+                String::from("CvC 繼續對弈")
+            };
+            return;
+        }
+        if rect_hit(hb.btn_forward, x, y) {
+            app.step_history(app.step_idx + 1);
+            trigger_analysis(app, tx_req);
+            return;
+        }
+        if rect_hit(hb.assistant_toggle, x, y) {
+            toggle_assistant(app, tx_req);
+            return;
+        }
+        for (rect, mv) in hb.assist_rows {
+            if rect_hit(rect, x, y) {
+                app.highlight_move = Some(mv);
+                app.cursor_rc = mv.to_global_rc();
+                return;
+            }
+        }
+        if hb.cvc_speed_minus.is_some_and(|r| rect_hit(r, x, y)) {
+            app.cvc_delay_ms = app.cvc_delay_ms.saturating_sub(100).max(100);
+            return;
+        }
+        if hb.cvc_speed_plus.is_some_and(|r| rect_hit(r, x, y)) {
+            app.cvc_delay_ms = (app.cvc_delay_ms + 100).min(1000);
+            return;
+        }
+        if hb.cvc_auto_toggle.is_some_and(|r| rect_hit(r, x, y)) {
+            app.cvc_auto = !app.cvc_auto;
+            return;
+        }
+        if let Some((r, c)) = hb.board.hit(x, y) {
+            app.cursor_rc = (r, c);
+            if app.is_human_turn() {
+                try_human_move(app, tx_req, (r, c));
             }
         }
     }
