@@ -207,13 +207,16 @@ pub fn analyze_ultimate(
     budget: u32,
     opts: &CSearchOpts,
     reuse: bool,
+    multithreaded: bool,
+    workers: i64,
 ) -> Result<Analysis, String> {
     let Some(g) = game.ultimate() else {
         return Err(String::from("ultimate analysis needs an ultimate board"));
     };
-    let stats = crate::engine::analysis_mcts(g, budget, opts, reuse).ok_or_else(|| {
-        String::from("Ultimate analysis requires the native engine (python dev.py build)")
-    })?;
+    let stats = crate::engine::analysis_mcts(g, budget, opts, reuse, multithreaded, workers)
+        .ok_or_else(|| {
+            String::from("Ultimate analysis requires the native engine (python dev.py build)")
+        })?;
     if stats.is_empty() {
         return Err(String::from(
             "Ultimate analysis requires the native engine (python dev.py build)",

@@ -200,6 +200,46 @@ fn pick_merged_move(game: &sba_game::SbaGame, stats: &[CRootStat], budget: u32) 
     Some(best.move_code)
 }
 
+const MAX_ROOT_THREADS: usize = 32;
+
+/// Effective root-parallel thread count from `config.toml` (`multithreaded` + `workers`).
+/// `workers <= 0` auto-detects available CPU cores; capped by `budget / 400` so each
+/// independent tree keeps enough depth.
+fn resolve_threads(budget: u32, multithreaded: bool, workers: i64) -> usize {
+    if !multithreaded {
+        return 1;
+    }
+    let requested = if workers <= 0 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+    } else {
+        workers as usize
+    };
+    let max_useful = (budget / 400).max(1) as usize;
+    requested.clamp(1, MAX_ROOT_THREADS).min(max_useful).max(1)
+}
+
+fn worker_budget(budget: u32, threads: usize, idx: usize) -> i32 {
+    let t = threads as u32;
+    let base = budget / t;
+    let rem = budget % t;
+    let iters = base + u32::from((idx as u32) < rem);
+    iters.max(100) as i32
+}
+
+fn merge_root_stats(merged: &mut Vec<CRootStat>, stats: Vec<CRootStat>) {
+    for s in stats {
+        if let Some(e) = merged.iter_mut().find(|e| e.move_code == s.move_code) {
+            e.visits += s.visits;
+            e.wins += s.wins;
+            e.draws += s.draws;
+        } else {
+            merged.push(s);
+        }
+    }
+}
+
 /// MCTS with root parallelization + tree reuse (the `_c_mcts_move` port).
 fn mcts_move(
     game: &sba_game::SbaGame,
@@ -209,8 +249,7 @@ fn mcts_move(
     multithreaded: bool,
     workers: i64,
 ) -> (Option<Move>, Vec<CRootStat>) {
-    let threads = if multithreaded { workers.max(1) } else { 1 };
-    let threads = threads.min(((budget / 400).max(1)) as i64).max(1) as usize;
+    let threads = resolve_threads(budget, multithreaded, workers);
     let prev = pop_prev("MCTS", reuse);
     let mut merged: Vec<CRootStat> = Vec::new();
     let mut parked_tree: Option<CTree> = None;
@@ -226,12 +265,12 @@ fn mcts_move(
             parked_tree = tree;
         }
     } else {
-        let per = ((budget / threads as u32).max(100)) as i32;
         type Slot = Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)>;
         let results: Vec<Slot> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(threads);
             for k in 0..threads {
                 let prev_ref = if k == 0 { prev.as_ref() } else { None };
+                let per = worker_budget(budget, threads, k);
                 handles.push(scope.spawn(move || {
                     let seed = rand::thread_rng().gen::<u64>();
                     capi::mcts_search(game, per, seed, opts, prev_ref)
@@ -246,15 +285,7 @@ fn mcts_move(
             if parked_tree.is_none() {
                 parked_tree = tree;
             }
-            for s in stats {
-                if let Some(e) = merged.iter_mut().find(|e| e.move_code == s.move_code) {
-                    e.visits += s.visits;
-                    e.wins += s.wins;
-                    e.draws += s.draws;
-                } else {
-                    merged.push(s);
-                }
-            }
+            merge_root_stats(&mut merged, stats);
         }
     }
 
@@ -276,6 +307,8 @@ fn mcts_move(
     (move_code.map(from_code), merged)
 }
 
+/// RAVE / GRAVE with root parallelization + tree reuse (mirrors `mcts_move`).
+#[allow(clippy::too_many_arguments)]
 fn rave_grave_move(
     game: &sba_game::SbaGame,
     budget: u32,
@@ -283,29 +316,72 @@ fn rave_grave_move(
     k: i32,
     opts: &CSearchOpts,
     reuse: bool,
+    multithreaded: bool,
+    workers: i64,
 ) -> (Option<Move>, Vec<CRootStat>) {
     let key = if grave { "GRAVE" } else { "RAVE" };
+    let threads = resolve_threads(budget, multithreaded, workers);
     let prev = pop_prev(key, reuse);
-    let seed = rand::thread_rng().gen::<u64>();
-    let res = capi::rave_grave_search(
-        game,
-        budget.max(1) as i32,
-        seed,
-        k,
-        grave,
-        opts,
-        prev.as_ref(),
-    );
-    match res {
-        Some((Some(code), stats, tree)) => {
-            park_prev(key, tree, None, reuse);
-            (Some(from_code(code)), stats)
+    let mut merged: Vec<CRootStat> = Vec::new();
+    let mut parked_tree: Option<CTree> = None;
+    let mut single_mv: Option<i32> = None;
+
+    if threads <= 1 {
+        let seed = rand::thread_rng().gen::<u64>();
+        if let Some((mv, stats, tree)) = capi::rave_grave_search(
+            game,
+            budget.max(1) as i32,
+            seed,
+            k,
+            grave,
+            opts,
+            prev.as_ref(),
+        ) {
+            single_mv = mv;
+            merged = stats;
+            parked_tree = tree;
         }
-        _ => {
-            park_prev(key, None, prev, reuse);
-            (None, Vec::new())
+    } else {
+        type Slot = Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)>;
+        let results: Vec<Slot> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            for tid in 0..threads {
+                let prev_ref = if tid == 0 { prev.as_ref() } else { None };
+                let per = worker_budget(budget, threads, tid);
+                handles.push(scope.spawn(move || {
+                    let seed = rand::thread_rng().gen::<u64>();
+                    capi::rave_grave_search(game, per, seed, k, grave, opts, prev_ref)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or(None))
+                .collect()
+        });
+        for (_, stats, tree) in results.into_iter().flatten() {
+            if parked_tree.is_none() {
+                parked_tree = tree;
+            }
+            merge_root_stats(&mut merged, stats);
         }
     }
+
+    let stats_empty = merged.is_empty();
+    park_prev(
+        key,
+        parked_tree,
+        if stats_empty { prev } else { None },
+        reuse,
+    );
+    if stats_empty {
+        return (None, merged);
+    }
+    let move_code = if threads <= 1 && single_mv.is_some() {
+        single_mv
+    } else {
+        pick_merged_move(game, &merged, budget)
+    };
+    (move_code.map(from_code), merged)
 }
 
 /// One native MCTS root search for the assistant: borrows the idle tree,
@@ -316,20 +392,48 @@ pub fn analysis_mcts(
     budget: u32,
     opts: &CSearchOpts,
     reuse: bool,
+    multithreaded: bool,
+    workers: i64,
 ) -> Option<Vec<CRootStat>> {
+    let threads = resolve_threads(budget, multithreaded, workers);
     let prev = pop_prev("MCTS", reuse);
-    let seed = rand::thread_rng().gen::<u64>();
-    let res = capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref());
-    // drop the fresh arena (if any) — the analysis never parks a new tree
-    let stats = match res {
-        Some((_, stats, _tree)) => stats,
-        None => Vec::new(),
-    };
+    let mut merged: Vec<CRootStat> = Vec::new();
+
+    if threads <= 1 {
+        let seed = rand::thread_rng().gen::<u64>();
+        if let Some((_, stats, _tree)) =
+            capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+        {
+            merged = stats;
+        }
+    } else {
+        type Slot = Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)>;
+        let results: Vec<Slot> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(threads);
+            for tid in 0..threads {
+                let prev_ref = if tid == 0 { prev.as_ref() } else { None };
+                let per = worker_budget(budget, threads, tid);
+                handles.push(scope.spawn(move || {
+                    let seed = rand::thread_rng().gen::<u64>();
+                    capi::mcts_search(game, per, seed, opts, prev_ref)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or(None))
+                .collect()
+        });
+        for (_, stats, _tree) in results.into_iter().flatten() {
+            merge_root_stats(&mut merged, stats);
+        }
+    }
+
+    // drop the fresh arena(s) — the analysis never parks a new tree
     park_prev("MCTS", None, prev, reuse);
-    if stats.is_empty() {
+    if merged.is_empty() {
         None
     } else {
-        Some(stats)
+        Some(merged)
     }
 }
 
@@ -513,8 +617,16 @@ fn handle_move(v: &Value) -> Result<Value, String> {
                     "the MCTS family applies to Ultimate boards only",
                 ));
             };
-            let (mv, stats) =
-                rave_grave_move(g, budget, ai_type == "MCTS+GRAVE", rave_k, &opts, reuse);
+            let (mv, stats) = rave_grave_move(
+                g,
+                budget,
+                ai_type == "MCTS+GRAVE",
+                rave_k,
+                &opts,
+                reuse,
+                multithreaded,
+                workers,
+            );
             (mv, stats, true)
         }
         "Flat MCTS" => {
@@ -673,6 +785,8 @@ fn handle_analyze(v: &Value) -> Result<Value, String> {
         .map(|n| n.clamp(1, u32::MAX as u64) as u32)
         .unwrap_or(2000);
     let reuse = field_bool(v, "tree_reuse", true);
+    let multithreaded = field_bool(v, "multithreaded", false);
+    let workers = v.get("workers").and_then(Value::as_i64).unwrap_or(8);
     if game.is_over() {
         let a = Analysis {
             items: Vec::new(),
@@ -684,7 +798,9 @@ fn handle_analyze(v: &Value) -> Result<Value, String> {
         Game::Normal(_) => {
             analysis::analyze_normal(&game).ok_or_else(|| String::from("normal analysis failed"))?
         }
-        Game::Ultimate(_) => analysis::analyze_ultimate(&game, budget, &opts, reuse)?,
+        Game::Ultimate(_) => {
+            analysis::analyze_ultimate(&game, budget, &opts, reuse, multithreaded, workers)?
+        }
     };
     Ok(encode_analysis(&a))
 }

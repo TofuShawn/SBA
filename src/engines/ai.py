@@ -160,6 +160,12 @@ def write_tablebase_file(path=None):
     return path, stats
 
 
+def _cfg_workers():
+    """Configured C-tree worker count; 0 means auto-detect CPU cores."""
+    raw = cfg_engine("workers", 8)
+    return 8 if raw is None else int(raw)
+
+
 def analyze_position(game, mcts_budget):
     """(items, rates) for the current position from ONE analysis.
 
@@ -167,7 +173,14 @@ def analyze_position(game, mcts_budget):
     is the (X win, draw, O win) triplet used by the win-rate chart. Both are
     derived from the same search (tablebase on Normal, one MCTS root on
     Ultimate)."""
-    return native.analyze(game, mcts_budget)
+    return native.analyze(
+        game,
+        mcts_budget,
+        opts=_search_opts(),
+        tree_reuse=bool(cfg_engine("tree_reuse", True)),
+        multithreaded=bool(cfg_engine("multithreaded", False)),
+        workers=_cfg_workers(),
+    )
 
 
 def position_win_rates(game, mcts_budget):
@@ -184,7 +197,7 @@ def position_win_rates(game, mcts_budget):
         if result == "D":
             return (0.0, 1.0, 0.0)
         return (0.0, 0.0, 1.0)
-    return native.analyze(game, mcts_budget)[1]
+    return analyze_position(game, mcts_budget)[1]
 
 
 def position_win_rate(game, mcts_budget):
@@ -254,7 +267,7 @@ def _get_ai_move_impl(
         tree_reuse=bool(cfg_engine("tree_reuse", True)),
         opening_book=bool(cfg_engine("opening_book", True)) and ai_type in _BOOK_ENGINES,
         multithreaded=bool(cfg_engine("multithreaded", False)),
-        workers=int(cfg_engine("workers", 8) or 1),
+        workers=_cfg_workers(),
         pro=_pro_opts(),
         book=_book_payload(),
     )

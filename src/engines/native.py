@@ -290,13 +290,15 @@ def move(
     }
 
 
-def analyze(game, budget=2000, *, opts=None, tree_reuse=True):
+def analyze(game, budget=2000, *, opts=None, tree_reuse=True, multithreaded=False, workers=8):
     """(items, rates) for `game`: top moves with reasons + (X, draw, O)."""
     payload = {
         "op": "analyze",
         "game": game_payload(game),
         "budget": int(budget),
         "tree_reuse": bool(tree_reuse),
+        "multithreaded": bool(multithreaded),
+        "workers": int(workers),
         "opts": opts
         if opts is not None
         else {

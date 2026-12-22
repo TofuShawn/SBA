@@ -354,12 +354,14 @@ class SettingsPage(EndfieldPage):
             "Tuning for the MCTS family (MCTS / RAVE / GRAVE / Flat MCTS). "
             "Heuristic vs pattern rollouts (pattern is a research variant at "
             "~4.4x cost); symmetry dedup is root-only on MCTS/RAVE; multithreaded "
-            "parallelizes MCTS roots only (RAVE/GRAVE and Flat MCTS stay "
-            "single-threaded) and workers caps the thread count.",
+            "parallelizes MCTS/RAVE/GRAVE roots and the assistant analysis "
+            "(Flat MCTS stays single-threaded); workers caps the thread count "
+            "(0 = auto-detect CPU cores, max 32).",
             "MCTS 家族（MCTS／RAVE／GRAVE／Flat MCTS）的搜尋調整。"
             "啟發式或 Pattern rollout（Pattern 為研究變體，約 4.4 倍成本）；"
-            "對稱性歸約只在 MCTS／RAVE 根節點；多執行緒只並行 MCTS 根節點"
-            "（RAVE／GRAVE 與 Flat MCTS 維持單執行緒），執行緒數上限由 workers 決定。",
+            "對稱性歸約只在 MCTS／RAVE 根節點；多執行緒並行 MCTS／RAVE／GRAVE "
+            "根節點與助手分析（Flat MCTS 維持單執行緒）；執行緒數上限由 workers "
+            "決定（0 = 自動偵測 CPU 核心，上限 32）。",
             [
                 "rollout_heuristic",
                 "c_rollout_pattern",
@@ -413,7 +415,7 @@ class SettingsPage(EndfieldPage):
 
     # key -> (en label, zh label, widget attr, lo, hi, step)
     SPIN_ROWS = {
-        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 1, 16, 1),
+        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 1, 32, 1),
         "pro_time_ms": (
             "Minimax Pro time cap (ms)",
             "Minimax Pro 每步時限（毫秒）",

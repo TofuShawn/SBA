@@ -26,13 +26,13 @@ pro_time_ms = 8000          # wall-clock cap per Minimax Pro move, ms (D51; C ba
 
 # --- performance / 效能 ---
 symmetry = true            # D4 root dedup on the canonical resulting position (C1) — C tree / 對稱性消除：C 樹根節點生效（D37），key 為落子後盤面的正則形
-multithreaded = false        # C tree root parallelization / C 樹根節點並行
+multithreaded = false        # C tree root parallelization (MCTS/RAVE/GRAVE/Solver/Assistant) / C 樹根節點並行（涵蓋 MCTS、RAVE、GRAVE、Solver 與分析助手）
 
 # --- parameters / 參數 ---
 uct_c = 1.4                 # UCT exploration constant (A3) / UCT 探索常數
 rave_k = 150                # RAVE/GRAVE bias decay constant / RAVE k
 tt_max = 300000             # Minimax Pro transposition table cap / 置換表上限
-workers = 8                 # threads used by the multithreaded C tree / 執行緒數
+workers = 8                 # threads used when multithreaded = true (0 = auto-detect CPU cores, max 32) / 多執行緒核心數（0 = 自動偵測 CPU 核心，上限 32）
 assistant_sims = 2000       # AI assistant (Best Moves) search budget / AI 助手分析模擬數
 
 # Ultimate opening book: X's first move -> O's response cells in the routed
