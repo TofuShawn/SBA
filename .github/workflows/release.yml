@@ -186,16 +186,20 @@ jobs:
           PY
           fi
 
-      # The report promises verbatim code quotes with file names and line
+      # Each report promises verbatim code quotes with file names and line
       # numbers. Both checks exit 1 on a mismatch, so a report that drifted
-      # from the tagged tree stops the release instead of shipping.
-      - name: Verify the report (scores, citations, verbatim code blocks)
+      # from the tagged tree stops the release instead of shipping. CI runs
+      # the exact same loop on every PR, so this is a re-check, not the
+      # first time anyone sees the file.
+      - name: Verify the reports (scores, citations, verbatim code blocks)
         shell: bash
         env:
           PYTHONUTF8: '1'
         run: |
-          python docs/static-build/check-report.py
-          python docs/static-build/check-report-blocks.py
+          for report in docs/*_Technical_Report.html; do
+            python docs/static-build/check-report.py "$report"
+            python docs/static-build/check-report-blocks.py "$report"
+          done
 
       - uses: actions/setup-node@v7
         with:

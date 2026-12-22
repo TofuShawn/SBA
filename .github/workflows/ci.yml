@@ -146,6 +146,17 @@ jobs:
                 -D__stdcall= -Isrc/engines "$f"
           done
 
+      # The same two validators the Release workflow runs before publishing
+      # (scores / citations / figure numbering and verbatim code quotes vs
+      # source). Stdlib only — a PR that drifts a quote or a table number
+      # turns red here instead of at tag time.
+      - name: Reports (scores, citations, verbatim code blocks)
+        run: |
+          for report in docs/*_Technical_Report.html; do
+            python docs/static-build/check-report.py "$report"
+            python docs/static-build/check-report-blocks.py "$report"
+          done
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

@@ -48,12 +48,13 @@ flags so you do not have to maintain separate command lines.
 | `clippy` | Run `cargo clippy -D warnings` on `sba_game` |
 | `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` + native Vulkan features) |
 | `cgate` | Check all five C files with `-std=c11 -Wall -Wextra -Werror` |
+| `report` | Check every `docs/*_Technical_Report.html` (scores, citations, figure numbering, verbatim code blocks) — the same gates CI and Release run |
 | `complexity` | Print warn-only `C901` (`src/ui/`) and >50-line function report (`src/`) |
 | `coverage` | Run `pytest --cov` (minimum 65% configured in `pyproject.toml`) |
 
 Before committing, run `python dev.py check` (which executes `lint`, `format`,
-`fmt`, `mypy`, `cgate`, `clippy`, `clippy-core`, `test-rust`, `test`, and
-`self-test` in order and stops on the first failure). `clippy-core` compiles
+`fmt`, `mypy`, `cgate`, `report`, `clippy`, `clippy-core`, `test-rust`, `test`,
+and `self-test` in order and stops on the first failure). `clippy-core` compiles
 the default `wgpu` + native Vulkan features without needing a GPU, and `test-rust` already
 switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,
