@@ -1,0 +1,504 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! SBA Native Rust TUI (Phase 1).
+//!
+//! Links `sba-game` and `sba-engine` directly in-process for all classic C
+//! search engines and real-time AI assistant analysis, and talks to the
+//! existing `sba_debug serve` subprocess over stdio for native Vulkan
+//! AlphaZero inference.
+
+mod az;
+mod config;
+mod state;
+mod theme;
+mod ui;
+mod worker;
+
+use crate::state::{AppState, MovePos, PlayMode, RewindMode, Screen};
+use crate::ui::menu::MENU_ITEMS;
+use crate::ui::BoardHitbox;
+use crate::worker::{WorkerReq, WorkerResp};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use std::io::{self, Stdout};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+const BUDGET_PRESETS: &[u32] = &[100, 200, 400, 800, 1600, 3200, 6400];
+const WORKER_PRESETS: &[i64] = &[-1, 0, 2, 4, 8, 16]; // -1 = multithreaded off
+
+struct TermGuard;
+
+impl TermGuard {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        Ok(Self)
+    }
+}
+
+impl Drop for TermGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+    }
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        prev(info);
+    }));
+}
+
+fn main() -> io::Result<()> {
+    install_panic_hook();
+    let _guard = TermGuard::enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
+
+    let res = run_app(&mut terminal);
+    let _ = terminal.show_cursor();
+    res
+}
+
+fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
+    let mut app = AppState::new();
+    let (tx_req, rx_resp) = worker::spawn_worker();
+    let _ = tx_req.send(WorkerReq::ProbeAz);
+
+    let mut last_hitbox: Option<BoardHitbox> = None;
+
+    loop {
+        // 1. Drain completed background worker responses
+        while let Ok(resp) = rx_resp.try_recv() {
+            handle_worker_resp(&mut app, &tx_req, resp);
+        }
+
+        // 2. Auto-advance AI turn (or Replay recorded next move)
+        maybe_drive_ai(&mut app, &tx_req);
+
+        // 3. Render current frame
+        terminal.draw(|frame| {
+            last_hitbox = ui::draw(frame, &app);
+        })?;
+
+        // 4. Poll terminal input (30 ms cadence keeps UI responsive while AI thinks)
+        if event::poll(Duration::from_millis(30))? {
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if handle_key(&mut app, &tx_req, key) {
+                        break;
+                    }
+                }
+                Event::Mouse(me) if app.screen == Screen::Game => {
+                    handle_mouse(&mut app, &tx_req, me, last_hitbox);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let _ = tx_req.send(WorkerReq::Shutdown);
+    Ok(())
+}
+
+fn trigger_analysis(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
+    if !app.assistant_enabled {
+        app.analysis.items.clear();
+        app.analysis.loading = false;
+        return;
+    }
+    app.analysis.loading = true;
+    let _ = tx_req.send(WorkerReq::Analyze {
+        gen: app.gen,
+        step_idx: app.step_idx,
+        snapshot: app.current_snapshot().clone(),
+        cfg: app.cfg.clone(),
+    });
+}
+
+fn start_game(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
+    let _ = tx_req.send(WorkerReq::ResetCaches);
+    app.start_new_game();
+    if app.play_mode == PlayMode::CvC {
+        app.next_ai_due = Some(Instant::now() + Duration::from_millis(200));
+    }
+    trigger_analysis(app, tx_req);
+}
+
+fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: WorkerResp) {
+    match resp {
+        WorkerResp::AzStatus { info, error } => {
+            app.az_info = info;
+            app.az_error = error;
+        }
+        WorkerResp::EngineMove {
+            gen,
+            mv,
+            elapsed_ms,
+            note,
+        } => {
+            if gen != app.gen || app.screen != Screen::Game {
+                return;
+            }
+            app.ai_thinking = false;
+            match mv {
+                Ok(m) => {
+                    let side = app.current_snapshot().current_side();
+                    let mover = format!(
+                        "{} ({})",
+                        app.current_snapshot().current_char(),
+                        app.engine_name_for_side(side)
+                    );
+                    app.last_move_note = format!("{note} · {elapsed_ms:.0} ms");
+                    if let Err(err) = app.play_move(m, mover) {
+                        app.status_is_error = true;
+                        app.status_line = format!("落子失敗：{err}");
+                        if app.play_mode == PlayMode::CvC {
+                            app.cvc_paused = true;
+                        }
+                    } else {
+                        if app.play_mode == PlayMode::CvC && !app.current_snapshot().is_over() {
+                            app.next_ai_due =
+                                Some(Instant::now() + Duration::from_millis(app.cvc_delay_ms));
+                        }
+                        trigger_analysis(app, tx_req);
+                    }
+                }
+                Err(err) => {
+                    app.status_is_error = true;
+                    app.status_line = format!("引擎錯誤：{err}");
+                    if app.play_mode == PlayMode::CvC {
+                        app.cvc_paused = true;
+                    }
+                }
+            }
+        }
+        WorkerResp::Analyze {
+            gen,
+            step_idx,
+            items,
+            rates,
+        } => {
+            if gen != app.gen {
+                return;
+            }
+            app.analysis.items = items;
+            app.analysis.rates = rates;
+            app.analysis.loading = false;
+            if let Some(entry) = app.history.get_mut(step_idx) {
+                entry.x_win_pct = Some(rates.0);
+            }
+        }
+    }
+}
+
+fn maybe_drive_ai(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
+    if app.screen != Screen::Game || app.ai_thinking || app.current_snapshot().is_over() {
+        return;
+    }
+    if app.is_human_turn() {
+        return;
+    }
+    if app.play_mode == PlayMode::CvC && app.cvc_paused {
+        return;
+    }
+    if let Some(due) = app.next_ai_due {
+        if Instant::now() < due {
+            return;
+        }
+    }
+
+    // D88 Replay mode: when rewound in Replay mode, step through the recorded
+    // game rather than launching a fresh search.
+    if app.is_rewound() && app.rewind_mode == RewindMode::Replay {
+        if let Some(next_mv) = app.history.get(app.step_idx + 1).and_then(|e| e.last_move) {
+            let tag = app.history[app.step_idx + 1].mover_tag.clone();
+            if app.play_move(next_mv, tag).is_ok() {
+                app.next_ai_due = Some(Instant::now() + Duration::from_millis(app.cvc_delay_ms));
+                trigger_analysis(app, tx_req);
+            }
+        }
+        return;
+    }
+
+    app.next_ai_due = None;
+    app.ai_thinking = true;
+    let side = app.current_snapshot().current_side();
+    let ai_type = app.engine_name_for_side(side).to_string();
+    let _ = tx_req.send(WorkerReq::EngineMove {
+        gen: app.gen,
+        snapshot: app.current_snapshot().clone(),
+        ai_type,
+        cfg: app.cfg.clone(),
+    });
+}
+
+fn handle_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent) -> bool {
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+    {
+        return true;
+    }
+    match app.screen {
+        Screen::Menu => handle_menu_key(app, tx_req, key),
+        Screen::Game => handle_game_key(app, tx_req, key),
+    }
+}
+
+fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Char('Q') => return true,
+        KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('k') => {
+            app.menu_cursor = (app.menu_cursor + MENU_ITEMS - 1) % MENU_ITEMS;
+        }
+        KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('j') => {
+            app.menu_cursor = (app.menu_cursor + 1) % MENU_ITEMS;
+        }
+        KeyCode::Left | KeyCode::Char('a') | KeyCode::Char('h') => {
+            adjust_menu_row(app, -1);
+        }
+        KeyCode::Right | KeyCode::Char('d') | KeyCode::Char('l') | KeyCode::Char(' ') => {
+            if app.menu_cursor == MENU_ITEMS - 1 {
+                start_game(app, tx_req);
+            } else {
+                adjust_menu_row(app, 1);
+            }
+        }
+        KeyCode::Enter => {
+            start_game(app, tx_req);
+        }
+        KeyCode::Char('S') => match app.cfg.save_to(&app.cfg_path) {
+            Ok(()) => {
+                app.status_is_error = false;
+                app.status_line = format!("已儲存設定至 {}", app.cfg_path.display());
+            }
+            Err(e) => {
+                app.status_is_error = true;
+                app.status_line = format!("儲存失敗：{e}");
+            }
+        },
+        _ => {}
+    }
+    false
+}
+
+fn adjust_menu_row(app: &mut AppState, delta: isize) {
+    let eng_len = app.engine_list().len();
+    match app.menu_cursor {
+        0 => {
+            app.board_kind = app.board_kind.toggle();
+            let new_len = app.engine_list().len();
+            app.x_engine_idx %= new_len;
+            app.o_engine_idx %= new_len;
+        }
+        1 => {
+            app.play_mode = if delta >= 0 {
+                app.play_mode.next()
+            } else {
+                app.play_mode.next().next()
+            };
+        }
+        2 => {
+            app.human_is_x = !app.human_is_x;
+        }
+        3 => {
+            app.x_engine_idx =
+                ((app.x_engine_idx as isize + delta).rem_euclid(eng_len as isize)) as usize;
+        }
+        4 => {
+            app.o_engine_idx =
+                ((app.o_engine_idx as isize + delta).rem_euclid(eng_len as isize)) as usize;
+        }
+        5 => {
+            let cur = BUDGET_PRESETS
+                .iter()
+                .position(|&b| b >= app.cfg.session.mcts_budget)
+                .unwrap_or(3);
+            let next =
+                (cur as isize + delta).clamp(0, (BUDGET_PRESETS.len() - 1) as isize) as usize;
+            app.cfg.session.mcts_budget = BUDGET_PRESETS[next];
+        }
+        6 => {
+            let next = (app.cfg.session.minimax_depth as isize + delta).clamp(1, 8) as i32;
+            app.cfg.session.minimax_depth = next;
+        }
+        7 => {
+            let cur_val = if !app.cfg.engine.multithreaded {
+                -1
+            } else {
+                app.cfg.engine.workers
+            };
+            let idx = WORKER_PRESETS
+                .iter()
+                .position(|&w| w == cur_val)
+                .unwrap_or(0);
+            let next = (idx as isize + delta).rem_euclid(WORKER_PRESETS.len() as isize) as usize;
+            let val = WORKER_PRESETS[next];
+            if val < 0 {
+                app.cfg.engine.multithreaded = false;
+            } else {
+                app.cfg.engine.multithreaded = true;
+                app.cfg.engine.workers = val;
+            }
+        }
+        8 => {
+            app.assistant_enabled = !app.assistant_enabled;
+        }
+        9 => {
+            app.rewind_mode = app.rewind_mode.toggle();
+            app.cfg.session.rewind_continue = app.rewind_mode.as_str().to_string();
+        }
+        10 => {
+            app.theme = if delta >= 0 {
+                app.theme.next()
+            } else {
+                app.theme.next().next()
+            };
+            app.cfg.session.theme = app.theme.as_str().to_string();
+        }
+        _ => {}
+    }
+}
+
+fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Char('Q') => return true,
+        KeyCode::Esc => {
+            app.screen = Screen::Menu;
+            app.ai_thinking = false;
+            app.gen = app.gen.wrapping_add(1);
+            app.status_is_error = false;
+            app.status_line = String::from("已返回主選單 · Enter 開始新對局 · S 儲存 config.toml");
+        }
+        KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('W') => app.move_cursor(-1, 0),
+        KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('S') => app.move_cursor(1, 0),
+        KeyCode::Left | KeyCode::Char('a') => app.move_cursor(0, -1),
+        KeyCode::Right | KeyCode::Char('d') | KeyCode::Char('D') => app.move_cursor(0, 1),
+        KeyCode::Char(' ') | KeyCode::Enter => {
+            try_human_move(app, tx_req, app.cursor_rc);
+        }
+        KeyCode::Char(c @ '1'..='9') => {
+            let idx = (c as u8 - b'1') as usize;
+            if let Some(item) = app.analysis.items.get(idx).cloned() {
+                app.highlight_move = Some(item.mv);
+                app.cursor_rc = item.mv.to_global_rc();
+                app.status_is_error = false;
+                app.status_line = format!(
+                    "推薦 #{}: {} ({:.0}%) · {}",
+                    idx + 1,
+                    item.mv.label(),
+                    item.pct,
+                    item.reason
+                );
+            }
+        }
+        KeyCode::Char('[') => {
+            app.step_history(app.step_idx.saturating_sub(1));
+            trigger_analysis(app, tx_req);
+        }
+        KeyCode::Char(']') => {
+            app.step_history(app.step_idx + 1);
+            trigger_analysis(app, tx_req);
+        }
+        KeyCode::Home => {
+            app.step_history(0);
+            trigger_analysis(app, tx_req);
+        }
+        KeyCode::End => {
+            app.step_history(app.history.len().saturating_sub(1));
+            trigger_analysis(app, tx_req);
+        }
+        KeyCode::Char('b') | KeyCode::Char('B') => {
+            app.undo_turn();
+            trigger_analysis(app, tx_req);
+        }
+        KeyCode::Char('p') | KeyCode::Char('P') => {
+            if app.play_mode == PlayMode::CvC {
+                app.cvc_paused = !app.cvc_paused;
+                app.status_is_error = false;
+                app.status_line = if app.cvc_paused {
+                    String::from("CvC 已暫停（按 P 繼續）")
+                } else {
+                    String::from("CvC 繼續對弈")
+                };
+            }
+        }
+        KeyCode::Char('r') | KeyCode::Char('R') => {
+            app.toggle_reveal_all();
+        }
+        KeyCode::Char('A') | KeyCode::Tab => {
+            app.assistant_enabled = !app.assistant_enabled;
+            trigger_analysis(app, tx_req);
+        }
+        KeyCode::Char('t') | KeyCode::Char('T') => {
+            app.theme = app.theme.next();
+            app.cfg.session.theme = app.theme.as_str().to_string();
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') => {
+            start_game(app, tx_req);
+        }
+        _ => {}
+    }
+    false
+}
+
+fn handle_mouse(
+    app: &mut AppState,
+    tx_req: &Sender<WorkerReq>,
+    me: MouseEvent,
+    hitbox: Option<BoardHitbox>,
+) {
+    if let MouseEventKind::Down(MouseButton::Left) = me.kind {
+        if let Some(hb) = hitbox {
+            if let Some((r, c)) = hb.hit(me.column, me.row) {
+                app.cursor_rc = (r, c);
+                if app.is_human_turn() {
+                    try_human_move(app, tx_req, (r, c));
+                }
+            }
+        }
+    }
+}
+
+fn try_human_move(app: &mut AppState, tx_req: &Sender<WorkerReq>, rc: (usize, usize)) {
+    if app.current_snapshot().is_over() {
+        app.status_is_error = true;
+        app.status_line = String::from("對局已結束，按 N 開新局");
+        return;
+    }
+    if !app.is_human_turn() {
+        app.status_is_error = false;
+        app.status_line = if app.play_mode == PlayMode::CvC {
+            String::from("CvC 模式由 AI 對弈（按 P 暫停 / 繼續）")
+        } else {
+            String::from("AI 正在思考中，請稍候...")
+        };
+        return;
+    }
+    let mv = MovePos::from_global_rc(app.board_kind, rc.0, rc.1);
+    let mover = format!("{} (玩家)", app.current_snapshot().current_char());
+    match app.play_move(mv, mover) {
+        Ok(()) => {
+            app.last_move_note.clear();
+            trigger_analysis(app, tx_req);
+        }
+        Err(reason) => {
+            app.status_is_error = true;
+            app.status_line = format!("無法落子（{}）：{reason}", mv.label());
+        }
+    }
+}

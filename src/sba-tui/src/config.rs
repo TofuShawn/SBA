@@ -1,0 +1,194 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reads and updates `config.toml` (honouring `$SBA_CONFIG`) so the Rust TUI
+//! shares settings seamlessly with the Qt desktop frontend and C engines.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineConfig {
+    pub rollout_heuristic: bool,
+    pub c_rollout_pattern: bool,
+    pub tree_reuse: bool,
+    pub dynamic_uct: bool,
+    pub opening_book: bool,
+    pub micro_tablebase: bool,
+    pub use_lmr: bool,
+    pub use_killers: bool,
+    pub use_aspiration: bool,
+    pub use_eval_ordering: bool,
+    pub pro_time_ms: i64,
+    pub symmetry: bool,
+    pub multithreaded: bool,
+    pub uct_c: f64,
+    pub rave_k: i64,
+    pub tt_max: i64,
+    pub workers: i64,
+    pub assistant_sims: u32,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            rollout_heuristic: true,
+            c_rollout_pattern: false,
+            tree_reuse: true,
+            dynamic_uct: true,
+            opening_book: true,
+            micro_tablebase: true,
+            use_lmr: true,
+            use_killers: true,
+            use_aspiration: true,
+            use_eval_ordering: true,
+            pro_time_ms: 8000,
+            symmetry: true,
+            multithreaded: false,
+            uct_c: 1.4,
+            rave_k: 150,
+            tt_max: 300_000,
+            workers: 0,
+            assistant_sims: 2000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionConfig {
+    pub mcts_budget: u32,
+    pub minimax_depth: i32,
+    pub theme: String,
+    pub rewind_continue: String,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            mcts_budget: 800,
+            minimax_depth: 4,
+            theme: String::from("DARK"),
+            rewind_continue: String::from("replay"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub engine: EngineConfig,
+    pub session: SessionConfig,
+}
+
+impl AppConfig {
+    pub fn resolve_path() -> PathBuf {
+        if let Ok(custom) = std::env::var("SBA_CONFIG") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        PathBuf::from("config.toml")
+    }
+
+    pub fn load() -> (Self, PathBuf) {
+        let path = Self::resolve_path();
+        let cfg = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| toml::from_str::<AppConfig>(&raw).ok())
+            .unwrap_or_default();
+        (cfg, path)
+    }
+
+    /// Update the editable keys in `config.toml` while preserving any extra
+    /// tables such as `[engine.opening_book_ultimate]`.
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        let mut root: toml::Value = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| raw.parse::<toml::Value>().ok())
+            .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
+
+        let Some(top) = root.as_table_mut() else {
+            return Err(String::from("config.toml root is not a TOML table"));
+        };
+
+        let eng = top
+            .entry("engine")
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+        if let Some(t) = eng.as_table_mut() {
+            t.insert(
+                String::from("multithreaded"),
+                toml::Value::Boolean(self.engine.multithreaded),
+            );
+            t.insert(
+                String::from("workers"),
+                toml::Value::Integer(self.engine.workers),
+            );
+            t.insert(
+                String::from("tree_reuse"),
+                toml::Value::Boolean(self.engine.tree_reuse),
+            );
+            t.insert(
+                String::from("opening_book"),
+                toml::Value::Boolean(self.engine.opening_book),
+            );
+            t.insert(
+                String::from("assistant_sims"),
+                toml::Value::Integer(self.engine.assistant_sims as i64),
+            );
+        }
+
+        let sess = top
+            .entry("session")
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+        if let Some(t) = sess.as_table_mut() {
+            t.insert(
+                String::from("mcts_budget"),
+                toml::Value::Integer(self.session.mcts_budget as i64),
+            );
+            t.insert(
+                String::from("minimax_depth"),
+                toml::Value::Integer(self.session.minimax_depth as i64),
+            );
+            t.insert(
+                String::from("theme"),
+                toml::Value::String(self.session.theme.clone()),
+            );
+            t.insert(
+                String::from("rewind_continue"),
+                toml::Value::String(self.session.rewind_continue.clone()),
+            );
+        }
+
+        let out = toml::to_string_pretty(&root).map_err(|e| format!("toml encode: {e}"))?;
+        std::fs::write(path, out).map_err(|e| format!("write {}: {e}", path.display()))
+    }
+
+    /// Build the `opts` JSON object expected by `sba_engine::engine::handle_request`.
+    pub fn c_opts_json(&self) -> Value {
+        json!({
+            "uct_c": self.engine.uct_c,
+            "dynamic_uct": self.engine.dynamic_uct,
+            "rollout_heuristic": self.engine.rollout_heuristic,
+            "use_pattern": self.engine.c_rollout_pattern,
+            "symmetry": self.engine.symmetry,
+            "micro_tablebase": self.engine.micro_tablebase,
+        })
+    }
+
+    /// Build the `pro` JSON object expected by `sba_engine::engine::handle_request`.
+    pub fn pro_opts_json(&self) -> Value {
+        json!({
+            "use_lmr": self.engine.use_lmr,
+            "use_killers": self.engine.use_killers,
+            "use_aspiration": self.engine.use_aspiration,
+            "use_eval_ordering": self.engine.use_eval_ordering,
+            "tt_max": self.engine.tt_max,
+            "micro_tablebase": self.engine.micro_tablebase,
+            "time_limit_ms": self.engine.pro_time_ms,
+        })
+    }
+}

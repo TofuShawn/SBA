@@ -148,6 +148,7 @@ CHECK_STEPS = (
     "report",
     "clippy",
     "clippy-core",
+    "clippy-tui",
     "test-rust",
     "test",
     "self-test",
@@ -168,7 +169,7 @@ def task_check(_args):
 
 TASKS = {
     "build": ("compile every native (C DLL + Rust cdylib + sba-core bench)", task_build),
-    "check": ("run all 11 pre-commit gates in order (fail-fast)", task_check),
+    "check": ("run all 12 pre-commit gates in order (fail-fast)", task_check),
     "clean": ("delete bin/ (every compiled artifact lives there)", task_clean),
     "test": (
         "pytest suite (args forwarded: dev.py test tests/test_ai.py -q)",
@@ -211,6 +212,10 @@ TASKS = {
     "clippy-core": (
         "cargo clippy -D warnings on sba-core (CI Linux gate, default wgpu+vulkan)",
         lambda a: crate_task("sba-core", ["clippy", "--release", "--", "-D", "warnings"]),
+    ),
+    "clippy-tui": (
+        "cargo clippy -D warnings on sba-tui (Rust TUI, CI Linux gate)",
+        lambda a: crate_task("sba-tui", ["clippy", "--", "-D", "warnings", *a]),
     ),
     "cgate": ("C warnings gate (-Wall -Wextra -Werror, mirrors CI)", lambda a: wsl_gcc_check()),
     "report": (

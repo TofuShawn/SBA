@@ -36,7 +36,7 @@ flags so you do not have to maintain separate command lines.
 | Task | Description |
 |---|---|
 | `build` | Compile `bin/sba_engine.dll`/`.so` (C), `bin/sba_game.dll`/`.so` (Rust state), and `sba-core` binaries |
-| `check` | Run all 10 pre-commit gates in order (`lint` → `self-test`, fail-fast) |
+| `check` | Run all 12 pre-commit gates in order (`lint` → `self-test`, fail-fast) |
 | `clean` | Remove `bin/` build artifacts |
 | `test` | Run `pytest tests -q` (forwards extra arguments) |
 | `self-test` | Run headless CLI smoke check (`sba.py --self-test`) |
@@ -47,14 +47,16 @@ flags so you do not have to maintain separate command lines.
 | `mypy` | Type-check FFI boundary modules (`src/engines/native.py`, `src/az/rustbridge.py`) |
 | `clippy` | Run `cargo clippy -D warnings` on `sba_game` |
 | `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` + native Vulkan features) |
+| `clippy-tui` | Run `cargo clippy -D warnings` on `sba-tui` (the native Rust terminal UI crate) |
 | `cgate` | Check all five C files with `-std=c11 -Wall -Wextra -Werror` |
 | `report` | Check every `docs/*_Technical_Report.html` (scores, citations, figure numbering, verbatim code blocks) — the same gates CI and Release run |
 | `complexity` | Print warn-only `C901` (`src/ui/`) and >50-line function report (`src/`) |
 | `coverage` | Run `pytest --cov` (minimum 65% configured in `pyproject.toml`) |
 
 Before committing, run `python dev.py check` (which executes `lint`, `format`,
-`fmt`, `mypy`, `cgate`, `report`, `clippy`, `clippy-core`, `test-rust`, `test`,
-and `self-test` in order and stops on the first failure). `clippy-core` compiles
+`fmt`, `mypy`, `cgate`, `report`, `clippy`, `clippy-core`, `clippy-tui`,
+`test-rust`, `test`, and `self-test` in order and stops on the first failure).
+`clippy-core` compiles
 the default `wgpu` + native Vulkan features without needing a GPU, and `test-rust` already
 switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,

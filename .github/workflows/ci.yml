@@ -201,6 +201,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy -p sba-core -- -D warnings
 
+      - name: Clippy (sba-tui)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p sba-tui -- -D warnings
+
       - name: Rust tests (sba-core, cpu backend)
         if: runner.os == 'Linux'
         run: cargo test -p sba-core --no-default-features --features cpu
