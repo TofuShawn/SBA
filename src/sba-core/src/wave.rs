@@ -25,6 +25,27 @@ pub const DEFAULT_BATCH_SIZE: usize = 256;
 /// onto untouched priors instead of re-queueing the same leaf.
 pub const VIRTUAL_LOSS: f32 = 2.0;
 
+/// Default KataGo/Leela-style First Play Urgency (FPU) reduction on `[-1, 1]`
+/// value heads. Unvisited children start at
+/// `(parent_q - fpu_reduction * visited_prior.sqrt()).max(-1.0)` plus the PUCT
+/// prior bonus, so search follows policy priors from visit #1 instead of
+/// sweeping every low-prior move in legal-index order.
+pub const DEFAULT_FPU_REDUCTION: f32 = 0.25;
+
+/// Sentinel for [`SearchLimits::fpu_reduction`] that restores legacy
+/// `f32::INFINITY` unvisited selection (used by `tests/test_wave_golden.py`
+/// via `SBA_PUCT_LEGACY_FPU=1`).
+pub const FPU_LEGACY_INFINITY: f32 = -1.0;
+
+/// Resolve the active FPU reduction from `SBA_PUCT_LEGACY_FPU` (`1`/`true`
+/// selects [`FPU_LEGACY_INFINITY`]; unset or `0` uses [`DEFAULT_FPU_REDUCTION`]).
+pub fn default_fpu_reduction() -> f32 {
+    match std::env::var("SBA_PUCT_LEGACY_FPU") {
+        Ok(v) if v == "1" || v.eq_ignore_ascii_case("true") => FPU_LEGACY_INFINITY,
+        _ => DEFAULT_FPU_REDUCTION,
+    }
+}
+
 /// Per-game search knobs. `batch_size` mirrors python's `mcts_search(batch_size=...)`:
 /// 0/1 = serial (settled stats per selection), >1 = leaf-parallel wave mode with
 /// [`DEFAULT_BATCH_SIZE`] (256) as python's default.
@@ -33,6 +54,7 @@ pub struct SearchLimits {
     pub c_puct: f32,
     pub dirichlet_eps: f32,
     pub batch_size: usize,
+    pub fpu_reduction: f32,
 }
 
 /// Virtual loss along a leaf->root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
@@ -75,7 +97,7 @@ fn search_wave(
         let wave_id = tree.next_wave_stamp();
         batch.clear();
         while iterations < limits.sims && batch.len() < limits.batch_size {
-            let leaf = tree.descend(limits.c_puct);
+            let leaf = tree.descend(limits.c_puct, limits.fpu_reduction);
             let leaf_node = &tree.nodes[leaf as usize];
             let terminal = leaf_node.state.is_over();
             // python :373-374: stop collecting once an unexpanded leaf would queue twice
@@ -128,6 +150,7 @@ pub struct ChildStat {
 pub struct SearchCache {
     tree: Tree,
     c_puct: f32,
+    fpu_reduction: f32,
 }
 
 fn estimated_tree_cap(sims: u32) -> usize {
@@ -136,7 +159,10 @@ fn estimated_tree_cap(sims: u32) -> usize {
 
 impl SearchCache {
     fn prepare(&self, start: SbaGame, limits: &SearchLimits) -> Tree {
-        if limits.dirichlet_eps == 0.0 && (self.c_puct - limits.c_puct).abs() < 1e-6 {
+        if limits.dirichlet_eps == 0.0
+            && (self.c_puct - limits.c_puct).abs() < 1e-6
+            && (self.fpu_reduction - limits.fpu_reduction).abs() < 1e-6
+        {
             if let Some(subroot) = self.tree.find_descendant(start, 2) {
                 return self.tree.compact(subroot);
             }
@@ -211,6 +237,7 @@ pub fn search_position_cached(
     let next_cache = SearchCache {
         tree,
         c_puct: limits.c_puct,
+        fpu_reduction: limits.fpu_reduction,
     };
     Ok((stats, value, next_cache))
 }
@@ -294,6 +321,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 256,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
         let (counts, z) = search_position(SbaGame::fresh(), &mut probe, &limits, &mut rng).unwrap();
@@ -319,6 +347,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 256,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(2);
         let (counts, _z) =
@@ -358,6 +387,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 256,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(4);
         let mut tree = Tree::new(SbaGame::fresh());
@@ -403,6 +433,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 256,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         let mut tree = Tree::new(g);
         search_wave(&mut tree, &mut probe, &limits, &mut rng).unwrap();
@@ -428,6 +459,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 256,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(9);
         let g0 = SbaGame::fresh();

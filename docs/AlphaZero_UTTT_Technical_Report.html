@@ -1007,7 +1007,7 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 38–94 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 60–116 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
   <pre><code class="language-python">/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
 fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32) {
     while cur != NO_NODE {
@@ -1048,7 +1048,7 @@ fn search_wave(
         let wave_id = tree.next_wave_stamp();
         batch.clear();
         while iterations &lt; limits.sims &amp;&amp; batch.len() &lt; limits.batch_size {
-            let leaf = tree.descend(limits.c_puct);
+            let leaf = tree.descend(limits.c_puct, limits.fpu_reduction);
             let leaf_node = &amp;tree.nodes[leaf as usize];
             let terminal = leaf_node.state.is_over();
             // python :373-374: stop collecting once an unexpanded leaf would queue twice
@@ -1069,7 +1069,7 @@ fn search_wave(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 95–114 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 117–136 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
   <pre><code class="language-python">        // ---- ONE batched evaluate, then real backprop + expansion each ----
         if !batch.is_empty() {
             let planes: Vec&lt;[f32; 324]&gt; = batch

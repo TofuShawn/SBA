@@ -235,18 +235,50 @@ impl Tree {
         self.next_wave_id
     }
 
-    /// PUCT over real+virtual stats; unvisited children are INFINITY, ties go to
-    /// the FIRST child to match the reference scan (`max_by` would pick the last).
-    fn best_child_id(&self, id: u32, c_puct: f32) -> u32 {
+    /// PUCT over real+virtual stats.
+    ///
+    /// When `fpu_reduction >= 0.0`, unvisited children use KataGo/Leela-style
+    /// FPU reduction (`(parent_q - fpu_reduction * visited_prior.sqrt()).max(-1.0)`)
+    /// plus `c_puct * prior * sqrt_parent`, so PUCT follows policy priors from
+    /// visit #1 and avoids sweeping low-prior moves.
+    ///
+    /// When `fpu_reduction < 0.0` (`FPU_LEGACY_INFINITY`), unvisited children
+    /// return `f32::INFINITY` with first-child tie-breaking, matching the frozen
+    /// `wave_golden` reference.
+    fn best_child_id(&self, id: u32, c_puct: f32, fpu_reduction: f32) -> u32 {
         let parent = &self.nodes[id as usize];
         let sqrt_parent = (parent.visits + parent.v_visits).sqrt();
         let start = parent.first_child as usize;
         let count = parent.child_count as usize;
+        let children = &self.nodes[start..start + count];
+
+        let fpu_q = if fpu_reduction >= 0.0 {
+            // Use real parent Q (excluding virtual loss) so in-flight wave
+            // selections never inflate the parent baseline.
+            let parent_q = if parent.visits > 0.0 {
+                parent.wins / parent.visits
+            } else {
+                0.0
+            };
+            let visited_prior: f32 = children
+                .iter()
+                .filter(|c| c.visits + c.v_visits > 0.0)
+                .map(|c| c.prior)
+                .sum();
+            (parent_q - fpu_reduction * visited_prior.sqrt()).max(-1.0)
+        } else {
+            f32::INFINITY
+        };
+
         let (mut best_offset, mut best_val) = (0usize, f32::NEG_INFINITY);
-        for (i, c) in self.nodes[start..start + count].iter().enumerate() {
+        for (i, c) in children.iter().enumerate() {
             let visits = c.visits + c.v_visits;
             let uct = if visits == 0.0 {
-                f32::INFINITY
+                if fpu_reduction >= 0.0 {
+                    fpu_q + c_puct * c.prior * sqrt_parent
+                } else {
+                    f32::INFINITY
+                }
             } else {
                 -(c.wins + c.v_wins) / visits + c_puct * c.prior * sqrt_parent / (1.0 + visits)
             };
@@ -259,10 +291,10 @@ impl Tree {
     }
 
     /// Descend greedily under PUCT until reaching an unexpanded or terminal leaf.
-    pub(crate) fn descend(&self, c_puct: f32) -> u32 {
+    pub(crate) fn descend(&self, c_puct: f32, fpu_reduction: f32) -> u32 {
         let mut cur = self.root;
         while self.nodes[cur as usize].child_count > 0 {
-            cur = self.best_child_id(cur, c_puct);
+            cur = self.best_child_id(cur, c_puct, fpu_reduction);
         }
         cur
     }
@@ -406,7 +438,7 @@ pub(crate) fn search_once(
     limits: &SearchLimits,
     rng: &mut dyn RngCore,
 ) -> Result<(), String> {
-    let leaf = tree.descend(limits.c_puct);
+    let leaf = tree.descend(limits.c_puct, limits.fpu_reduction);
     let leaf_state = tree.nodes[leaf as usize].state;
 
     if leaf_state.is_over() {
@@ -428,7 +460,7 @@ pub(crate) fn search_once(
 mod tests {
     use super::*;
     use crate::runner::fixtures::{pol, Probed, Scripted};
-    use crate::wave::search_position;
+    use crate::wave::{search_position, DEFAULT_FPU_REDUCTION, FPU_LEGACY_INFINITY};
     use rand::SeedableRng;
     use sba_game::{O_WINS, X_WINS};
     use std::cell::RefCell;
@@ -454,7 +486,7 @@ mod tests {
         let best = d
             .iter()
             .enumerate()
-            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .max_by(|a, b| a.1.total_cmp(b.1))
             .unwrap()
             .0;
         assert_eq!(best, 40);
@@ -481,6 +513,9 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.25,
             batch_size: 1, // search_once is the serial leaf evaluation
+            // legacy INFINITY unvisited PUCT: the test pins the k=0, k=1
+            // expansion order that the prior renormalization assertions read
+            fpu_reduction: FPU_LEGACY_INFINITY,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(5);
         let probs = softmax81(&pol(&[])); // uniform logits -> 1/81 each
@@ -527,6 +562,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.25,
             batch_size: 1,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(11);
         let mut tree = Tree::new(g);
@@ -542,6 +578,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 1,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         expand_with_priors(
             &mut tree_no_noise,
@@ -564,6 +601,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 1,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(3);
         let (counts, _z) =
@@ -591,5 +629,75 @@ mod tests {
         let p1 = priors.iter().find(|&&(k, _)| k == 1).unwrap().1;
         let p2 = priors.iter().find(|&&(k, _)| k == 2).unwrap().1;
         assert!(p1 > p2);
+    }
+
+    #[test]
+    fn fpu_reduction_prefers_high_prior_and_deepens_before_low_prior() {
+        let mut skewed = [0.0f32; 81];
+        skewed[40] = 6.0; // ~98% softmax prior on move 40
+        let mut eval = Scripted {
+            replies: RefCell::new(vec![
+                (pol(&[]), -0.5), // depth-2 response favors root (+0.5)
+                (pol(&[]), -0.5),
+                (skewed, 0.2), // root expansion
+            ]),
+        };
+        let limits = SearchLimits {
+            sims: 3,
+            c_puct: 1.5,
+            dirichlet_eps: 0.0,
+            batch_size: 1,
+            fpu_reduction: DEFAULT_FPU_REDUCTION,
+        };
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let (counts, _) = search_position(SbaGame::fresh(), &mut eval, &limits, &mut rng).unwrap();
+        let v40 = counts
+            .iter()
+            .find(|(m, _)| *m == 40)
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0);
+        let v0 = counts
+            .iter()
+            .find(|(m, _)| *m == 0)
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0);
+        assert_eq!(
+            v40, 2.0,
+            "FPU reduction should pick and deepen the high-prior move first"
+        );
+        assert_eq!(
+            v0, 0.0,
+            "low-prior move 0 should not steal visits before high-prior deepens"
+        );
+    }
+
+    #[test]
+    fn legacy_fpu_infinity_sweeps_in_legal_order() {
+        let mut skewed = [0.0f32; 81];
+        skewed[40] = 6.0;
+        let mut eval = Scripted {
+            replies: RefCell::new(vec![(pol(&[]), 0.0), (pol(&[]), 0.0), (skewed, 0.2)]),
+        };
+        let limits = SearchLimits {
+            sims: 3,
+            c_puct: 1.5,
+            dirichlet_eps: 0.0,
+            batch_size: 1,
+            fpu_reduction: FPU_LEGACY_INFINITY,
+        };
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let (counts, _) = search_position(SbaGame::fresh(), &mut eval, &limits, &mut rng).unwrap();
+        let v0 = counts
+            .iter()
+            .find(|(m, _)| *m == 0)
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0);
+        let v1 = counts
+            .iter()
+            .find(|(m, _)| *m == 1)
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0);
+        assert_eq!(v0, 1.0);
+        assert_eq!(v1, 1.0);
     }
 }

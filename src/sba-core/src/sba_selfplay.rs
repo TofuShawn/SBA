@@ -247,6 +247,7 @@ fn main() {
         // batch_size (BATCH_SIZE = 256) — the wave mode IS the training
         // semantics, so play_game gets it as-is
         batch_size: search::DEFAULT_BATCH_SIZE,
+        fpu_reduction: search::default_fpu_reduction(),
     };
     run_threads(
         &args,

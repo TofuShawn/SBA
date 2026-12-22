@@ -111,15 +111,15 @@ def test_rust_search_matches_golden_battery(tmp_path):
         want = counts[idx].astype(np.int64)
         assert int(want.sum()) == meta["sims"] - 1, f"pos {idx}: corrupt golden visit sum"
         moves_arg = ";".join(f"{c // 9},{c % 9}" for c in hist)
-        # The goldens were frozen from the fp32 reference path; force the
-        # exact fp32 Vulkan kernels (D79) so cooperative-matrix rounding
-        # (~1e-4) cannot drift the value tolerance on capable GPUs.
+        # The goldens were frozen from the fp32 reference path with legacy
+        # f32::INFINITY unvisited PUCT; force both flags so cooperative-matrix
+        # rounding (D79) and FPU reduction do not drift the frozen counts.
         proc = subprocess.run(
             [EXE, "search", "--weights", weights, "--moves", moves_arg, *sims_args],
             capture_output=True,
             text=True,
             timeout=SPAWN_TIMEOUT,
-            env={**os.environ, "SBA_VK_FP32_CONV": "1"},
+            env={**os.environ, "SBA_VK_FP32_CONV": "1", "SBA_PUCT_LEGACY_FPU": "1"},
         )
         if proc.returncode != 0:
             bad.append((idx, f"exe rc={proc.returncode}: {proc.stderr[-200:]!r}"))

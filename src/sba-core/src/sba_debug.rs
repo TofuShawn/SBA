@@ -204,6 +204,7 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
         c_puct: 1.5,
         dirichlet_eps: 0.0, // no prior noise: the search is fully deterministic
         batch_size,
+        fpu_reduction: search::default_fpu_reduction(),
     };
     let mut rng = rand::rngs::StdRng::seed_from_u64(0); // unused at eps 0.0
     let (counts, value) = search::search_position(game, &mut eval, &limits, &mut rng)
@@ -420,6 +421,7 @@ fn handle_serve_request(
                 c_puct,
                 dirichlet_eps: 0.0,
                 batch_size,
+                fpu_reduction: search::default_fpu_reduction(),
             };
             let mut rng = rand::rngs::StdRng::seed_from_u64(0);
             let (stats, value, effective_budget) = if tree_reuse {

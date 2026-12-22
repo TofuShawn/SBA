@@ -346,6 +346,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 1, // serial mode
+            fpu_reduction: crate::wave::DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
         // We need replies popped in LIFO order; push them reversed.
@@ -373,6 +374,7 @@ mod tests {
                 c_puct: 1.5,
                 dirichlet_eps: 0.0,
                 batch_size: 1, // serial mode: the adapted determinism pin
+                fpu_reduction: crate::wave::DEFAULT_FPU_REDUCTION,
             };
             let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
             play_game(SbaGame::fresh(), &mut e, &limits, 1.0, &mut rng)
