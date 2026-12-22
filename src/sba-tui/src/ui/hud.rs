@@ -3,22 +3,24 @@
 
 //! Header bar, right-side telemetry HUD (win-rate sparkline, AI Assistant top
 //! moves, move history), and bottom shortcut legend.
+//! Pure ASCII symbols (zero East Asian Ambiguous-width characters) so Windows
+//! `conhost.exe` stays 100% glitch-free.
 
 use crate::state::AppState;
 use crate::theme::Palette;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Sparkline};
+use ratatui::widgets::{Paragraph, Sparkline};
 use ratatui::Frame;
 
 pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
     let snap = app.current_snapshot();
     let turn_span = if snap.is_over() {
         let txt = match snap.result_code() {
-            1 => " 終局：X 勝 ",
-            2 => " 終局：O 勝 ",
-            _ => " 終局：和局 ",
+            1 => " 終局: X 勝 ",
+            2 => " 終局: O 勝 ",
+            _ => " 終局: 和局 ",
         };
         Span::styled(
             txt,
@@ -31,13 +33,13 @@ pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
         let side = snap.current_side();
         let col = if side == 0 { pal.x_color } else { pal.o_color };
         let think = if app.ai_thinking {
-            "（思考中...）"
+            " (思考中...)"
         } else {
             ""
         };
         Span::styled(
             format!(
-                " 輪到 {} · {} {think}",
+                " 輪到 {} | {}{think}",
                 snap.current_char(),
                 app.engine_name_for_side(side)
             ),
@@ -51,26 +53,21 @@ pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
             Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("{} · {} ", app.board_kind.label(), app.play_mode.label()),
+            format!("{} | {} ", app.board_kind.label(), app.play_mode.label()),
             Style::default().fg(pal.muted),
         ),
-        Span::raw("│ "),
+        Span::styled("| ", Style::default().fg(pal.border)),
         turn_span,
     ];
     if !app.last_move_note.is_empty() {
-        spans.push(Span::raw("  │  "));
+        spans.push(Span::styled(" | ", Style::default().fg(pal.border)));
         spans.push(Span::styled(
             app.last_move_note.clone(),
             Style::default().fg(pal.muted),
         ));
     }
 
-    let hdr = Paragraph::new(Line::from(spans)).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(pal.border))
-            .style(Style::default().bg(pal.panel)),
-    );
+    let hdr = Paragraph::new(Line::from(spans)).block(pal.plain_block(false));
     frame.render_widget(hdr, area);
 }
 
@@ -86,7 +83,7 @@ pub fn draw_sidebar(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette)
 
     // 1. Win-rate gauge & sparkline
     let (xr, dr, or) = app.analysis.rates;
-    let rate_title = format!(" 勝率曲線 · X {xr:.0}% / D {dr:.0}% / O {or:.0}% ");
+    let rate_title = format!(" 勝率曲線 | X {xr:.0}% / D {dr:.0}% / O {or:.0}% ");
     let spark_data: Vec<u64> = app
         .history
         .iter()
@@ -94,23 +91,17 @@ pub fn draw_sidebar(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette)
         .filter_map(|e| e.x_win_pct.map(|p| p.clamp(0.0, 100.0).round() as u64))
         .collect();
     let spark = Sparkline::default()
-        .block(
-            Block::default()
-                .title(rate_title)
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(pal.border))
-                .style(Style::default().bg(pal.panel)),
-        )
+        .block(pal.panel_block(rate_title, false))
         .data(spark_data)
         .max(100)
         .style(Style::default().fg(pal.accent));
     frame.render_widget(spark, chunks[0]);
 
-    // 2. AI Assistant Top Moves (1..5)
+    // 2. AI Assistant Top Moves (1..7)
     let mut assist_lines = Vec::new();
     if !app.assistant_enabled {
         assist_lines.push(Line::from(Span::styled(
-            "助手已關閉（按 A 開啟）",
+            "助手已關閉 (按 Shift+A / Tab 開啟)",
             Style::default().fg(pal.muted),
         )));
     } else if app.analysis.loading && app.analysis.items.is_empty() {
@@ -126,7 +117,8 @@ pub fn draw_sidebar(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette)
     } else {
         for (idx, it) in app.analysis.items.iter().take(7).enumerate() {
             let bar_n = ((it.pct / 100.0) * 8.0).round().clamp(0.0, 8.0) as usize;
-            let bar: String = "█".repeat(bar_n) + &"░".repeat(8 - bar_n);
+            let bar_filled = "#".repeat(bar_n);
+            let bar_empty = ".".repeat(8 - bar_n);
             let is_hl = app.highlight_move == Some(it.mv);
             let num_style = if is_hl {
                 Style::default()
@@ -139,24 +131,18 @@ pub fn draw_sidebar(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette)
             assist_lines.push(Line::from(vec![
                 Span::styled(format!("{} ", idx + 1), num_style),
                 Span::styled(
-                    format!("{:<9}", it.mv.label()),
+                    format!("{:<10}", it.mv.label()),
                     Style::default().fg(pal.ink),
                 ),
-                Span::styled(
-                    format!("{bar} {:>4.0}% ", it.pct),
-                    Style::default().fg(pal.ok),
-                ),
+                Span::styled(bar_filled, Style::default().fg(pal.ok)),
+                Span::styled(bar_empty, Style::default().fg(pal.border)),
+                Span::styled(format!(" {:>3.0}% ", it.pct), Style::default().fg(pal.ok)),
                 Span::styled(it.reason.clone(), Style::default().fg(pal.muted)),
             ]));
         }
     }
-    let assist = Paragraph::new(assist_lines).block(
-        Block::default()
-            .title(" AI 助手推薦（按 1-9 高亮） ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(pal.border))
-            .style(Style::default().bg(pal.panel)),
-    );
+    let assist =
+        Paragraph::new(assist_lines).block(pal.panel_block(" AI 助手推薦 (按 1-9 高亮) ", false));
     frame.render_widget(assist, chunks[1]);
 
     // 3. Move history list (last visible rows)
@@ -189,18 +175,13 @@ pub fn draw_sidebar(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette)
             style,
         )));
     }
-    let hist = Paragraph::new(hist_lines).block(
-        Block::default()
-            .title(format!(
-                " 棋譜（{}/{} · {}） ",
-                app.step_idx,
-                total.saturating_sub(1),
-                app.rewind_mode.as_str()
-            ))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(pal.border))
-            .style(Style::default().bg(pal.panel)),
+    let hist_title = format!(
+        " 棋譜 ({}/{} | {}) ",
+        app.step_idx,
+        total.saturating_sub(1),
+        app.rewind_mode.as_str()
     );
+    let hist = Paragraph::new(hist_lines).block(pal.panel_block(hist_title, false));
     frame.render_widget(hist, chunks[2]);
 }
 
@@ -213,7 +194,7 @@ pub fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
     let lines = vec![
         Line::from(Span::styled(app.status_line.clone(), st_style)),
         Line::from(Span::styled(
-            "WASD/方向鍵 移動 │ Space 落子 │ 1-9 提示 │ [/] 棋譜 │ B 悔棋 │ R 翻開遮罩 │ P 暫停 │ N 新局 │ Esc 選單 │ Q 離開",
+            "WASD/方向鍵 移動 | Space 落子 | 1-9 提示 | [/] 棋譜 | B 悔棋 | R 翻開遮罩 | P 暫停 | N 新局 | Esc 選單 | Q 離開",
             Style::default().fg(pal.muted),
         )),
     ];

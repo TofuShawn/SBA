@@ -29,8 +29,8 @@ pub enum BoardKind {
 impl BoardKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ultimate => "Ultimate 9×9",
-            Self::Normal => "Normal 3×3",
+            Self::Ultimate => "Ultimate 9x9",
+            Self::Normal => "Normal 3x3",
         }
     }
 
@@ -121,7 +121,7 @@ impl MovePos {
     pub fn label(self) -> String {
         match self {
             Self::Normal(i) => format!("({},{})", i / 3, i % 3),
-            Self::Ultimate(m, i) => format!("B{}·({},{})", m + 1, i / 3, i % 3),
+            Self::Ultimate(m, i) => format!("B{} ({},{})", m + 1, i / 3, i % 3),
         }
     }
 
@@ -446,7 +446,7 @@ impl AppState {
         self.last_move_note.clear();
         self.status_is_error = false;
         self.status_line = format!(
-            "新對局開始 · {} · {}",
+            "新對局開始 | {} | {}",
             self.board_kind.label(),
             self.play_mode.label()
         );
@@ -493,7 +493,7 @@ impl AppState {
             };
         } else {
             self.status_line = format!(
-                "第 {} 手 {} → 輪到 {}",
+                "第 {} 手 {} -> 輪到 {}",
                 self.step_idx,
                 mv.label(),
                 self.current_snapshot().current_char()

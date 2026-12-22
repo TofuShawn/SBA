@@ -80,8 +80,13 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> 
     let _ = tx_req.send(WorkerReq::ProbeAz);
 
     let mut last_hitbox: Option<BoardHitbox> = None;
+    let mut prev_screen = app.screen;
 
     loop {
+        if app.screen != prev_screen {
+            terminal.clear()?;
+            prev_screen = app.screen;
+        }
         // 1. Drain completed background worker responses
         while let Ok(resp) = rx_resp.try_recv() {
             handle_worker_resp(&mut app, &tx_req, resp);
@@ -163,7 +168,7 @@ fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: Work
                         app.current_snapshot().current_char(),
                         app.engine_name_for_side(side)
                     );
-                    app.last_move_note = format!("{note} · {elapsed_ms:.0} ms");
+                    app.last_move_note = format!("{note} | {elapsed_ms:.0} ms");
                     if let Err(err) = app.play_move(m, mover) {
                         app.status_is_error = true;
                         app.status_line = format!("落子失敗：{err}");
@@ -382,7 +387,7 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
             app.ai_thinking = false;
             app.gen = app.gen.wrapping_add(1);
             app.status_is_error = false;
-            app.status_line = String::from("已返回主選單 · Enter 開始新對局 · S 儲存 config.toml");
+            app.status_line = String::from("已返回主選單 | Enter 開始新對局 | S 儲存 config.toml");
         }
         KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('W') => app.move_cursor(-1, 0),
         KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('S') => app.move_cursor(1, 0),
@@ -398,7 +403,7 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
                 app.cursor_rc = item.mv.to_global_rc();
                 app.status_is_error = false;
                 app.status_line = format!(
-                    "推薦 #{}: {} ({:.0}%) · {}",
+                    "推薦 #{}: {} ({:.0}%) | {}",
                     idx + 1,
                     item.mv.label(),
                     item.pct,

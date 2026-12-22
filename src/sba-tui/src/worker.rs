@@ -128,7 +128,7 @@ fn run_engine_move(
     if ai_type == "AlphaZero" {
         let GameSnapshot::Ultimate(u) = snapshot else {
             return (
-                Err(String::from("AlphaZero 僅支援 Ultimate 9×9")),
+                Err(String::from("AlphaZero 僅支援 Ultimate 9x9")),
                 String::from("AlphaZero"),
             );
         };
@@ -139,14 +139,14 @@ fn run_engine_move(
             }
         }
         let srv = az.as_mut().expect("just initialized");
-        let label = format!("AlphaZero · {}", srv.info.backend);
+        let label = format!("AlphaZero | {}", srv.info.backend);
         return match srv.search(u, cfg.session.mcts_budget, cfg.engine.tree_reuse) {
             Ok((Some(code), _val)) => {
                 let m = (code / 9) as usize;
                 let i = (code % 9) as usize;
                 (
                     Ok(MovePos::Ultimate(m, i)),
-                    format!("{label} · {} sims", cfg.session.mcts_budget),
+                    format!("{label} | {} sims", cfg.session.mcts_budget),
                 )
             }
             Ok((None, _)) => (Err(String::from("無合法落子")), label),
@@ -207,7 +207,7 @@ fn run_engine_move(
     let note = v
         .get("note")
         .and_then(Value::as_str)
-        .map(|s| format!("{ai_type} · {s}"))
+        .map(|s| format!("{ai_type} | {s}"))
         .unwrap_or_else(|| ai_type.to_string());
     match parse_move_json(snapshot, v.get("move")) {
         Some(mv) => (Ok(mv), note),

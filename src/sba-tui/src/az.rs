@@ -24,12 +24,12 @@ impl AzRuntimeInfo {
         let mode = if self.coopmat { "fp16 CoopMat" } else { "fp32" };
         if self.backend.eq_ignore_ascii_case("vulkan") {
             format!(
-                "Vulkan · {} · {}ch×{}b · {mode}",
+                "Vulkan | {} | {}chx{}b | {mode}",
                 self.device, self.channels, self.blocks
             )
         } else {
             format!(
-                "{} · {} · {}ch×{}b",
+                "{} | {} | {}chx{}b",
                 self.backend, self.device, self.channels, self.blocks
             )
         }
