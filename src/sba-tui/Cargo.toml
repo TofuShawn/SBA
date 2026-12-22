@@ -21,4 +21,4 @@ sba-engine = { path = "../sba-engine" }
 sba_game = { path = "../sba-game" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1.2"
