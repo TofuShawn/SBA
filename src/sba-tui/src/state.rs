@@ -348,6 +348,7 @@ pub struct AppState {
     pub failed_turn: Option<(u64, usize)>,
     pub cvc_paused: bool,
     pub cvc_auto: bool,
+    pub history_paused: bool,
     pub next_ai_due: Option<Instant>,
     pub gen: u64,
     pub status_line: String,
@@ -392,6 +393,7 @@ impl AppState {
             failed_turn: None,
             cvc_paused: false,
             cvc_auto: true,
+            history_paused: false,
             next_ai_due: None,
             gen: 1,
             status_line: String::from("方向鍵 / WASD 移動，Enter 開始對局，S 儲存 config.toml"),
@@ -480,6 +482,7 @@ impl AppState {
         self.analysis = AnalysisState::default();
         self.ai_thinking = false;
         self.cvc_paused = false;
+        self.history_paused = false;
         self.next_ai_due = None;
         self.gen = self.gen.wrapping_add(1);
         self.last_move_note.clear();
@@ -505,6 +508,7 @@ impl AppState {
             self.cursor_rc = mv.to_global_rc();
             self.gen = self.gen.wrapping_add(1);
             self.ai_thinking = false;
+            self.history_paused = false;
             self.status_is_error = false;
             if self.current_snapshot().is_over() {
                 self.status_line = match self.current_snapshot().result_code() {
@@ -533,6 +537,7 @@ impl AppState {
         self.cursor_rc = mv.to_global_rc();
         self.gen = self.gen.wrapping_add(1);
         self.ai_thinking = false;
+        self.history_paused = false;
         self.status_is_error = false;
         if self.current_snapshot().is_over() {
             self.status_line = match self.current_snapshot().result_code() {
@@ -559,6 +564,7 @@ impl AppState {
         self.step_idx = clamped;
         self.highlight_move = None;
         self.ai_thinking = false;
+        self.history_paused = self.play_mode == PlayMode::PvC && self.is_rewound();
         self.gen = self.gen.wrapping_add(1);
         // D90: place cursor on the next recorded move when rewound
         if let Some(next_mv) = self
@@ -583,8 +589,8 @@ impl AppState {
         if self.step_idx == 0 {
             return;
         }
-        let back = if self.play_mode == PlayMode::PvC && self.step_idx >= 2 && self.is_human_turn()
-        {
+        let side_is_human = self.is_side_human(self.current_snapshot().current_side());
+        let back = if self.play_mode == PlayMode::PvC && self.step_idx >= 2 && side_is_human {
             2
         } else {
             1

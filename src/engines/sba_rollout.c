@@ -262,16 +262,11 @@ int32_t sba_rollout_bb(const SbaBB *bb_in, int32_t player, int32_t active,
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
 
-    int32_t cur = (player == 1) ? 0 : (player == 2 ? 1 : -1);
+    if (player != 1 && player != 2) return -2;
+    int32_t cur = (player == 1) ? 0 : 1;
     for (;;) {
         uint16_t macros = sba_bb_active_macros(&b, active);
-        int32_t pick;
-        if (cur >= 0) {
-            pick = bb_select_heuristic(&b, macros, cur, &rng);
-        } else {
-            pick = bb_pick_legal_nth(&b, macros, 0);
-            cur = 0;
-        }
+        int32_t pick = bb_select_heuristic(&b, macros, cur, &rng);
         if (pick < 0) return 3;
 
         int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
@@ -287,6 +282,7 @@ int32_t sba_rollout_pattern_bb(const SbaBB *bb_in, int32_t player,
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
 
+    if (player != 1 && player != 2) return -2;
     int32_t cur = (player == 2) ? 1 : 0;
     for (;;) {
         uint16_t macros = sba_bb_active_macros(&b, active);
@@ -313,6 +309,7 @@ int32_t sba_rollout_trace_bb(const SbaBB *bb_in, int32_t player, int32_t active,
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
 
+    if (player != 1 && player != 2) return -2;
     int32_t cur = (player == 2) ? 1 : 0;
     int32_t n_out = 0;
 
@@ -338,8 +335,10 @@ int32_t sba_rollout_trace_bb(const SbaBB *bb_in, int32_t player, int32_t active,
         }
         if (pick < 0) break;
 
-        if (out_moves && n_out < 256) out_moves[n_out] = pick;
-        n_out++;
+        if (n_out < 256) {
+            if (out_moves) out_moves[n_out] = pick;
+            n_out++;
+        }
 
         int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
         if (done) {
@@ -359,6 +358,7 @@ int32_t sba_rollout_random_bb(const SbaBB *bb_in, int32_t player,
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
 
+    if (player != 1 && player != 2) return -2;
     int32_t cur = (player == 2) ? 1 : 0;
     for (;;) {
         uint16_t macros = sba_bb_active_macros(&b, active);

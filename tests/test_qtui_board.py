@@ -188,6 +188,9 @@ def test_stale_analysis_result_resets_busy_and_drains_pending(monkeypatch):
         triggered = []
         monkeypatch.setattr(gp, "trigger_analysis", lambda: triggered.append(True))
         gp.on_analysis_done([], (0.5, 0.0, 0.5), gen=1, step=0, gid=1)
+        # busy/pending are released when the worker thread finishes, even if
+        # its result was stale
+        gp._on_analysis_finished()
         assert gp.analysis_busy is False
         assert gp.analysis_pending is False
         assert triggered == [True]

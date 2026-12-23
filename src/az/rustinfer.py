@@ -94,9 +94,8 @@ def probe_runtime(weights_path, exe=None, timeout=_READY_TIMEOUT):
     Returns ``(True, None)`` when the server prints its ready banner and
     exits cleanly on EOF, or ``(False, reason)`` with the cleaned stderr tail
     (e.g. a Vulkan loader/driver failure). Results are cached per
-    (exe, weights) file signature. A spawn OSError (placeholder file that is
-    not a real executable) is reported as unknown success so diagnostics do
-    not invent a failure for a test stub.
+    (exe, weights) file signature. A spawn OSError (e.g. missing execute
+    permission or corrupt binary) is reported as ``(False, reason)``.
     """
     exe = exe or find_exe()
     sig = (exe, _probe_sig(exe), _probe_sig(weights_path))
@@ -125,8 +124,8 @@ def _probe_runtime(exe, weights_path, timeout):
         )
     except subprocess.TimeoutExpired:
         return (False, f"sba_debug did not initialize within {timeout:.0f}s"), None
-    except OSError:
-        return (True, None), None
+    except OSError as exc:
+        return (False, f"sba_debug failed to start: {exc}"), None
     banner = _parse_banner(done.stdout) if done.returncode == 0 else None
     if done.returncode == 0 and (
         banner is not None or '"type":"ready"' in (done.stdout or "").replace(" ", "")
@@ -348,25 +347,26 @@ class RustInferClient:
         return {(int(k) // 9, int(k) % 9): float(p) for k, p in raw if float(p) > 0.0}
 
     def close(self):
-        self._closed = True
-        proc = self.proc
-        if proc.stdin is not None:
-            with contextlib.suppress(OSError, ValueError):
-                proc.stdin.close()
-        if proc.poll() is None:
-            with contextlib.suppress(OSError):
-                proc.terminate()
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(OSError):
-                    proc.kill()
-                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                    proc.wait(timeout=1.0)
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None:
+        with self._lock:
+            self._closed = True
+            proc = self.proc
+            if proc.stdin is not None:
                 with contextlib.suppress(OSError, ValueError):
-                    pipe.close()
+                    proc.stdin.close()
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        proc.wait(timeout=1.0)
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        pipe.close()
         self._reader.join(timeout=1.0)
         self._drainer.join(timeout=1.0)
 

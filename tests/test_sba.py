@@ -510,6 +510,7 @@ def test_alphazero_report_surfaces_rust_vulkan_failure(monkeypatch, tmp_path):
 
 
 def test_alphazero_report_is_none_with_rust_exe_and_safetensors(monkeypatch, tmp_path):
+    from az import rustinfer
     from session import SBA
 
     monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
@@ -518,6 +519,7 @@ def test_alphazero_report_is_none_with_rust_exe_and_safetensors(monkeypatch, tmp
     exe = tmp_path / "target" / "release" / "sba_debug"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
+    monkeypatch.setattr(rustinfer, "probe_runtime", lambda path, exe=None, timeout=0: (True, None))
     assert SBA.alphazero_report("ultimate") is None
 
 

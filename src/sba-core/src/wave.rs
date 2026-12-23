@@ -86,6 +86,17 @@ fn backprop_wave(tree: &mut Tree, mut cur: u32, value: f32) {
     }
 }
 
+fn rollback_virtual_loss(tree: &mut Tree, leaf: u32) {
+    tree.nodes[leaf as usize].queued_wave = 0;
+    let mut cur = leaf;
+    while cur != NO_NODE {
+        let node = &mut tree.nodes[cur as usize];
+        node.v_visits -= 1.0;
+        node.v_wins -= VIRTUAL_LOSS;
+        cur = node.parent;
+    }
+}
+
 /// Leaf-parallel wave search — mcts_search's batched loop. Per round: select up to
 /// `batch_size` leaves under virtual loss, stop at an already-queued unexpanded leaf,
 /// backprop terminals immediately, then one batched evaluate followed by real backprop
@@ -125,18 +136,35 @@ fn search_wave(
                 .iter()
                 .map(|&id| tree.nodes[id as usize].state.planes())
                 .collect();
-            let replies = eval.evaluate_batch(planes)?;
-            if replies.len() != batch.len() {
-                return Err(format!(
-                    "evaluator returned {} rows for {} leaves (strict zip, python :409)",
-                    replies.len(),
-                    batch.len()
-                ));
-            }
-            for (leaf, (logits, value)) in batch.drain(..).zip(replies) {
+            let replies = match eval.evaluate_batch(planes) {
+                Ok(r) if r.len() == batch.len() => r,
+                Ok(r) => {
+                    let got = r.len();
+                    let want = batch.len();
+                    for leaf in batch.drain(..) {
+                        rollback_virtual_loss(tree, leaf);
+                    }
+                    return Err(format!(
+                        "evaluator returned {got} rows for {want} leaves (strict zip, python :409)"
+                    ));
+                }
+                Err(e) => {
+                    for leaf in batch.drain(..) {
+                        rollback_virtual_loss(tree, leaf);
+                    }
+                    return Err(e);
+                }
+            };
+            let mut iter = batch.drain(..).zip(replies);
+            while let Some((leaf, (logits, value))) = iter.next() {
                 let probs = softmax81(&logits);
                 backprop_wave(tree, leaf, value);
-                expand_with_priors(tree, leaf, &probs, limits, rng)?;
+                if let Err(e) = expand_with_priors(tree, leaf, &probs, limits, rng) {
+                    for (rem_leaf, _) in iter {
+                        rollback_virtual_loss(tree, rem_leaf);
+                    }
+                    return Err(e);
+                }
             }
         }
     }

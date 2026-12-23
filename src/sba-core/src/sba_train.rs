@@ -217,7 +217,15 @@ fn run(args: Args) -> Result<(), String> {
         .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
         .init();
 
-    let batch_size = args.batch_size.max(1).min(n);
+    if !args.lr.is_finite() || args.lr <= 0.0 {
+        return Err(format!("invalid learning rate: {}", args.lr));
+    }
+    if n < 2 {
+        return Err(format!(
+            "dataset has only {n} position(s); BatchNorm requires batch_size >= 2"
+        ));
+    }
+    let batch_size = args.batch_size.max(2).min(n);
     let steps_per_epoch = n / batch_size;
     let total_steps = (args.epochs * steps_per_epoch.max(1)) as f64;
     let mut global_step = 0usize;
@@ -226,7 +234,10 @@ fn run(args: Args) -> Result<(), String> {
 
     let mut b_states = vec![0.0f32; batch_size * 324];
     let mut b_pol = vec![0.0f32; batch_size * 81];
+    let mut b_mask_bias = vec![0.0f32; batch_size * 81];
     let mut b_z = vec![0.0f32; batch_size];
+    const WIN_MASKS: [u16; 8] = [0o007, 0o070, 0o700, 0o111, 0o222, 0o444, 0o124, 0o421];
+    let is_macro_won = |bits: u16| WIN_MASKS.iter().any(|&w| (bits & w) == w);
 
     eprintln!(
         "[sba_train] dataset={n} positions, epochs={}, batch_size={batch_size}, lr={}, augment={}",
@@ -254,6 +265,48 @@ fn run(args: Args) -> Result<(), String> {
                     &mut b_states[bi * 324..(bi + 1) * 324],
                     &mut b_pol[bi * 81..(bi + 1) * 81],
                 );
+                // Derive exact legal-move mask from [4, 9, 9] planes (parity with alphazero.py)
+                let st = &b_states[bi * 324..(bi + 1) * 324];
+                let mut open_macro = [false; 9];
+                let mut has_active = false;
+                for m in 0..9 {
+                    let (mr, mc) = (m / 3, m % 3);
+                    let mut xb = 0u16;
+                    let mut ob = 0u16;
+                    for i in 0..9 {
+                        let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
+                        if st[sp] != 0.0 {
+                            xb |= 1u16 << i;
+                        }
+                        if st[81 + sp] != 0.0 {
+                            ob |= 1u16 << i;
+                        }
+                        if st[3 * 81 + sp] > 0.5 {
+                            has_active = true;
+                        }
+                    }
+                    open_macro[m] = !(is_macro_won(xb) || is_macro_won(ob));
+                }
+                let row_bias = &mut b_mask_bias[bi * 81..(bi + 1) * 81];
+                let mut any_legal = false;
+                for m in 0..9 {
+                    let (mr, mc) = (m / 3, m % 3);
+                    for i in 0..9 {
+                        let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
+                        let empty = st[sp] == 0.0 && st[81 + sp] == 0.0;
+                        let in_active = !has_active || st[3 * 81 + sp] > 0.5;
+                        let legal = empty && open_macro[m] && in_active;
+                        if legal {
+                            any_legal = true;
+                            row_bias[m * 9 + i] = 0.0;
+                        } else {
+                            row_bias[m * 9 + i] = -1.0e9;
+                        }
+                    }
+                }
+                if !any_legal {
+                    row_bias.fill(0.0);
+                }
                 b_z[bi] = ds.z[idx];
             }
 
@@ -265,13 +318,17 @@ fn run(args: Args) -> Result<(), String> {
                 TensorData::new(b_pol.clone(), shape(&[batch_size, 81])),
                 &device,
             );
+            let mask_bias = Tensor::<TrainBackend, 2>::from_data(
+                TensorData::new(b_mask_bias.clone(), shape(&[batch_size, 81])),
+                &device,
+            );
             let target_z = Tensor::<TrainBackend, 1>::from_data(
                 TensorData::new(b_z.clone(), shape(&[batch_size])),
                 &device,
             );
 
             let (pred_p, pred_v) = model.forward(x);
-            let logp = log_softmax(pred_p, 1);
+            let logp = log_softmax(pred_p + mask_bias, 1);
             let loss_p = (target_p * logp).sum_dim(1).mean().neg();
             let diff = pred_v.squeeze::<1>(1) - target_z;
             let loss_v = diff.clone().mul(diff).mean();

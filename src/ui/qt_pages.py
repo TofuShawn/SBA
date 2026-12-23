@@ -1,3 +1,4 @@
+import contextlib
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -41,6 +42,7 @@ from ui.qt_widgets import EndfieldPage, NativeBanner, _deck_button
 # Kept per-process on purpose: a number measured on another GPU/session must
 # not be shown as if it were live.
 _NN_MEASURED = None
+_ORPHAN_THREADS = []
 
 
 def _az_model_status_text(include_engine=True):
@@ -421,7 +423,7 @@ class SettingsPage(EndfieldPage):
 
     # key -> (en label, zh label, widget attr, lo, hi, step)
     SPIN_ROWS = {
-        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 1, 32, 1),
+        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 0, 32, 1),
         "pro_time_ms": (
             "Minimax Pro time cap (ms)",
             "Minimax Pro 每步時限（毫秒）",
@@ -574,9 +576,7 @@ class SettingsPage(EndfieldPage):
             self.nn_engine_label.setText(f"{label}: {engine}")
             self.nn_bench_btn.setEnabled(not busy)
         elif engine is not None:
-            fallback = t(
-                "native worker unavailable, torch fallback", "原生 worker 不可用，退回 torch"
-            )
+            fallback = t("native worker unavailable", "原生 worker 不可用")
             self.nn_engine_label.setText(f"{label}: {engine} · {fallback}")
             self.nn_bench_btn.setEnabled(False)
         else:
@@ -615,6 +615,22 @@ class SettingsPage(EndfieldPage):
     def _on_nn_bench_failed(self, message):
         self.nn_measured_label.setText(t("Measure failed", "量測失敗") + ": " + message)
         self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
+
+    def stop(self):
+        worker = self._nn_bench_worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            if not worker.wait(3000):
+                # Detach from parent QObject so Qt does not abort on teardown
+                # while a blocking native call finishes in the background.
+                with contextlib.suppress(RuntimeError, TypeError):
+                    worker.disconnect()
+                worker.setParent(None)
+                _ORPHAN_THREADS.append(worker)
+                worker.finished.connect(
+                    lambda w=worker: _ORPHAN_THREADS.remove(w) if w in _ORPHAN_THREADS else None
+                )
+        self._nn_bench_worker = None
 
     def _reap_nn_bench(self):
         worker = self.sender()
@@ -748,7 +764,7 @@ class SettingsPage(EndfieldPage):
                     lo,
                     hi,
                     step,
-                    int(cfg_engine(spin_key)),
+                    self._safe_int(cfg_engine(spin_key, lo), lo),
                 )
             )
         return card
@@ -788,15 +804,22 @@ class SettingsPage(EndfieldPage):
         btn_row.addWidget(self.status_lbl)
         return btn_row
 
+    @staticmethod
+    def _safe_int(val, default):
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return default
+
     def refresh_values(self):
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
         self.sync_rewind_combo()
         for key, cb in self._checks.items():
             cb.setChecked(bool(cfg_engine(key, False)))
-        self.workers_spin.setValue(int(cfg_engine("workers", 8)))
-        self.assistant_sims_spin.setValue(int(cfg_engine("assistant_sims", 2000)))
-        self.pro_time_spin.setValue(int(cfg_engine("pro_time_ms", 8000)))
+        self.workers_spin.setValue(self._safe_int(cfg_engine("workers", 8), 8))
+        self.assistant_sims_spin.setValue(self._safe_int(cfg_engine("assistant_sims", 2000), 2000))
+        self.pro_time_spin.setValue(self._safe_int(cfg_engine("pro_time_ms", 8000), 8000))
         self.sync_inference_card()
 
     def _on_save(self):

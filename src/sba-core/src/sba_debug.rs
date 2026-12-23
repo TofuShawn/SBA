@@ -395,6 +395,11 @@ fn handle_serve_request(
                 .and_then(|x| x.as_u64())
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(search::DEFAULT_BATCH_SIZE);
+            if batch_size == 0 || batch_size > 4096 {
+                return Err(format!(
+                    "invalid batch_size: {batch_size} (expected 1..=4096)"
+                ));
+            }
             let min_visit_floor = req
                 .get("min_visit_floor")
                 .and_then(|x| x.as_u64())

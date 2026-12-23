@@ -120,7 +120,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     if (out_tree) *out_tree = NULL;
     if (!cells || !macro || (player != 1 && player != 2)) return NULL;
-    if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return NULL;
+    if (iterations <= 0 || iterations > 10000000) return NULL;
     if (k < 0) k = 0;
 
     SbaBB target_bb;

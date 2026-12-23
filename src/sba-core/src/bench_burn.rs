@@ -96,8 +96,10 @@ fn main() {
                 probs[row * 81 + i] = e;
                 sum += e;
             }
-            for x in &mut probs[row * 81..(row + 1) * 81] {
-                *x /= sum;
+            if sum > 0.0 {
+                for x in &mut probs[row * 81..(row + 1) * 81] {
+                    *x /= sum;
+                }
             }
         }
         let mut pb = Vec::with_capacity(probs.len() * 4);
@@ -161,7 +163,7 @@ fn main() {
             samples.push(s.elapsed().as_secs_f64() * 1000.0);
         }
         let avg = t0.elapsed().as_secs_f64() / 50.0 * 1000.0;
-        samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        samples.sort_by(f64::total_cmp);
         let median = (samples[24] + samples[25]) / 2.0;
         println!("vulkan batch{n} (synced): {avg:.2} ms/batch");
         println!(

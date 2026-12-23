@@ -52,7 +52,7 @@ impl Default for EngineConfig {
             uct_c: 1.4,
             rave_k: 150,
             tt_max: 300_000,
-            workers: 0,
+            workers: 8,
             assistant_sims: 2000,
         }
     }
@@ -90,7 +90,17 @@ impl AppConfig {
         if let Ok(custom) = std::env::var("SBA_CONFIG") {
             let trimmed = custom.trim();
             if !trimmed.is_empty() {
-                return PathBuf::from(trimmed);
+                let candidate = PathBuf::from(trimmed);
+                let has_parent = candidate
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir));
+                if has_parent {
+                    eprintln!(
+                        "[sba-tui] ignoring unsafe SBA_CONFIG path containing '..': {trimmed}"
+                    );
+                } else {
+                    return candidate;
+                }
             }
         }
         PathBuf::from("config.toml")
@@ -98,10 +108,19 @@ impl AppConfig {
 
     pub fn load() -> (Self, PathBuf) {
         let path = Self::resolve_path();
-        let cfg = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| toml::from_str::<AppConfig>(&raw).ok())
-            .unwrap_or_default();
+        let cfg = match std::fs::read_to_string(&path) {
+            Ok(raw) => match toml::from_str::<AppConfig>(&raw) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    eprintln!(
+                        "[sba-tui] failed to parse {}: {e}; using defaults",
+                        path.display()
+                    );
+                    AppConfig::default()
+                }
+            },
+            Err(_) => AppConfig::default(),
+        };
         (cfg, path)
     }
 

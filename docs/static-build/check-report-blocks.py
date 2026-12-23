@@ -77,7 +77,15 @@ def check_block(match: re.Match) -> list[str]:
         (i for i, (g, e) in enumerate(zip(got, expected)) if g != e),
         min(len(got), len(expected)),
     )
-    where = f"（對應檔案第 {ranges[0][0] + k} 行）" if k < len(expected) else ""
+    file_line = None
+    rem = k
+    for lo, hi in ranges:
+        span = hi - lo + 1
+        if rem < span:
+            file_line = lo + rem
+            break
+        rem -= span
+    where = f"（對應檔案第 {file_line} 行）" if file_line is not None else ""
     return [
         f"{bid}: 內文與 {tag} 第 {match.group('ranges').strip()} 行不符"
         f"——區塊第 {k + 1} 行起{where}；區塊 {len(got)} 行、標註區間共 {len(expected)} 行"

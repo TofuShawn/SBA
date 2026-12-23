@@ -108,8 +108,8 @@ pub fn rates_from_stats(stats: &[CRootStat]) -> (f64, f64, f64) {
         let v = s.wins / s.visits;
         let d = (s.draws as f64) / s.visits;
         tot += s.visits;
-        let win_m = v - 0.5 * d;
-        let lose_m = 1.0 - v - 0.5 * d;
+        let win_m = (v - 0.5 * d).max(0.0);
+        let lose_m = (1.0 - v - 0.5 * d).max(0.0);
         if s.mover == 1 {
             tot_x += s.visits * win_m;
             tot_o += s.visits * lose_m;

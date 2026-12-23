@@ -121,7 +121,7 @@ class AnalysisWorker(QThread):
             log.error("Analysis failed: %s", e)
             self.result_ready.emit([], (0.5, 0.0, 0.5))
         # the policy heat is a separate single net forward (no search);
-        # it never fails the analysis — a missing model or a torch error
+        # it never fails the analysis — a missing model or an engine error
         # just means "no heat".
         if self.policy_heat:
             try:
@@ -993,7 +993,12 @@ class GamePage(EndfieldPage):
             and is_ai_turn(self.session)
         ):
             self.cvc_timer.start()
-        elif s["mode"] == "pvc" and not self.game.is_over() and is_ai_turn(self.session):
+        elif (
+            s["mode"] == "pvc"
+            and self.step_idx >= len(s.get("moves", []))
+            and not self.game.is_over()
+            and is_ai_turn(self.session)
+        ):
             self.pvc_timer.start(300)
 
     def _render_history(self):
@@ -1436,19 +1441,20 @@ class GamePage(EndfieldPage):
         self.busy = True
         self.refresh()
         self._ai_started = time.monotonic()
-        trace = {"engine": ai_type}  # pre-filled: the live status shows the
-        # engine name while searching (the impl shell only setdefaults it)
-        self._last_trace = trace
+        # Keep separate UI-thread and worker-thread dicts so the worker never
+        # mutates the dict read by on_ai_progress on the GUI thread.
+        self._last_trace = {"engine": ai_type}
+        worker_trace = {"engine": ai_type}
         worker = AIWorker(
             self.game.clone(),
             ai_type,
             self.session["mcts"],
             self.session.get("minimax_depth", 3),
-            trace=trace,
+            trace=worker_trace,
         )
         gen = self.gen
         worker.progress.connect(lambda info, g=gen: self.on_ai_progress(info, g))
-        worker.move_ready.connect(lambda move, g=gen: self.on_ai_done(move, g))
+        worker.move_ready.connect(lambda move, g=gen, wt=worker_trace: self.on_ai_done(move, g, wt))
         worker.move_failed.connect(lambda msg, g=gen: self.on_ai_failed(msg, g))
         worker.finished.connect(self._reap_sender)
         self.workers.append(worker)
@@ -1478,10 +1484,12 @@ class GamePage(EndfieldPage):
         self.think_lbl.setText(_thinking_done_text(trace, elapsed))
         self.think_lbl.setVisible(True)
 
-    def on_ai_done(self, move, gen=None):
+    def on_ai_done(self, move, gen=None, trace=None):
         if self._time_loss or (gen is not None and gen != self.gen):
             return  # position changed or timed out while thinking: drop it
         self.busy = False
+        if trace is not None:
+            self._last_trace = dict(trace)
         self._show_thinking_trace()
         self.apply_move(move)
 
@@ -1629,12 +1637,18 @@ class GamePage(EndfieldPage):
         worker.heat_ready.connect(
             lambda heat, g=gen, st=step, gi=gid: self.on_heat_ready(heat, g, st, gi)
         )
+        worker.finished.connect(self._on_analysis_finished)
         worker.finished.connect(self._reap_sender)
         self.workers.append(worker)
         worker.start()
 
-    def on_analysis_done(self, items, rates, gen, step, gid):
+    def _on_analysis_finished(self):
         self.analysis_busy = False
+        if self.analysis_pending:
+            self.analysis_pending = False
+            self.trigger_analysis()
+
+    def on_analysis_done(self, items, rates, gen, step, gid):
         self._set_scanning(False)
         if gid == self.game_id and gen == self.gen:
             s = self.session or {}
@@ -1644,9 +1658,6 @@ class GamePage(EndfieldPage):
                 self._render_history()
             if self.session.get("assistant_enabled", True):
                 self.render_analysis(items, rates)
-        if self.analysis_pending:
-            self.analysis_pending = False
-            self.trigger_analysis()
 
     def on_heat_ready(self, heat, gen, step, gid):
         """Apply the AZ policy heat only when the analysed position is still

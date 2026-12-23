@@ -102,7 +102,13 @@ impl Game {
                     .get("board")
                     .and_then(|x| x.as_str())
                     .ok_or_else(|| String::from("normal game needs a string 'board'"))?;
-                let current = u8::try_from(field_u64(v, "current")?).unwrap_or(0);
+                let raw_cur = field_u64(v, "current")?;
+                if raw_cur > 1 {
+                    return Err(format!(
+                        "invalid 'current' player: {raw_cur} (expected 0 or 1)"
+                    ));
+                }
+                let current = raw_cur as u8;
                 Ok(Game::Normal(Normal::from_board_str(board, current)?))
             }
             other => Err(format!("unknown game kind '{other}'")),

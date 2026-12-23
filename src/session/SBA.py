@@ -806,20 +806,10 @@ def bench(
                     file=sys.stderr,
                 )
                 return 2
-            if game_type == "normal" and name in (
-                "MCTS",
-                "MCTS+RAVE",
-                "MCTS+GRAVE",
-                "MCTS+Hybrid",
-                "MCTS+MCPS",
-                "UBFM",
-                "Descent",
-                "Flat MCTS",
-            ):
+            if game_type == "normal" and name in _NORMAL_EXCLUDED:
                 print(
-                    f"{name!r} has no Normal backend (the C kernels serialize"
-                    " Ultimate layouts only) — pick Minimax/Minimax Pro/Solver/"
-                    "Basic/Random, or --game-type ultimate",
+                    f"{name!r} has no Normal backend — pick Minimax/Minimax Pro/Solver/"
+                    "Basic/Random, or omit --normal for Ultimate",
                     file=sys.stderr,
                 )
                 return 2
@@ -850,8 +840,10 @@ def bench(
                 aw += 1
             elif r == "D":
                 dw += 1
-            else:
+            elif (r == O and a_first) or (r == X and not a_first):
                 bw += 1
+            else:
+                raise RuntimeError(f"Match aborted without terminal result: {r!r}")
             played += 1
             if on_progress:
                 on_progress(
@@ -1009,6 +1001,7 @@ def main(argv=None):
                 ai_a=_flag_arg("--ai-a", args),
                 ai_b=_flag_arg("--ai-b", args),
                 depth=_flag_value("--depth", 4, args),
+                seed=_flag_value("--seed", 12345, args),
             )
         )
     # When session/SBA.py is the entry script it is '__main__'; register it

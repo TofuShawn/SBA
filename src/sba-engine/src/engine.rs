@@ -136,7 +136,7 @@ fn parse_pro(v: Option<&Value>) -> CProOpts {
         }
     }
     if let Some(n) = x.get("tt_max").and_then(Value::as_i64) {
-        o.tt_max = n as i32;
+        o.tt_max = n.clamp(0, i32::MAX as i64) as i32;
     }
     o
 }
@@ -146,7 +146,8 @@ fn parse_pro_time(v: Option<&Value>) -> (CProOpts, i32) {
     let ms = v
         .and_then(|x| x.get("time_limit_ms"))
         .and_then(Value::as_i64)
-        .unwrap_or(8000) as i32;
+        .unwrap_or(8000)
+        .clamp(0, i32::MAX as i64) as i32;
     (pro, ms)
 }
 
@@ -230,8 +231,8 @@ fn worker_budget(budget: u32, threads: usize, idx: usize) -> i32 {
     let t = threads as u32;
     let base = budget / t;
     let rem = budget % t;
-    let iters = base + u32::from((idx as u32) < rem);
-    iters.max(100) as i32
+    let iters = i64::from(base) + i64::from((idx as u32) < rem);
+    iters.clamp(100, MAX_C_ITERS) as i32
 }
 
 fn merge_root_stats(merged: &mut Vec<CRootStat>, stats: Vec<CRootStat>) {
@@ -681,13 +682,22 @@ fn apply_hooks(
                     }
                 })
                 .unwrap_or(0.0);
+            let share = picked
+                .map(|p| {
+                    if root_visits > 0.0 {
+                        p.visits / root_visits
+                    } else {
+                        1.0
+                    }
+                })
+                .unwrap_or(1.0);
             resp.insert(
                 String::from("progress"),
                 json!({
                     "it": budget,
                     "iterations": budget,
                     "best_text": mv.text(),
-                    "share": 1.0,
+                    "share": share,
                     "wr": wr,
                 }),
             );
@@ -1073,7 +1083,13 @@ fn handle_tablebase_value(v: &Value) -> Result<Value, String> {
         .get("board")
         .and_then(Value::as_str)
         .ok_or("missing 'board'")?;
-    let current = v.get("current").and_then(Value::as_u64).unwrap_or(0) as u8;
+    let raw_cur = v.get("current").and_then(Value::as_u64).unwrap_or(0);
+    if raw_cur > 1 {
+        return Err(format!(
+            "invalid 'current' player: {raw_cur} (expected 0 or 1)"
+        ));
+    }
+    let current = raw_cur as u8;
     let n = Normal::from_board_str(board, current)?;
     let val = tablebase::global().value_of(&n.cells);
     Ok(json!({ "ok": true, "value": val, "reachable": val.is_some() }))

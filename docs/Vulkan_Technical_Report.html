@@ -1012,7 +1012,7 @@ footer {
     </table>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1458–1472 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1542–1556 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
   <pre><code>    <span class="code-kw">fn</span> choose_fast_variant(&amp;<span class="code-kw">self</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
         <span class="code-kw">let</span> small_tile = n &lt;= <span class="code-num">16</span>;
         <span class="code-kw">match</span> (<span class="code-kw">self</span>.pipelines.fast_large, <span class="code-kw">self</span>.pipelines.fast_small) {
@@ -1074,50 +1074,60 @@ footer {
     desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
 }</code></pre>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 940–983 行 — forward_with：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
-  <pre><code>    <span class="code-kw">fn</span> forward_with&lt;F: <span class="code-ty">FnOnce</span>(&amp;<span class="code-kw">mut</span> [<span class="code-ty">f32</span>])&gt;(
-        &amp;<span class="code-kw">mut</span> <span class="code-kw">self</span>,
-        n: <span class="code-ty">usize</span>,
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 977–1030 行 — forward_with：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <pre><code>    fn forward_with&lt;F: FnOnce(&amp;mut [f32])&gt;(
+        &amp;mut self,
+        n: usize,
         fill: F,
-    ) -&gt; <span class="code-ty">Result</span>&lt;(<span class="code-ty">Vec</span>&lt;<span class="code-ty">f32</span>&gt;, <span class="code-ty">Vec</span>&lt;<span class="code-ty">f32</span>&gt;), <span class="code-ty">String</span>&gt; {
-        <span class="code-kw">if</span> n == <span class="code-num">0</span> {
-            <span class="code-kw">return</span> <span class="code-ty">Ok</span>((<span class="code-ty">Vec</span>::new(), <span class="code-ty">Vec</span>::new()));
+    ) -&gt; Result&lt;(Vec&lt;f32&gt;, Vec&lt;f32&gt;), String&gt; {
+        if n == 0 {
+            return Ok((Vec::new(), Vec::new()));
         }
-        <span class="code-kw">if</span> n &gt; <span class="code-kw">self</span>.runtime.capacity {
-            <span class="code-kw">self</span>.grow(n)?;
+        let in_len = n
+            .checked_mul(324)
+            .ok_or_else(|| format!("batch size {n} overflows input element count"))?;
+        let out_logits_len = n
+            .checked_mul(81)
+            .ok_or_else(|| format!("batch size {n} overflows policy element count"))?;
+        let out_total_len = n
+            .checked_mul(82)
+            .ok_or_else(|| format!("batch size {n} overflows output element count"))?;
+        let _ = u32::try_from(out_logits_len)
+            .map_err(|_| format!("batch size {n} exceeds u32 element index range"))?;
+        if n &gt; self.runtime.capacity {
+            self.grow(n)?;
         }
-        <span class="code-kw">let</span> in_len = n * <span class="code-num">324</span>;
-        <span class="code-kw">unsafe</span> {
-            <span class="code-kw">let</span> in_buf = <span class="code-kw">if</span> <span class="code-kw">self</span>.runtime.direct_in {
-                &amp;<span class="code-kw">self</span>.runtime.bufs.input
-            } <span class="code-kw">else</span> {
-                &amp;<span class="code-kw">self</span>.runtime.staging_in
+        unsafe {
+            let in_buf = if self.runtime.direct_in {
+                &amp;self.runtime.bufs.input
+            } else {
+                &amp;self.runtime.staging_in
             };
-            <span class="code-kw">let</span> ptr = in_buf.map_ptr <span class="code-kw">as</span> *<span class="code-kw">mut</span> <span class="code-ty">f32</span>;
-            <span class="code-kw">if</span> ptr.is_null() {
-                <span class="code-kw">return</span> <span class="code-ty">Err</span>(<span class="code-ty">String</span>::from(<span class="code-cm">"input buffer is not mapped"</span>));
+            let ptr = in_buf.map_ptr as *mut f32;
+            if ptr.is_null() {
+                return Err(String::from("input buffer is not mapped"));
             }
-            <span class="code-kw">let</span> dst = std::slice::from_raw_parts_mut(ptr, in_len);
+            let dst = std::slice::from_raw_parts_mut(ptr, in_len);
             fill(dst);
         }
-        <span class="code-kw">self</span>.record_and_submit(n)?;
-        <span class="code-kw">let</span> <span class="code-kw">mut</span> logits = vec![<span class="code-num">0</span>.0<span class="code-ty">f32</span>; n * <span class="code-num">81</span>];
-        <span class="code-kw">let</span> <span class="code-kw">mut</span> values = vec![<span class="code-num">0</span>.0<span class="code-ty">f32</span>; n];
-        <span class="code-kw">unsafe</span> {
-            <span class="code-kw">let</span> out_buf = <span class="code-kw">if</span> <span class="code-kw">self</span>.runtime.direct_out {
-                &amp;<span class="code-kw">self</span>.runtime.bufs.out
-            } <span class="code-kw">else</span> {
-                &amp;<span class="code-kw">self</span>.runtime.staging_out
+        self.record_and_submit(n)?;
+        let mut logits = vec![0.0f32; out_logits_len];
+        let mut values = vec![0.0f32; n];
+        unsafe {
+            let out_buf = if self.runtime.direct_out {
+                &amp;self.runtime.bufs.out
+            } else {
+                &amp;self.runtime.staging_out
             };
-            <span class="code-kw">let</span> ptr = out_buf.map_ptr <span class="code-kw">as</span> *const <span class="code-ty">f32</span>;
-            <span class="code-kw">if</span> ptr.is_null() {
-                <span class="code-kw">return</span> <span class="code-ty">Err</span>(<span class="code-ty">String</span>::from(<span class="code-cm">"output buffer is not mapped"</span>));
+            let ptr = out_buf.map_ptr as *const f32;
+            if ptr.is_null() {
+                return Err(String::from("output buffer is not mapped"));
             }
-            <span class="code-kw">let</span> src = std::slice::from_raw_parts(ptr, n * <span class="code-num">82</span>);
-            logits.copy_from_slice(&amp;src[..n * <span class="code-num">81</span>]);
-            values.copy_from_slice(&amp;src[n * <span class="code-num">81</span>..]);
+            let src = std::slice::from_raw_parts(ptr, out_total_len);
+            logits.copy_from_slice(&amp;src[..out_logits_len]);
+            values.copy_from_slice(&amp;src[out_logits_len..]);
         }
-        <span class="code-ty">Ok</span>((logits, values))
+        Ok((logits, values))
     }</code></pre>
 
   <div class="chart-wrap">

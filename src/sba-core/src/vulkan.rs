@@ -478,13 +478,16 @@ pub struct VulkanNet {
     cmd_pool: vk::CommandPool,
     cmd_buf: vk::CommandBuffer,
     fence: vk::Fence,
-    query_pool: vk::QueryPool,
+    query_pool: Option<vk::QueryPool>,
     query_count: u32,
     timestamp_period: f32,
+    timestamp_supported: bool,
     profile_enabled: bool,
     profile_ms: Vec<(String, f64)>,
     op_names: Vec<String>,
     mem_props: vk::PhysicalDeviceMemoryProperties,
+    max_storage_buffer_range: u64,
+    max_compute_work_group_count: [u32; 3],
     weights_buf: GpuBuffer,
     weights_f16_buf: GpuBuffer,
     plan: PackedPlan,
@@ -533,7 +536,14 @@ impl VulkanNet {
 
     /// Enable per-dispatch GPU timestamp capture (benchmark diagnostics).
     pub fn set_profile(&mut self, on: bool) {
-        self.profile_enabled = on;
+        if on && (!self.timestamp_supported || self.query_pool.is_none()) {
+            eprintln!(
+                "[sba-core/vulkan] compute queue does not support timestamp queries (timestamp_valid_bits == 0); profiling disabled"
+            );
+            self.profile_enabled = false;
+        } else {
+            self.profile_enabled = on;
+        }
     }
 
     /// Per-dispatch timings from the most recent profiled forward (ms).
@@ -570,7 +580,7 @@ impl VulkanNet {
         if phys_devs.is_empty() {
             return Err(String::from("no Vulkan physical devices"));
         }
-        let mut chosen: Option<(vk::PhysicalDevice, u32, String, bool)> = None;
+        let mut chosen: Option<(vk::PhysicalDevice, u32, String, bool, bool)> = None;
         for pd in phys_devs {
             let props = instance.get_physical_device_properties(pd);
             let qf = instance.get_physical_device_queue_family_properties(pd);
@@ -580,18 +590,21 @@ impl VulkanNet {
             else {
                 continue;
             };
+            let ts_supported = qf[qidx].timestamp_valid_bits != 0;
             let name = CStr::from_ptr(props.device_name.as_ptr())
                 .to_string_lossy()
                 .into_owned();
             let discrete = props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
             if chosen.as_ref().map(|c| !c.3 && discrete).unwrap_or(true) {
-                chosen = Some((pd, qidx as u32, name, discrete));
+                chosen = Some((pd, qidx as u32, name, discrete, ts_supported));
             }
         }
-        let (physical_device, queue_family, device_name, _) =
+        let (physical_device, queue_family, device_name, _, timestamp_supported) =
             chosen.ok_or_else(|| String::from("no Vulkan device with a compute queue"))?;
         let device_props = instance.get_physical_device_properties(physical_device);
         let timestamp_period = device_props.limits.timestamp_period;
+        let max_storage_buffer_range = device_props.limits.max_storage_buffer_range as u64;
+        let max_compute_work_group_count = device_props.limits.max_compute_work_group_count;
 
         let priority = [1.0f32];
         let qci = vk::DeviceQueueCreateInfo {
@@ -674,17 +687,22 @@ impl VulkanNet {
             .map_err(|e| format!("vkCreateFence failed: {e:?}"))?;
         guard.fence = Some(fence);
         let query_count = plan.ops.len() as u32 + 1;
-        let query_pool = device
-            .create_query_pool(
-                &vk::QueryPoolCreateInfo {
-                    query_type: vk::QueryType::TIMESTAMP,
-                    query_count,
-                    ..Default::default()
-                },
-                None,
-            )
-            .map_err(|e| format!("vkCreateQueryPool failed: {e:?}"))?;
-        guard.query_pool = Some(query_pool);
+        let query_pool = if timestamp_supported {
+            let qp = device
+                .create_query_pool(
+                    &vk::QueryPoolCreateInfo {
+                        query_type: vk::QueryType::TIMESTAMP,
+                        query_count,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .map_err(|e| format!("vkCreateQueryPool failed: {e:?}"))?;
+            guard.query_pool = Some(qp);
+            Some(qp)
+        } else {
+            None
+        };
 
         // Descriptor set layout: 0 src, 1 dst, 2 residual, 3 weights (f32),
         // 4 f16 weights (cooperative-matrix conv only; other shaders ignore it).
@@ -743,16 +761,31 @@ impl VulkanNet {
                 },
                 None,
             )
-            .or_else(|_| {
+            .or_else(|e| {
+                eprintln!(
+                    "[sba-core/vulkan] pipeline cache load failed ({}): {e:?}; retrying empty",
+                    cache_path.display()
+                );
                 // Retry with an empty cache if the on-disk file was corrupt so
                 // save_pipeline_cache can cleanly overwrite it afterward.
                 device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
             })
-            .unwrap_or(vk::PipelineCache::null());
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "[sba-core/vulkan] vkCreatePipelineCache failed: {e:?}; continuing uncached"
+                );
+                vk::PipelineCache::null()
+            });
         if pipeline_cache != vk::PipelineCache::null() {
             guard.pipeline_cache = Some(pipeline_cache);
         }
 
+        let max_invocations = device_props.limits.max_compute_work_group_invocations;
+        if max_invocations < 256 {
+            return Err(format!(
+                "Vulkan device maxComputeWorkGroupInvocations ({max_invocations}) < 256 required by pack_input shader"
+            ));
+        }
         let fast = plan.channels == 128;
         let pack = create_pipeline(device, layout, pipeline_cache, PACK_SPV)?;
         guard.pipelines.push(pack);
@@ -869,6 +902,7 @@ impl VulkanNet {
             guard.weights_f16_buf.as_ref().unwrap().buffer,
             guard.weights_f16_buf.as_ref().unwrap().size,
             init_cap,
+            max_storage_buffer_range,
         )?;
         guard.runtime = Some(runtime);
 
@@ -904,10 +938,13 @@ impl VulkanNet {
             query_pool,
             query_count,
             timestamp_period,
+            timestamp_supported,
             profile_enabled: false,
             profile_ms: Vec::new(),
             op_names,
             mem_props,
+            max_storage_buffer_range,
+            max_compute_work_group_count,
             weights_buf,
             weights_f16_buf,
             plan,
@@ -945,10 +982,20 @@ impl VulkanNet {
         if n == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
+        let in_len = n
+            .checked_mul(324)
+            .ok_or_else(|| format!("batch size {n} overflows input element count"))?;
+        let out_logits_len = n
+            .checked_mul(81)
+            .ok_or_else(|| format!("batch size {n} overflows policy element count"))?;
+        let out_total_len = n
+            .checked_mul(82)
+            .ok_or_else(|| format!("batch size {n} overflows output element count"))?;
+        let _ = u32::try_from(out_logits_len)
+            .map_err(|_| format!("batch size {n} exceeds u32 element index range"))?;
         if n > self.runtime.capacity {
             self.grow(n)?;
         }
-        let in_len = n * 324;
         unsafe {
             let in_buf = if self.runtime.direct_in {
                 &self.runtime.bufs.input
@@ -963,7 +1010,7 @@ impl VulkanNet {
             fill(dst);
         }
         self.record_and_submit(n)?;
-        let mut logits = vec![0.0f32; n * 81];
+        let mut logits = vec![0.0f32; out_logits_len];
         let mut values = vec![0.0f32; n];
         unsafe {
             let out_buf = if self.runtime.direct_out {
@@ -975,15 +1022,18 @@ impl VulkanNet {
             if ptr.is_null() {
                 return Err(String::from("output buffer is not mapped"));
             }
-            let src = std::slice::from_raw_parts(ptr, n * 82);
-            logits.copy_from_slice(&src[..n * 81]);
-            values.copy_from_slice(&src[n * 81..]);
+            let src = std::slice::from_raw_parts(ptr, out_total_len);
+            logits.copy_from_slice(&src[..out_logits_len]);
+            values.copy_from_slice(&src[out_logits_len..]);
         }
         Ok((logits, values))
     }
 
     fn grow(&mut self, n: usize) -> Result<(), String> {
-        let new_cap = n.next_power_of_two().max(64);
+        let new_cap = n
+            .checked_next_power_of_two()
+            .ok_or_else(|| format!("batch size {n} overflows capacity rounding"))?
+            .max(64);
         unsafe {
             self.device
                 .device_wait_idle()
@@ -999,6 +1049,7 @@ impl VulkanNet {
                 self.weights_f16_buf.buffer,
                 self.weights_f16_buf.size,
                 new_cap,
+                self.max_storage_buffer_range,
             )?
         };
         let old = std::mem::replace(&mut self.runtime, new_rt);
@@ -1006,9 +1057,41 @@ impl VulkanNet {
         Ok(())
     }
 
+    fn check_dispatch(&self, gx: u32, gy: u32, gz: u32) -> Result<(), String> {
+        let lim = self.max_compute_work_group_count;
+        if gx > lim[0] || gy > lim[1] || gz > lim[2] {
+            return Err(format!(
+                "Vulkan dispatch ({gx}, {gy}, {gz}) exceeds device maxComputeWorkGroupCount ({}, {}, {})",
+                lim[0], lim[1], lim[2]
+            ));
+        }
+        Ok(())
+    }
+
     fn record_and_submit(&mut self, n: usize) -> Result<(), String> {
         let cmd = self.cmd_buf;
-        let total_m = (n * 81) as u32;
+        let total_m_usize = n
+            .checked_mul(81)
+            .ok_or_else(|| format!("batch size {n} overflows total_m"))?;
+        let total_m = u32::try_from(total_m_usize)
+            .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
+        let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
+        // Pre-validate worst-case compute dispatch dimensions against device limits
+        // before resetting/recording the command buffer.
+        self.check_dispatch(ceil_div(total_m, 256), 1, 1)?;
+        self.check_dispatch(n_u32, 1, 1)?;
+        self.check_dispatch(
+            ceil_div(total_m, 16),
+            ceil_div(self.plan.channels.div_ceil(4) as u32 * 4, 16),
+            1,
+        )?;
+        if let Some(total_vec4) = total_m.checked_mul(32) {
+            self.check_dispatch(ceil_div(total_vec4, 64), 1, 1)?;
+        } else {
+            return Err(format!(
+                "batch size {n} overflows split-K reduce vec4 count"
+            ));
+        }
         let out_offset = total_m;
         unsafe {
             self.device
@@ -1077,15 +1160,16 @@ impl VulkanNet {
                 );
             }
 
-            if self.profile_enabled {
+            let active_qp = if self.profile_enabled {
+                self.query_pool
+            } else {
+                None
+            };
+            if let Some(qp) = active_qp {
                 self.device
-                    .cmd_reset_query_pool(cmd, self.query_pool, 0, self.query_count);
-                self.device.cmd_write_timestamp(
-                    cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    self.query_pool,
-                    0,
-                );
+                    .cmd_reset_query_pool(cmd, qp, 0, self.query_count);
+                self.device
+                    .cmd_write_timestamp(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, qp, 0);
             }
             let n_ops = self.plan.ops.len();
             let split_small = self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
@@ -1187,11 +1271,11 @@ impl VulkanNet {
                                 &[],
                             );
                         }
-                        if self.profile_enabled {
+                        if let Some(qp) = active_qp {
                             self.device.cmd_write_timestamp(
                                 cmd,
                                 vk::PipelineStageFlags::COMPUTE_SHADER,
-                                self.query_pool,
+                                qp,
                                 idx as u32 + 1,
                             );
                         }
@@ -1331,11 +1415,11 @@ impl VulkanNet {
                         &[],
                     );
                 }
-                if self.profile_enabled {
+                if let Some(qp) = active_qp {
                     self.device.cmd_write_timestamp(
                         cmd,
                         vk::PipelineStageFlags::COMPUTE_SHADER,
-                        self.query_pool,
+                        qp,
                         idx as u32 + 1,
                     );
                 }
@@ -1433,11 +1517,11 @@ impl VulkanNet {
             self.device
                 .reset_fences(&[self.fence])
                 .map_err(|e| format!("vkResetFences failed: {e:?}"))?;
-            if self.profile_enabled {
+            if let Some(qp) = active_qp {
                 let mut raw = vec![0u64; self.query_count as usize];
                 self.device
                     .get_query_pool_results(
-                        self.query_pool,
+                        qp,
                         0,
                         &mut raw,
                         vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
@@ -1504,7 +1588,9 @@ impl Drop for VulkanNet {
             destroy_buffer(&self.device, &self.weights_buf);
             destroy_buffer(&self.device, &self.weights_f16_buf);
             self.device.destroy_command_pool(self.cmd_pool, None);
-            self.device.destroy_query_pool(self.query_pool, None);
+            if let Some(qp) = self.query_pool {
+                self.device.destroy_query_pool(qp, None);
+            }
             self.device.destroy_fence(self.fence, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
@@ -1725,9 +1811,35 @@ unsafe fn detect_coopmat(
     })
 }
 
+fn pipeline_cache_dir() -> std::path::PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+        if !xdg.is_empty() {
+            return std::path::PathBuf::from(xdg).join("sba");
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if !local.is_empty() {
+            return std::path::PathBuf::from(local).join("sba");
+        }
+    }
+    #[cfg(not(windows))]
+    if let Some(home) = std::env::var_os("HOME") {
+        if !home.is_empty() {
+            return std::path::PathBuf::from(home).join(".cache").join("sba");
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn pipeline_cache_path(props: &vk::PhysicalDeviceProperties) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "sba_vk_cache_{:04x}_{:04x}_{:08x}.bin",
+    let mut uuid_hex = String::with_capacity(props.pipeline_cache_uuid.len() * 2);
+    for b in props.pipeline_cache_uuid {
+        use std::fmt::Write as _;
+        let _ = write!(&mut uuid_hex, "{b:02x}");
+    }
+    pipeline_cache_dir().join(format!(
+        "sba_vk_cache_{:04x}_{:04x}_{:08x}_{uuid_hex}.bin",
         props.vendor_id, props.device_id, props.driver_version
     ))
 }
@@ -1741,6 +1853,9 @@ unsafe fn save_pipeline_cache(
 ) {
     if let Ok(bytes) = device.get_pipeline_cache_data(cache) {
         if !bytes.is_empty() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let seq = CACHE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
             if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
@@ -1997,6 +2112,7 @@ unsafe fn build_runtime(
     weights_f16_buf: vk::Buffer,
     weights_f16_size: vk::DeviceSize,
     capacity: usize,
+    max_storage_range: u64,
 ) -> Result<RuntimeState, String> {
     let mut rt = RuntimeState {
         capacity,
@@ -2025,6 +2141,7 @@ unsafe fn build_runtime(
         weights_f16_buf,
         weights_f16_size,
         capacity,
+        max_storage_range,
         &mut rt,
     ) {
         destroy_runtime(device, &rt);
@@ -2043,27 +2160,58 @@ unsafe fn fill_runtime(
     weights_f16_buf: vk::Buffer,
     weights_f16_size: vk::DeviceSize,
     capacity: usize,
+    max_storage_range: u64,
     rt: &mut RuntimeState,
 ) -> Result<(), String> {
-    let cap = capacity as vk::DeviceSize;
     let cpad = plan.channels.div_ceil(4) * 4;
+    let floats_to_bytes = |floats: usize, storage: bool| -> Result<vk::DeviceSize, String> {
+        let bytes = (floats as u64)
+            .checked_mul(4)
+            .ok_or_else(|| format!("buffer byte size overflow for {floats} floats"))?;
+        if storage && bytes > max_storage_range {
+            return Err(format!(
+                "storage buffer size {bytes} bytes exceeds device maxStorageBufferRange ({max_storage_range} bytes)"
+            ));
+        }
+        Ok(bytes as vk::DeviceSize)
+    };
+    let in_floats = capacity
+        .checked_mul(324)
+        .ok_or_else(|| format!("capacity {capacity} overflows input buffer size"))?;
+    let out_floats = capacity
+        .checked_mul(82)
+        .ok_or_else(|| format!("capacity {capacity} overflows output buffer size"))?;
+    let packed_floats = capacity
+        .checked_mul(81 * 4)
+        .ok_or_else(|| format!("capacity {capacity} overflows packed buffer size"))?;
+    let head_floats = capacity
+        .checked_mul(648)
+        .ok_or_else(|| format!("capacity {capacity} overflows head buffer size"))?;
+    let act_floats = capacity
+        .checked_mul(81)
+        .and_then(|v| v.checked_mul(cpad))
+        .ok_or_else(|| format!("capacity {capacity} overflows activation buffer size"))?;
+    let in_bytes = floats_to_bytes(in_floats, true)?;
+    let out_bytes = floats_to_bytes(out_floats, true)?;
     let dev_usage = vk::BufferUsageFlags::STORAGE_BUFFER
         | vk::BufferUsageFlags::TRANSFER_DST
         | vk::BufferUsageFlags::TRANSFER_SRC;
     let mk_dev = |floats: usize| -> Result<GpuBuffer, String> {
+        let bytes = floats_to_bytes(floats, true)?;
         create_buffer(
             device,
             mem_props,
-            (floats as vk::DeviceSize) * 4,
+            bytes,
             dev_usage,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )
     };
     let mk_host = |floats: usize, usage: vk::BufferUsageFlags| -> Result<GpuBuffer, String> {
+        let bytes = floats_to_bytes(floats, false)?;
         let b = create_buffer(
             device,
             mem_props,
-            (floats as vk::DeviceSize) * 4,
+            bytes,
             usage,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
@@ -2073,7 +2221,6 @@ unsafe fn fill_runtime(
         }
         Ok(b)
     };
-    let act_floats = (cap as usize) * 81 * cpad;
     let try_rebar = std::env::var_os("SBA_VK_NO_REBAR").is_none();
     let rebar_write_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
         | vk::MemoryPropertyFlags::HOST_VISIBLE
@@ -2085,7 +2232,7 @@ unsafe fn fill_runtime(
         create_buffer(
             device,
             mem_props,
-            (cap * 324 * 4) as vk::DeviceSize,
+            in_bytes,
             vk::BufferUsageFlags::STORAGE_BUFFER,
             rebar_write_flags,
         )
@@ -2106,8 +2253,8 @@ unsafe fn fill_runtime(
         rt.bufs.input = bi;
     } else {
         rt.direct_in = false;
-        rt.bufs.input = mk_dev(cap as usize * 324)?;
-        rt.staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        rt.bufs.input = mk_dev(in_floats)?;
+        rt.staging_in = mk_host(in_floats, vk::BufferUsageFlags::TRANSFER_SRC)?;
         map_persistent(device, &mut rt.staging_in)?;
     }
 
@@ -2118,7 +2265,7 @@ unsafe fn fill_runtime(
         create_buffer(
             device,
             mem_props,
-            (cap * 82 * 4) as vk::DeviceSize,
+            out_bytes,
             vk::BufferUsageFlags::STORAGE_BUFFER,
             uma_cached_flags,
         )
@@ -2139,27 +2286,21 @@ unsafe fn fill_runtime(
         rt.bufs.out = bo;
     } else {
         rt.direct_out = false;
-        rt.bufs.out = mk_dev(cap as usize * 82)?;
+        rt.bufs.out = mk_dev(out_floats)?;
         let out_usage = vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC;
         let cached_host_flags = vk::MemoryPropertyFlags::HOST_VISIBLE
             | vk::MemoryPropertyFlags::HOST_COHERENT
             | vk::MemoryPropertyFlags::HOST_CACHED;
-        rt.staging_out = create_buffer(
-            device,
-            mem_props,
-            (cap * 82 * 4) as vk::DeviceSize,
-            out_usage,
-            cached_host_flags,
-        )
-        .or_else(|_| mk_host(cap as usize * 82, out_usage))?;
+        rt.staging_out = create_buffer(device, mem_props, out_bytes, out_usage, cached_host_flags)
+            .or_else(|_| mk_host(out_floats, out_usage))?;
         map_persistent(device, &mut rt.staging_out)?;
     }
-    rt.bufs.packed = mk_dev(cap as usize * 81 * 4)?;
+    rt.bufs.packed = mk_dev(packed_floats)?;
     rt.bufs.act[0] = mk_dev(act_floats)?;
     rt.bufs.act[1] = mk_dev(act_floats)?;
     rt.bufs.act[2] = mk_dev(act_floats)?;
-    rt.bufs.pol_head = mk_dev(cap as usize * 648)?;
-    rt.bufs.val_head = mk_dev(cap as usize * 648)?;
+    rt.bufs.pol_head = mk_dev(head_floats)?;
+    rt.bufs.val_head = mk_dev(head_floats)?;
     rt.bufs.partial = mk_dev(SPLIT_TAPS as usize * SPLIT_MAX_BATCH * 81 * cpad)?;
     // Three descriptor sets per op: main (src/dst/res), split-slice
     // (src/partial) and reduce (partial/dst/res). Only ConvFast ops use the

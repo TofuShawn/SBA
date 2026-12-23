@@ -83,7 +83,9 @@ impl GameRecord {
         out.extend_from_slice(&blob[8 + header_len..]);
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("g{game_idx:05}.safetensors"));
-        let tmp = dir.join(format!(".g{game_idx:05}.{}.tmp", std::process::id()));
+        static REC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = REC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!(".g{game_idx:05}.{}.{seq}.tmp", std::process::id()));
         fs::write(&tmp, &out).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &path).map_err(|e| {
             let _ = fs::remove_file(&tmp);

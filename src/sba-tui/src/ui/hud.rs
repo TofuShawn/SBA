@@ -355,7 +355,7 @@ pub fn draw_sidebar(
     // ---- Card 2: Best Moves (collapsed by default) ----------------------
     let mut assist_rows: Vec<(Rect, MovePos)> = Vec::new();
     let assist_title = if app.assistant_enabled {
-        " 最佳棋步 (點擊或按 1-9 高亮) "
+        " 最佳棋步 (點擊或按 1-5 高亮) "
     } else {
         " 最佳棋步 (已隱藏) "
     };
@@ -619,7 +619,7 @@ pub fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
         Line::from(Span::styled(app.status_line.clone(), st_style)),
         Line::from(Span::styled(
             format!(
-                "B 悔棋{extra} | 1-9 最佳步 | [/] 歷史 | WASD/方向鍵 游標 | Space 落子 | Tab 助手 | R 遮罩 | Esc 選單 | Q 離開"
+                "B 悔棋{extra} | 1-5 最佳步 | [/] 歷史 | WASD/方向鍵 游標 | Space 落子 | Tab 助手 | R 遮罩 | Esc 選單 | Q 離開"
             ),
             Style::default().fg(pal.muted),
         )),

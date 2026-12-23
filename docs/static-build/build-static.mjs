@@ -167,8 +167,11 @@ function lineChartSvg(spec, id) {
   const W = 720, H = spec.height;
   const pw = W - M.l - M.r, ph = H - M.t - M.b;
   const xMin = spec.xMin ?? 0;
-  const xMax = spec.xMax ?? Math.max(...spec.series.flatMap((s) => s.points.map((p) => p[0])));
-  const yMin = spec.yMin ?? 0, yMax = spec.yMax ?? Math.max(...spec.series.flatMap((s) => s.points.map((p) => p[1]))) * 1.1;
+  const allX = spec.series.flatMap((s) => s.points.map((p) => p[0]));
+  const allY = spec.series.flatMap((s) => s.points.map((p) => p[1]));
+  const xMax = spec.xMax ?? (allX.length ? Math.max(...allX) : xMin + 1);
+  const yMin = spec.yMin ?? 0;
+  const yMax = spec.yMax ?? (allY.length ? Math.max(...allY) * 1.1 : yMin + 1);
   const sx = (v) => M.l + ((v - xMin) / (xMax - xMin || 1)) * pw;
   const sy = (v) => M.t + ph - ((v - yMin) / (yMax - yMin || 1)) * ph;
 
@@ -222,9 +225,10 @@ function barChartSvg(spec, id) {
   const W = 720, H = spec.height;
   const pw = W - M.l - M.r, ph = H - M.t - M.b;
   const yMin = spec.yMin ?? 0;
-  const yMax = spec.yMax ?? Math.max(...spec.bars.map((b) => b.value)) * 1.15;
+  const vals = spec.bars.map((b) => b.value);
+  const yMax = spec.yMax ?? (vals.length ? Math.max(...vals) * 1.15 : yMin + 1);
   const sy = (v) => M.t + ph - ((v - yMin) / (yMax - yMin || 1)) * ph;
-  const slot = pw / spec.bars.length;
+  const slot = pw / Math.max(1, spec.bars.length);
   const bw = Math.min(96, slot * 0.55);
 
   let g = '';
@@ -238,8 +242,10 @@ function barChartSvg(spec, id) {
   spec.bars.forEach((b, i) => {
     const cx = M.l + slot * i + slot / 2;
     const x = cx - bw / 2;
-    const y = sy(b.value);
-    const h = M.t + ph - y + ((yMin < 0) ? -sy(0) + sy(yMin) : 0);
+    const baseY = sy(Math.max(yMin, 0));
+    const valY = sy(b.value);
+    const y = Math.min(valY, baseY);
+    const h = Math.max(0, Math.abs(baseY - valY));
     const r = Math.min(6, h / 2);
     // 只有上方兩角圓角（Chart.js borderRadius 的視覺）
     g += `<path d="M${x},${y + h} L${x},${y + r} Q${x},${y} ${x + r},${y} L${x + bw - r},${y} Q${x + bw},${y} ${x + bw},${y + r} L${x + bw},${y + h} Z" fill="${b.color}"/>`;

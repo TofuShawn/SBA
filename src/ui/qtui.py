@@ -1,3 +1,4 @@
+import contextlib
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -143,12 +144,15 @@ def _blur_pixmap(pm, radius):
     blur.setBlurRadius(radius)
     item.setGraphicsEffect(blur)
     scene.addItem(item)
+    dpr = pm.devicePixelRatio()
     out = QImage(pm.size(), QImage.Format_ARGB32_Premultiplied)
     out.fill(Qt.transparent)
     rp = QPainter(out)
     scene.render(rp, QRectF(), QRectF(0, 0, pm.width(), pm.height()))
     rp.end()
-    return QPixmap.fromImage(out)
+    res = QPixmap.fromImage(out)
+    res.setDevicePixelRatio(dpr)
+    return res
 
 
 # Role-based typography (review): DISPLAY = Inter Black, tight tracking, for
@@ -834,6 +838,9 @@ def __dir__():
 # ---------------------------------------------------------------------------
 
 
+_ORPHAN_WORKERS = []
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -927,11 +934,25 @@ class MainWindow(QMainWindow):
         self._switch_page(self.lab_page)
 
     def closeEvent(self, event):
+        # Terminate any in-flight native AZ IPC subprocess so blocked workers unblock fast.
+        with contextlib.suppress(Exception):
+            from az import rustinfer
+
+            rustinfer.reset()
+        self.settings_page.stop()
         self.lab_page.stop()
         self.game_page.stop_timers()
         for w in list(self.game_page.workers):
             if w.isRunning():
-                w.wait(2000)
+                w.requestInterruption()
+                if not w.wait(3000):
+                    with contextlib.suppress(RuntimeError, TypeError):
+                        w.disconnect()
+                    w.setParent(None)
+                    _ORPHAN_WORKERS.append(w)
+                    w.finished.connect(
+                        lambda t=w: _ORPHAN_WORKERS.remove(t) if t in _ORPHAN_WORKERS else None
+                    )
         super().closeEvent(event)
 
     def _switch_page(self, page):

@@ -184,7 +184,7 @@ fn run_engine_move(
         let srv = az.as_mut().expect("just initialized");
         let label = format!("AlphaZero | {}", srv.info.backend);
         return match srv.search(u, cfg.session.mcts_budget, cfg.engine.tree_reuse) {
-            Ok((Some(code), _val)) => {
+            Ok((Some(code), _val)) if (0..81).contains(&code) => {
                 let m = (code / 9) as usize;
                 let i = (code % 9) as usize;
                 (
@@ -192,6 +192,7 @@ fn run_engine_move(
                     format!("{label} | {} sims", cfg.session.mcts_budget),
                 )
             }
+            Ok((Some(code), _val)) => (Err(format!("AlphaZero 回傳越界走法代碼: {code}")), label),
             Ok((None, _)) => (Err(String::from("無合法落子")), label),
             Err(e) => {
                 *az = None;

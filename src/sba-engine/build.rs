@@ -61,6 +61,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let target = env::var("TARGET").unwrap_or_default();
     let opt_level = env::var("OPT_LEVEL").unwrap_or_else(|_| String::from("3"));
+    // Intentionally keep at least -O1 for debug builds so MCTS rollouts stay playable.
     let c_opt = match opt_level.as_str() {
         "0" => "-O1",
         "1" => "-O2",
@@ -111,6 +112,7 @@ fn main() {
 
     let obj_ext = if is_msvc { ".obj" } else { ".o" };
     let msvc_opt = if opt_level == "0" { "/Od" } else { "/O2" };
+    let mingw_on_msvc = !is_msvc && is_windows && target.contains("msvc");
     let mut objs = Vec::with_capacity(C_SOURCES.len());
     let mut dirty = Vec::new();
     for src in C_SOURCES {
@@ -150,6 +152,10 @@ fn main() {
                             .arg(engines_ref);
                         if !is_windows {
                             cmd.arg("-D__stdcall=");
+                        } else if mingw_on_msvc {
+                            // MinGW gcc objects linked by MSVC link.exe lack libgcc's ___chkstk_ms;
+                            // disable stack probes and warn if any frame nears the 4 KiB page boundary.
+                            cmd.arg("-mno-stack-arg-probe").arg("-Wstack-usage=3072");
                         }
                         cmd.arg("-c").arg("-o").arg(&obj_path).arg(&src_path);
                     }

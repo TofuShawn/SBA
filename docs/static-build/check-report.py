@@ -86,7 +86,7 @@ def check_citations(text: str) -> list[str]:
     if missing:
         problems.append(f"未被內文引用的文獻：{missing}")
     if orphan:
-        problems.append(f"內文引用但 A.4 不存在：{orphan}")
+        problems.append(f"內文引用但參考文獻不存在：{orphan}")
     return problems
 
 

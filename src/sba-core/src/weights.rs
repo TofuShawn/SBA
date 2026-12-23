@@ -167,12 +167,34 @@ pub fn fold_conv_bn(
     let mut weight = vec![0.0f32; conv.weight.len()];
     let mut bias = vec![0.0f32; c_out];
     for o in 0..c_out {
+        if !bn_var[o].is_finite() || bn_var[o] < 0.0 {
+            return Err(format!(
+                "invalid batch norm var at channel {o}: {}",
+                bn_var[o]
+            ));
+        }
+        if !bn_gamma[o].is_finite() || !bn_beta[o].is_finite() || !bn_mean[o].is_finite() {
+            return Err(format!("non-finite batch norm parameter at channel {o}"));
+        }
         let scale = bn_gamma[o] / (bn_var[o] + BN_EPS).sqrt();
+        if !scale.is_finite() {
+            return Err(format!("non-finite batch norm scale at channel {o}"));
+        }
         let base = o * c_in * k2;
         for idx in 0..c_in * k2 {
-            weight[base + idx] = conv.weight[base + idx] * scale;
+            let w = conv.weight[base + idx] * scale;
+            if !w.is_finite() {
+                return Err(format!(
+                    "non-finite folded conv weight at channel {o} index {idx}"
+                ));
+            }
+            weight[base + idx] = w;
         }
-        bias[o] = (conv.bias[o] - bn_mean[o]) * scale + bn_beta[o];
+        let b = (conv.bias[o] - bn_mean[o]) * scale + bn_beta[o];
+        if !b.is_finite() {
+            return Err(format!("non-finite folded conv bias at channel {o}"));
+        }
+        bias[o] = b;
     }
     Ok(ConvWeights {
         out_channels: c_out,

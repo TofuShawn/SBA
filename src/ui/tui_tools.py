@@ -1,3 +1,5 @@
+import sys
+import contextlib
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -151,19 +153,25 @@ class BenchTUI(App):
         self._col_keys = None
 
     def compose(self) -> ComposeResult:
-        engines = [(n, n) for n in BENCH_AI_NAMES]
+        is_normal = self._cfg["game_type"] == "normal"
+        names = ["Minimax", "Random"] if is_normal else list(BENCH_AI_NAMES)
+        engines = [(n, n) for n in names]
+        default_a = "Minimax" if is_normal else "MCTS"
+        default_b = "Random" if is_normal else "MCTS+GRAVE"
+        val_a = self._cfg["ai_a"] if self._cfg["ai_a"] in names else default_a
+        val_b = self._cfg["ai_b"] if self._cfg["ai_b"] in names else default_b
         with _Page(id="page-params", classes="page-visible"):
             yield Static("[bold]BENCH // 引擎對戰[/bold]")
             yield Select(
                 engines,
-                value=self._cfg["ai_a"] or "MCTS",
+                value=val_a,
                 allow_blank=False,
                 prompt="引擎 A / Engine A",
                 id="ai-a",
             )
             yield Select(
                 engines,
-                value=self._cfg["ai_b"] or "MCTS+GRAVE",
+                value=val_b,
                 allow_blank=False,
                 prompt="引擎 B / Engine B",
                 id="ai-b",
@@ -226,6 +234,10 @@ class BenchTUI(App):
         if self.query_one("#page-params", _Page).has_class("page-visible"):
             self._press_start()
 
+    def _safe_call(self, fn, *args):
+        with contextlib.suppress(RuntimeError):
+            self.call_from_thread(fn, *args)
+
     @work(exclusive=True, thread=True)
     def _start_bench(self, cfg):
         try:
@@ -240,15 +252,15 @@ class BenchTUI(App):
                 depth=cfg["depth"],
                 seed=12345,
                 quiet=True,
-                on_progress=lambda ev: self.call_from_thread(self._on_game, ev),
+                on_progress=lambda ev: self._safe_call(self._on_game, ev),
             )
         except Exception:
-            self.call_from_thread(self._worker_error, "bench", traceback.format_exc())
+            self._safe_call(self._worker_error, "bench", traceback.format_exc())
         else:
             if rc:
-                self.call_from_thread(self._finish_failed, rc)
+                self._safe_call(self._finish_failed, rc)
             else:
-                self.call_from_thread(self._finish)
+                self._safe_call(self._finish)
 
     def _on_game(self, ev):
         self.action_show_run()
@@ -494,6 +506,10 @@ class TrainTUI(App):
         if self.query_one("#page-params", _Page).has_class("page-visible"):
             self._press_start()
 
+    def _safe_call(self, fn, *args):
+        with contextlib.suppress(RuntimeError):
+            self.call_from_thread(fn, *args)
+
     @work(exclusive=True, thread=True)
     def _start_train(self, cfg):
         try:
@@ -518,14 +534,12 @@ class TrainTUI(App):
                     ckpt_every=cfg["ckpt_every"],
                     quiet=True,
                 ),
-                hooks=alphazero.TrainHooks(
-                    on_event=lambda ev: self.call_from_thread(self._on_event, ev)
-                ),
+                hooks=alphazero.TrainHooks(on_event=lambda ev: self._safe_call(self._on_event, ev)),
             )
         except Exception:
-            self.call_from_thread(self._worker_error, "train", traceback.format_exc())
+            self._safe_call(self._worker_error, "train", traceback.format_exc())
         else:
-            self.call_from_thread(self._finish)
+            self._safe_call(self._finish)
 
     def _on_event(self, ev):
         if ev["type"] == "eval_start":
@@ -622,17 +636,28 @@ class TrainTUI(App):
             raise
 
 
+def _parse_int_flag(flag, default, args):
+    from session import SBA
+
+    raw = SBA._flag_value(flag, default, args)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        print(f"error: invalid integer for {flag}: {raw!r}", file=sys.stderr)
+        raise SystemExit(2) from None
+
+
 def run_bench(args):
     """--bench-tui handler: the same flags as --bench, ignored defaults kept."""
     from session import SBA
 
     app = BenchTUI(
-        games=int(SBA._flag_value("--games", 20, args)),
-        iterations=int(SBA._flag_value("--iters", 1600, args)),
+        games=_parse_int_flag("--games", 20, args),
+        iterations=_parse_int_flag("--iters", 1600, args),
         game_type="normal" if "--normal" in args else "ultimate",
         ai_a=SBA._flag_arg("--ai-a", args),
         ai_b=SBA._flag_arg("--ai-b", args),
-        depth=int(SBA._flag_value("--depth", 4, args)),
+        depth=_parse_int_flag("--depth", 4, args),
     )
     app.run()
 
@@ -642,14 +667,14 @@ def run_train(args):
     from session import SBA
 
     app = TrainTUI(
-        games=int(SBA._flag_value("--games", 300, args)),
-        sims=int(SBA._flag_value("--sims", 80, args)),
-        workers=int(SBA._flag_value("--workers", 1, args)),
-        eval_every=int(SBA._flag_value("--eval-every", 25, args)),
-        eval_games=int(SBA._flag_value("--eval-games", 20, args)),
-        channels=int(SBA._flag_value("--channels", 128, args)),
-        blocks=int(SBA._flag_value("--blocks", 5, args)),
-        stage=int(SBA._flag_value("--stage", 2, args)),
+        games=_parse_int_flag("--games", 300, args),
+        sims=_parse_int_flag("--sims", 80, args),
+        workers=_parse_int_flag("--workers", 1, args),
+        eval_every=_parse_int_flag("--eval-every", 25, args),
+        eval_games=_parse_int_flag("--eval-games", 20, args),
+        channels=_parse_int_flag("--channels", 128, args),
+        blocks=_parse_int_flag("--blocks", 5, args),
+        stage=_parse_int_flag("--stage", 2, args),
         resume=SBA._flag_arg("--resume", args),
         model_path=SBA._flag_arg("--model-path", args),
         csv_path=SBA._flag_arg("--csv", args),

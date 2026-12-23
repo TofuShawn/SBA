@@ -396,16 +396,22 @@ def save_engine_config(overrides=None):
     global CONFIG
     on_eng = on_disk.get("engine") if isinstance(on_disk.get("engine"), dict) else {}
     on_ses = on_disk.get("session") if isinstance(on_disk.get("session"), dict) else {}
+    eng_written = {
+        k: v for k, v in overrides.get("engine", {}).items() if _toml_literal(v) is not None
+    }
+    ses_written = {
+        k: v for k, v in overrides.get("session", {}).items() if _toml_literal(v) is not None
+    }
     CONFIG = {
         "engine": {
             **_CFG_DEFAULTS["engine"],
             **on_eng,
-            **overrides.get("engine", {}),
+            **eng_written,
         },
         "session": {
             **_CFG_DEFAULTS["session"],
             **on_ses,
-            **overrides.get("session", {}),
+            **ses_written,
         },
     }
     log.info("save_engine_config: written to %s", path)

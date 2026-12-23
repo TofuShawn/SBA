@@ -508,14 +508,15 @@ pub extern "C" fn sba_game_legal(g: *const SbaGame, out: *mut i32, cap: i32) -> 
     if (out.is_null() && cap > 0) || cap < 0 {
         return -1;
     }
-    let Some(moves) = with_live_ref(g, None, |game| Some(game.legal())) else {
+    let mut buf = [0i32; 81];
+    let Some(total) = with_live_ref(g, None, |game| Some(game.legal_into(&mut buf))) else {
         return -1;
     };
-    let cap = cap as usize;
-    for (n, &k) in moves.iter().enumerate().take(cap) {
+    let count = total.min(cap as usize);
+    for (n, &k) in buf[..count].iter().enumerate() {
         unsafe { *out.add(n) = k };
     }
-    moves.len() as i32
+    total as i32
 }
 
 /// Dump the full state (encode-from-bits; result precomputed).

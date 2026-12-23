@@ -47,6 +47,6 @@ void main() {
         for (uint i = 0u; i < 64u; ++i) {
             v += hidden[i] * w4[w2v + (i >> 2)][i & 3u];
         }
-        dst[pc.p3 + n] = tanh(v);
+        dst[pc.p3 + n] = tanh(clamp(v, -20.0, 20.0));
     }
 }

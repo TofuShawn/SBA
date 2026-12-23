@@ -272,6 +272,10 @@ class ValueAxis(_Notifier):
 
     def setRange(self, lo, hi):
         lo, hi = float(lo), float(hi)
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            return
+        if lo > hi:
+            lo, hi = hi, lo
         if lo == self._min and hi == self._max:
             return
         self._min, self._max = lo, hi
@@ -568,6 +572,8 @@ class ChartView(QWidget):
         ax, ay = self._x_axis(), self._y_axis()
         xmin, xmax = (ax.min(), ax.max()) if ax else (0.0, 1.0)
         ymin, ymax = (ay.min(), ay.max()) if ay else (0.0, 100.0)
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return QPointF(plot.left(), plot.bottom())
         span_x = xmax - xmin if xmax > xmin else 1.0
         span_y = ymax - ymin if ymax > ymin else 1.0
         px = plot.left() + (x - xmin) / span_x * plot.width()
@@ -579,12 +585,16 @@ class ChartView(QWidget):
         if axis is None:
             return []
         lo, hi = axis.min(), axis.max()
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            return []
         count = max(2, int(axis.tickCount()))
         step = (hi - lo) / (count - 1)
         return [lo + step * i for i in range(count)]
 
     @staticmethod
     def _format_tick(axis, value):
+        if not math.isfinite(value):
+            return "—"
         fmt = axis.labelFormat() if axis else "%d"
         if fmt == "%d":
             return str(int(round(value)))
@@ -1049,6 +1059,8 @@ class ChartView(QWidget):
             if not series.interactive():
                 continue
             for x, y in series.points():
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    continue
                 if not lo <= x <= hi:
                     continue  # outside the current window / axis range
                 wp = self._map_point(x, y, plot)

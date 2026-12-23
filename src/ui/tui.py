@@ -142,6 +142,8 @@ class Slider(Widget):
         self.min = int(min)
         self.max = int(max)
         self.step = int(step)
+        if self.step < 1:
+            self.step = 1
         self._value = int(value)
 
     @property
@@ -774,8 +776,8 @@ class MenuScreen(Screen):
     def _refresh_engine_note(self):
         """One honest line naming what runs AlphaZero's network here.
 
-        Hidden when the native worker is not what serves AlphaZero (torch
-        fallback or no engine): the line is a capability claim, not decoration."""
+        Hidden when the native worker is not what serves AlphaZero:
+        the line is a capability claim, not decoration."""
         note = self.query_one("#nn-engine", Static)
         info = alphazero_runtime("ultimate")
         if info is None:
@@ -977,7 +979,7 @@ class GameScreen(Screen):
         Binding("]", "hist(1)", t("Forward", "前進")),
         Binding("left", "hist(-1)", t("Back", "後退"), show=False),
         Binding("right", "hist(1)", t("Forward", "前進"), show=False),
-    ] + [Binding(str(n), f"best_move({n})", f"#{n}", show=False) for n in range(1, 10)]
+    ] + [Binding(str(n), f"best_move({n})", f"#{n}", show=False) for n in range(1, 6)]
 
     def __init__(self, session):
         super().__init__()
@@ -1077,6 +1079,7 @@ class GameScreen(Screen):
         s["history"] = [history_point(s["game"])]
         s["step"] = 0
         s["cvc_paused"] = False
+        s["pvc_paused"] = False
         s["analysis_gen"] += 1
         s["analyzing"] = False
         s["reanalyze"] = False
@@ -1084,6 +1087,11 @@ class GameScreen(Screen):
         self._ai_token += 1
         self._analysis_token += 1
         self._ai_busy = False
+        self._ai_progress = None
+        self._ai_trace = None
+        if self._ai_worker is not None:
+            with contextlib.suppress(Exception):  # noqa: BLE001
+                self._ai_worker.cancel()
         self._analysis_items = []
         self._last_move = time.monotonic()
         self.query_one("#sw-assistant", Switch).value = bool(s.get("assistant_enabled", True))
@@ -1105,7 +1113,7 @@ class GameScreen(Screen):
         if self._game().is_over():
             self._show_result()
             return
-        if is_ai_turn(s) and s["mode"] == "pvc":
+        if is_ai_turn(s) and s["mode"] == "pvc" and not s.get("pvc_paused", False):
             self._step_ai()
         self._render_help()
 
@@ -1155,6 +1163,7 @@ class GameScreen(Screen):
             moves.append(move)
             s["history"].append(history_point(game))
             s["step"] = len(moves)
+        s["pvc_paused"] = False
         s["analysis_gen"] += 1
         s["reason_move"] = None
         self._last_move = time.monotonic()
@@ -1175,38 +1184,46 @@ class GameScreen(Screen):
         x_type, o_type = side_types(s)
         ai_type = x_type if game.current == X else o_type
         snapshot = game.clone()
+        mcts_budget = s["mcts"]
+        minimax_depth = s.get("minimax_depth", 4)
         gen = s["analysis_gen"]
         gid = s["game_id"]
         tok = self._ai_token
         self._ai_busy = True
         self._render_status()
-        self._ai_worker = self._ai_job(snapshot, ai_type, gen, gid, tok)
+        self._ai_worker = self._ai_job(snapshot, ai_type, mcts_budget, minimax_depth, gen, gid, tok)
         return True
 
+    def _call_ui(self, fn, *args):
+        if self._closed:
+            return
+        with contextlib.suppress(RuntimeError):
+            self.app.call_from_thread(fn, *args)
+
     @work(thread=True, group="ai")
-    def _ai_job(self, game, ai_type, gen, gid, tok):
+    def _ai_job(self, game, ai_type, mcts_budget, minimax_depth, gen, gid, tok):
         trace = {}
         t0 = time.monotonic()
 
         def _on_progress(info):
             # worker thread → UI thread; keep a copy (engine reuses dicts)
-            self.app.call_from_thread(self._on_ai_progress, dict(info), gen, gid, tok)
+            self._call_ui(self._on_ai_progress, dict(info), gen, gid, tok)
 
         try:
             move = get_ai_move(
                 game,
                 ai_type,
-                self.session["mcts"],
-                self.session.get("minimax_depth", 4),
+                mcts_budget,
+                minimax_depth,
                 on_progress=_on_progress,
                 trace=trace,
             )
         except Exception as e:  # noqa: BLE001 - report engine failures to the UI
             log.error("AI move failed: %s", e)
-            self.app.call_from_thread(self._ai_failed, gen, gid, tok, str(e))
+            self._call_ui(self._ai_failed, gen, gid, tok, str(e))
             return
         elapsed = time.monotonic() - t0
-        self.app.call_from_thread(self._ai_done, move, gen, gid, tok, trace, elapsed)
+        self._call_ui(self._ai_done, move, gen, gid, tok, trace, elapsed)
 
     def _on_ai_progress(self, info, gen=None, gid=None, tok=None):
         if self._closed or (tok is not None and tok != self._ai_token):
@@ -1271,6 +1288,7 @@ class GameScreen(Screen):
         s["game"] = g
         s["step"] = k
         s["cvc_paused"] = s["mode"] == "cvc" and k < len(moves)
+        s["pvc_paused"] = s["mode"] == "pvc" and k < len(moves)
         s["analysis_gen"] += 1
         self._position_changed()
 
@@ -1360,7 +1378,7 @@ class GameScreen(Screen):
         except Exception as e:  # noqa: BLE001
             log.error("Analysis failed: %s", e)
             items, rates = [], (0.5, 0.0, 0.5)
-        self.app.call_from_thread(self._analysis_done, items, rates, gen, step, gid, tok)
+        self._call_ui(self._analysis_done, items, rates, gen, step, gid, tok)
 
     def _analysis_done(self, items, rates, gen, step, gid, tok):
         if self._closed or tok != self._analysis_token:
@@ -1543,7 +1561,7 @@ class GameScreen(Screen):
             "b "
             + t("revert", "悔棋")
             + extra
-            + " · 1-9 "
+            + " · 1-5 "
             + t("best move", "最佳步")
             + " · ←/→[/] "
             + t("history", "歷史")

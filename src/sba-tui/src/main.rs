@@ -64,17 +64,27 @@ fn install_panic_hook() {
 
 fn main() -> io::Result<()> {
     install_panic_hook();
-    let _guard = TermGuard::enter()?;
+    let guard = TermGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
     let res = run_app(&mut terminal);
     let _ = terminal.show_cursor();
-    res
+    // Restore terminal raw mode & alternate screen BEFORE blocking on worker shutdown.
+    drop(guard);
+    match res {
+        Ok(worker_handle) => {
+            let _ = worker_handle.join();
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
-fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
+fn run_app(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+) -> io::Result<std::thread::JoinHandle<()>> {
     let mut app = AppState::new();
     let (tx_req, rx_resp, worker_handle) = worker::spawn_worker();
     let _ = tx_req.send(WorkerReq::ProbeAz);
@@ -117,8 +127,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> 
     }
 
     let _ = tx_req.send(WorkerReq::Shutdown);
-    let _ = worker_handle.join();
-    Ok(())
+    Ok(worker_handle)
 }
 
 fn trigger_analysis(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
@@ -173,6 +182,7 @@ fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: Work
                     if let Err(err) = app.play_move(m, mover) {
                         app.status_is_error = true;
                         app.status_line = format!("落子失敗：{err}");
+                        app.failed_turn = Some((app.gen, app.step_idx));
                         if app.play_mode == PlayMode::CvC {
                             app.cvc_paused = true;
                         }
@@ -224,6 +234,9 @@ fn maybe_drive_ai(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
         return;
     }
     if app.play_mode == PlayMode::CvC && (app.cvc_paused || !app.cvc_auto) {
+        return;
+    }
+    if app.play_mode == PlayMode::PvC && app.history_paused {
         return;
     }
     if let Some(due) = app.next_ai_due {
@@ -467,6 +480,10 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
                 } else {
                     String::from("CvC 繼續對弈")
                 };
+            } else if app.play_mode == PlayMode::PvC && app.history_paused {
+                app.history_paused = false;
+                app.status_is_error = false;
+                app.status_line = String::from("已恢復 AI 自動行棋");
             }
         }
         KeyCode::Char('r') | KeyCode::Char('R') => {

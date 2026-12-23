@@ -211,7 +211,8 @@ impl<B: Backend> AzNet<B> {
     /// Load the safetensors blob. On a plain (non-autodiff) backend the BN
     /// layers run in inference mode automatically — no toggle required.
     pub fn from_safetensors(bytes: &[u8], device: &B::Device) -> Self {
-        let (channels, blocks) = infer_arch(bytes).unwrap_or((128, 5));
+        let (channels, blocks) =
+            infer_arch(bytes).unwrap_or_else(|e| panic!("infer_arch failed: {e}"));
         let mut model = Self::new(device, channels, blocks);
         model.load_safetensors(bytes, device);
         model

@@ -183,6 +183,11 @@ jobs:
           pip install -r requirements.txt -r requirements-train.txt -r requirements-dev.txt
           pip install torch --index-url https://download.pytorch.org/whl/cpu
 
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
       # rustfmt gate: the workspace committed 28 unformatted spots for months
       # because nothing checked them. Runs before clippy so a formatting red
       # is unambiguous.
@@ -193,10 +198,6 @@ jobs:
       # (D60 workspace: cargo runs at the repo root, -p selects the crate)
       - name: Clippy
         run: cargo clippy --release -p sba_game -- -D warnings
-
-      - name: Install Rust (Linux)
-        if: runner.os == 'Linux'
-        uses: dtolnay/rust-toolchain@stable
 
       - name: Clippy (sba-core)
         if: runner.os == 'Linux'

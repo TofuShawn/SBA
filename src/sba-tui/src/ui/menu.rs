@@ -224,7 +224,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 } else {
                     ("電腦 (X) 引擎", 0u8)
                 };
-                row.push(Span::styled(format!("{ptr}{lbl:<14}"), label_st));
+                row.push(Span::styled(pad_label(ptr, lbl, 14), label_st));
                 row.push(Span::styled(
                     format!("  < {} >", app.engine_name_for_side(side)),
                     Style::default().fg(pal.ink),

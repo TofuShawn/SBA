@@ -231,6 +231,7 @@ class BoardWidget(QWidget):
         anim = self._mask_anims.pop(m, None)
         if anim is not None:
             anim.stop()
+            anim.deleteLater()
         self._mask_blend[m] = 1.0
 
     def sealed_macros(self):
@@ -247,6 +248,7 @@ class BoardWidget(QWidget):
         """Mask every revealed chunk again (new game / fresh move)."""
         for anim in self._reveal_anims.values():
             anim.stop()
+            anim.deleteLater()
         self._reveal_anims.clear()
         self._reveal_mix.clear()
         self._revealed.clear()
@@ -267,7 +269,9 @@ class BoardWidget(QWidget):
             self.update()
 
     def _finish_reveal_anim(self, m):
-        self._reveal_anims.pop(m, None)
+        anim = self._reveal_anims.pop(m, None)
+        if anim is not None:
+            anim.deleteLater()
         self._reveal_mix.pop(m, None)
         r = self._macro_dirty_rect(m)
         if r is not None:
@@ -281,6 +285,7 @@ class BoardWidget(QWidget):
         old = self._reveal_anims.pop(m, None)
         if old is not None:
             old.stop()
+            old.deleteLater()
         if not qtui.anim_enabled() or abs(cur - target) < 1e-9:
             self._reveal_mix.pop(m, None)
             self.update()

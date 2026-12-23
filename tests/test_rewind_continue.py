@@ -125,11 +125,10 @@ def test_replay_mode_continues_recorded_ai_move_without_branching(_config_file):
     moves = [0, 1, 2]
     page, s = _page_with_history(moves, mode="pvc", step=3)
     try:
-        # rewinding to step 1 (O/AI to move) schedules the AI turn
+        # rewinding to step 1 (O/AI to move) pauses auto-play; the user resumes
         page.go_to_step(1)
         assert page.step_idx == 1
-        assert page.pvc_timer.isActive()
-        page.pvc_timer.stop()
+        assert not page.pvc_timer.isActive()
         # replay mode plays moves[1] (the recorded O move) instead of searching
         page.run_ai()
         assert page.step_idx == 2

@@ -96,7 +96,7 @@ fn sample_move_from_target(counts: &[(i32, f32)], target: &[f32], rng: &mut dyn 
     let mut picked = counts.len() - 1;
     for (j, (k, _)) in counts.iter().enumerate() {
         acc += target[*k as usize] as f64;
-        if r <= acc {
+        if r < acc {
             picked = j;
             break;
         }

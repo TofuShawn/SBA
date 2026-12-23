@@ -325,17 +325,22 @@ class EndfieldPage(QWidget):
         renderer = self._svg_renderer(rel_path)
         if renderer is None:
             return None
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        size_key = (w, h, round(dpr, 3))
         layers = getattr(self, "_backdrop_layers", None)
-        if layers is None or getattr(self, "_backdrop_layers_size", None) != (w, h):
+        if layers is None or getattr(self, "_backdrop_layers_size", None) != size_key:
             layers = {}
             self._backdrop_layers = layers
-            self._backdrop_layers_size = (w, h)
+            self._backdrop_layers_size = size_key
         wash_key = wash.rgba() if wash is not None else 0
         key = (rel_path, wash_key, blur)
         cached = layers.get(key)
         if cached is None:
-            pad = int(math.ceil(blur * 2)) if blur > 0 else 0
-            pw, ph = w + 2 * pad, h + 2 * pad
+            phys_w = max(1, int(round(w * dpr)))
+            phys_h = max(1, int(round(h * dpr)))
+            phys_blur = blur * dpr
+            pad = int(math.ceil(phys_blur * 2)) if phys_blur > 0 else 0
+            pw, ph = phys_w + 2 * pad, phys_h + 2 * pad
             vb = renderer.viewBoxF()
             iw = vb.width() if vb.width() > 0 else float(renderer.defaultSize().width() or w)
             ih = vb.height() if vb.height() > 0 else float(renderer.defaultSize().height() or h)
@@ -348,13 +353,14 @@ class EndfieldPage(QWidget):
             cp.setRenderHint(QPainter.Antialiasing, True)
             renderer.render(cp, target)
             cp.end()
-            if blur > 0:
-                composed = qtui._blur_pixmap(composed, blur)
-            cropped = composed.copy(pad, pad, w, h) if pad > 0 else composed
+            if phys_blur > 0:
+                composed = qtui._blur_pixmap(composed, phys_blur)
+            cropped = composed.copy(pad, pad, phys_w, phys_h) if pad > 0 else composed
             if wash is not None:
                 wp = QPainter(cropped)
-                wp.fillRect(0, 0, w, h, wash)
+                wp.fillRect(0, 0, phys_w, phys_h, wash)
                 wp.end()
+            cropped.setDevicePixelRatio(dpr)
             layers[key] = cropped
             cached = cropped
         return cached

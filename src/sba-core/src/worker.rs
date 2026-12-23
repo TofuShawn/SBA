@@ -73,12 +73,7 @@ where
         if n == 0 {
             return Ok(Vec::new());
         }
-        Ok(forward_rows(
-            &self.model,
-            &self.device,
-            planes,
-            next_bucket(n),
-        ))
+        forward_rows(&self.model, &self.device, planes, next_bucket(n))
     }
 }
 
@@ -172,7 +167,7 @@ impl<B: Backend> DirectEvaluator<B> {
 
 impl<B: Backend> search::Evaluator for DirectEvaluator<B> {
     fn evaluate(&mut self, planes: [f32; 324]) -> Result<([f32; 81], f32), String> {
-        let mut rows = forward_rows(&self.model, &self.device, &[planes], 1);
+        let mut rows = forward_rows(&self.model, &self.device, &[planes], 1)?;
         if rows.len() != 1 {
             return Err(format!("direct forward returned {} rows for 1", rows.len()));
         }
@@ -184,7 +179,7 @@ impl<B: Backend> search::Evaluator for DirectEvaluator<B> {
         if n == 0 {
             return Ok(Vec::new());
         }
-        Ok(forward_rows(&self.model, &self.device, &planes, n))
+        forward_rows(&self.model, &self.device, &planes, n)
     }
 }
 
@@ -195,7 +190,7 @@ fn forward_rows<B: Backend>(
     device: &B::Device,
     planes: &[[f32; 324]],
     batch_rows: usize,
-) -> NetRows {
+) -> Result<NetRows, String> {
     let n_real = planes.len();
     debug_assert!(batch_rows >= n_real);
     let mut flat = vec![0.0f32; batch_rows * 324];
@@ -208,15 +203,26 @@ fn forward_rows<B: Backend>(
     let logits = logits
         .into_data()
         .to_vec::<f32>()
-        .expect("f32 policy logits");
-    let values = values.into_data().to_vec::<f32>().expect("f32 values");
-    (0..n_real)
+        .map_err(|e| format!("f32 policy logits readback failed: {e:?}"))?;
+    let values = values
+        .into_data()
+        .to_vec::<f32>()
+        .map_err(|e| format!("f32 values readback failed: {e:?}"))?;
+    if logits.len() < n_real * 81 || values.len() < n_real {
+        return Err(format!(
+            "model output shape mismatch: logits={}, values={}, expected at least {} rows",
+            logits.len(),
+            values.len(),
+            n_real
+        ));
+    }
+    Ok((0..n_real)
         .map(|row| {
             let mut arr = [0.0f32; 81];
             arr.copy_from_slice(&logits[row * 81..(row + 1) * 81]);
             (arr, values[row])
         })
-        .collect()
+        .collect())
 }
 
 /// Smallest bucket >= n; beyond the buckets, round up to a multiple of 256.

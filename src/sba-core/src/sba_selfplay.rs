@@ -129,14 +129,18 @@ fn main() {
         || !(0.0..=1.0).contains(&args.dirichlet_eps)
         || !args.c_puct.is_finite()
         || args.c_puct < 0.0
+        || !args.uct_c.is_finite()
+        || args.uct_c < 0.0
         || !args.temp_start.is_finite()
         || args.temp_start < 0.0
         || !args.temp_end.is_finite()
         || args.temp_end < 0.0
+        || !args.temp_min.is_finite()
+        || args.temp_min < 0.0
     {
         eprintln!(
-            "invalid arguments: sims={}, threads={}, dirichlet_eps={}, c_puct={}, temp_start={}, temp_end={}",
-            args.sims, args.threads, args.dirichlet_eps, args.c_puct, args.temp_start, args.temp_end
+            "invalid arguments: sims={}, threads={}, dirichlet_eps={}, c_puct={}, uct_c={}, temp_start={}, temp_end={}, temp_min={}",
+            args.sims, args.threads, args.dirichlet_eps, args.c_puct, args.uct_c, args.temp_start, args.temp_end, args.temp_min
         );
         std::process::exit(2);
     }
@@ -296,33 +300,59 @@ fn run_threads<F>(
     F: Fn(f32, &mut rand::rngs::StdRng) -> Result<search::GameOutcome, String> + Sync,
 {
     let play_one = &play_one;
+    let aborted = std::sync::atomic::AtomicBool::new(false);
+    let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let record_err = |msg: String| {
+        aborted.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut guard) = first_err.lock() {
+            if guard.is_none() {
+                *guard = Some(msg);
+            }
+        }
+    };
+    let aborted_ref = &aborted;
+    let record_err_ref = &record_err;
     std::thread::scope(|s| {
         for _ in 0..args.threads.min(args.games) {
             s.spawn(move || loop {
+                if aborted_ref.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 let idx = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if idx >= args.games {
                     break;
                 }
                 let seed = args.seed_base.wrapping_add(idx as u64);
                 // temp: linear start->end across the round, clamped at
-                // temp_min (games == 1 -> frac 0 -> temp_start)
+                // temp_min (unless both start and end are explicitly 0.0 for greedy)
                 let denom = (args.games as f32 - 1.0).max(1.0);
                 let frac = idx as f32 / denom;
-                let temp =
-                    (args.temp_start + (args.temp_end - args.temp_start) * frac).max(args.temp_min);
+                let raw_temp = args.temp_start + (args.temp_end - args.temp_start) * frac;
+                let temp = if args.temp_start == 0.0 && args.temp_end == 0.0 {
+                    0.0
+                } else {
+                    raw_temp.max(args.temp_min)
+                };
                 let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-                let game = play_one(temp, &mut rng)
-                    .unwrap_or_else(|e| fail(4, &format!("game {idx} failed: {e}")));
+                let game = match play_one(temp, &mut rng) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        record_err_ref(format!("game {idx} failed: {e}"));
+                        break;
+                    }
+                };
                 let mut rec = game.record;
                 rec.meta.seed = seed;
                 rec.meta.result = game.result.clone();
                 rec.meta.weights_sha = weights_sha.to_string();
-                let rec_idx = args
-                    .start_idx
-                    .checked_add(idx)
-                    .unwrap_or_else(|| fail(4, "record index overflow"));
-                rec.write(&args.out, rec_idx)
-                    .unwrap_or_else(|e| fail(4, &format!("record write failed: {e}")));
+                let Some(rec_idx) = args.start_idx.checked_add(idx) else {
+                    record_err_ref(String::from("record index overflow"));
+                    break;
+                };
+                if let Err(e) = rec.write(&args.out, rec_idx) {
+                    record_err_ref(format!("record write failed: {e}"));
+                    break;
+                }
                 total_moves.fetch_add(rec.moves(), std::sync::atomic::Ordering::SeqCst);
                 let d = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 event(serde_json::json!({
@@ -349,4 +379,9 @@ fn run_threads<F>(
             });
         }
     });
+    if let Ok(mut guard) = first_err.lock() {
+        if let Some(msg) = guard.take() {
+            fail(4, &msg);
+        }
+    };
 }

@@ -149,12 +149,17 @@ int32_t __stdcall sba_minimax_normal(const int32_t *board9, int32_t player,
         if (out_score) *out_score = 0.0;
         return -1;
     }
+    if (player != 1 && player != 2) {
+        if (out_best) *out_best = -1;
+        if (out_score) *out_score = 0.0;
+        return -2;
+    }
     uint16_t x = 0, o = 0;
     for (int32_t i = 0; i < 9; i++) {
         if (board9[i] == 1) x |= (uint16_t)(1u << i);
         else if (board9[i] == 2) o |= (uint16_t)(1u << i);
     }
-    if (SBA_LUT_IS_WIN[x] || SBA_LUT_IS_WIN[o]) {
+    if (SBA_LUT_IS_WIN[x] || SBA_LUT_IS_WIN[o] || (((x | o) & SBA_FULL9) == SBA_FULL9)) {
         if (out_best) *out_best = -1;
         if (out_score) *out_score = 0.0;
         return 0;
@@ -291,8 +296,9 @@ static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
                         : (0.65 + 0.15 * (double)live_cnt[m]
                            + (((crit_mask >> m) & 1u) ? 0.65 : 0.0));
 
-        if (use_tb && n_emp <= 2) {
-            int32_t v = g_tb[tb_key_bb(bb->p[0][m], bb->p[1][m])];
+        if (use_tb && n_emp <= 2 && (bb->p[0][m] & bb->p[1][m]) == 0u) {
+            int32_t tbk = tb_key_bb(bb->p[0][m], bb->p[1][m]);
+            int32_t v = (tbk >= 0 && tbk < TB_SIZE) ? g_tb[tbk] : 127;
             if (v != 127) {
                 int32_t tb_cur = ((n_my + n_th) & 1) ? 2 : 1;
                 int32_t sign = (tb_cur == player) ? 1 : -1;
@@ -317,7 +323,7 @@ static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
 
     /* 4. Tempo & free-move awareness at horizon */
     double tempo = (to_move == player) ? 1.0 : -1.0;
-    if (active < 0 || !(mopen & (uint16_t)(1u << active))) {
+    if (active < 0 || active >= SBA_N_MACROS || !(mopen & (uint16_t)(1u << active))) {
         score += 100.0 * tempo;
     } else {
         int32_t tm = to_move - 1;
@@ -879,6 +885,7 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     static const SbaProOpts PRO_DEFAULTS = {1, 1, 1, 1, 1, 300000};
     const SbaProOpts *o = opts_in ? opts_in : &PRO_DEFAULTS;
     if (out_best) *out_best = -1;
+    if (out_score) *out_score = 0.0;
     if (!cells || !macro || (player != 1 && player != 2) || depth <= 0) return -2;
 
     SbaBB bb;
@@ -915,7 +922,11 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     /* fallback move: center preference, deterministic */
     int32_t legal[81];
     int32_t n_legal = legal_list_bb(&bb, active, legal);
-    int32_t best_move = n_legal ? legal[0] : -1;
+    if (n_legal == 0) {
+        free(ps.slots);
+        return -1;
+    }
+    int32_t best_move = legal[0];
     for (int32_t i = 0; i < n_legal; i++) {
         if (legal[i] == 40) { best_move = 40; break; }
     }
@@ -954,7 +965,8 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
                                       d - 1, -beta, -root_alpha, &ps, o,
                                       use_tb);
             } else {
-                double nw_beta = root_alpha + 1e-4;
+                double nw_eps = fmax(1e-3, fabs(root_alpha) * 1e-5);
+                double nw_beta = root_alpha + nw_eps;
                 if (nw_beta > beta) nw_beta = beta;
                 val = -pro_negamax_bb(&child, next_player, next_active,
                                       d - 1, -nw_beta, -root_alpha, &ps, o,
