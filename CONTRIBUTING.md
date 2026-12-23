@@ -49,10 +49,10 @@ Run all pre-commit gates in order (stopping at the first failure):
 python dev.py check
 ```
 
-This runs `lint`, `format`, `fmt`, `mypy`, `cgate`, `clippy`, `clippy-core`,
-`test-rust`, `test`, and `self-test` sequentially (see
-[`docs/development.md`](docs/development.md) to run individual tasks or forward
-extra flags).
+This runs `lint`, `format`, `fmt`, `mypy`, `cgate`, `report`, `clippy`,
+`clippy-core`, `clippy-tui`, `test-rust`, `test`, and `self-test` sequentially
+(see [`docs/development.md`](docs/development.md) to run individual tasks or
+forward extra flags).
 
 **CPU-only / headless environments:**
 

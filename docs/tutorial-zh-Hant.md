@@ -727,7 +727,7 @@ def get_basic_move(game):
 
 ---
 
-## 第 7 章：Minimax —— 窮舉搜索（對應 ai.py 第 138 行起）
+## 第 7 章：Minimax —— 窮舉搜索（概念簡化版；實際引擎在 `src/engines/sba_minimax.c` 與 `src/sba-engine/`）
 
 ### 7.1 核心思想：雙方都完美時會怎樣？
 
@@ -879,13 +879,13 @@ def eval_ultimate(game, player):
 
 ### 7.7 對照項目源碼
 
-- 普通模式：`_minimax_normal` + `minimax_move_normal`（ai.py 第 138-176 行）
-- 終極模式：`_minimax_ultimate` + `minimax_move_ultimate`（第 234-283 行），還有動態深度（着法少時多搜一層）
-- 進階版 **Minimax Pro**：negamax + 置換表 + 迭代加深 + killer move + LMR + aspiration（第 1057-1155 行）——先跳過，第 9 章介紹思想
+- 普通模式：`negamax_normal_bb`／`sba_minimax_normal`（`src/engines/sba_minimax.c`，由 `src/sba-engine/src/engine.rs` 分派）
+- 終極模式：`ab_ultt_bb`／`sba_minimax_ultimate`（同檔，`eval_ultt_bb` 靜態評估），還有動態深度（着法少時多搜一層）
+- 進階版 **Minimax Pro**：`pro_negamax_bb`／`sba_minimax_pro`（同檔，negamax + 置換表 + 迭代加深 + killer move + LMR + aspiration）——先跳過，第 9 章介紹思想
 
 ---
 
-## 第 8 章：MCTS —— 蒙特卡洛樹搜索（對應 ai.py 第 285 行起）
+## 第 8 章：MCTS —— 蒙特卡洛樹搜索（概念簡化版；實際引擎在 `src/engines/sba_mcts.c` 與 `src/sba-engine/`）
 
 ### 8.1 和 Minimax 的區別
 
@@ -1199,7 +1199,7 @@ class NodePool:
 - **LMR（Late Move Reduction）**：排序靠後的着法多半差，用較淺深度搜
 - **Aspiration Window**：猜一個分數區間搜，猜錯再放寬
 
-這些是國際象棋引擎的標準套路。井字棋項目裏是"殺雞用牛刀"，但對學習極有價值——這就是項目 ai.py 第 1057-1155 行的 Minimax Pro。
+這些是國際象棋引擎的標準套路。井字棋項目裏是"殺雞用牛刀"，但對學習極有價值——這就是項目 `src/engines/sba_minimax.c` 裏 `sba_minimax_pro`（Minimax Pro）的由來。
 
 ---
 
@@ -1416,7 +1416,7 @@ AlphaZero = **神經網絡 + MCTS**。神經網絡學習"哪個局面好、哪�
 - **策略頭（policy head）**：每步棋的"先驗概率"——網絡覺得哪步值得下
 - **價值頭（value head）**：當前局面對誰的勝率——替代隨機模擬到終局
 
-對應項目 `AZNet.forward`（alphazero.py 第 157 行）：`return p, torch.tanh(self.val_fc2(v))`——策略概率 + 一個 -1~1 的價值。
+對應項目 `AZNet.forward`（`src/az/alphazero.py`）：`return p, torch.tanh(self.val_fc2(v))`——策略概率 + 一個 -1~1 的價值。
 
 ### 13.3 神經網絡怎麼"看"棋盤
 

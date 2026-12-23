@@ -153,11 +153,13 @@ and the engine switches.
 ### 2. Terminal UI (TUI)
 
 ```bash
-python sba.py --tui
+python sba.py --tui                 # Python Textual TUI
+cargo run --release -p sba-tui      # Native Rust TUI (src/sba-tui, in-process sba-engine)
 ```
 
-Textual terminal app, same engines and settings; good for SSH / headless
-boxes.
+Both terminal front ends share `config.toml`, the same engines, and the same
+HUD/board layout (the native Rust TUI has zero Python overhead and auto-switches
+to ASCII borders on legacy Windows `conhost.exe`); good for SSH / headless boxes.
 
 CLI flags (identical for `python sba.py` and `python src/session/SBA.py`):
 
@@ -241,19 +243,19 @@ temp directory** (the same path guard covers config saves).
 ## Architecture map
 
 ```
-      UI LAYER (pick one — two front ends, one backend)
-  +----------------------+  +----------------------+
-  | src/ui/qtui.py  [5a] |  | src/ui/tui.py  [5b] |
-  | PySide6 desktop      |  | rich terminal        |
-  +----------+-----------+  +----------+-----------+
-             |                         |
-             +------------+------------+
+      UI LAYER (pick one — three front ends, shared native backend)
+  +--------------------+  +--------------------+  +--------------------+
+  | src/ui/qtui.py [5a]|  | src/ui/tui.py [5b] |  | src/sba-tui/  [5c] |
+  | PySide6 desktop    |  | Textual terminal   |  | Native Rust TUI    |
+  +---------+----------+  +---------+----------+  +---------+----------+
+            |                       |
+            +-------------+---------+
                           |
       GLUE LAYER          v
   +------------------------------------------------------+
   | src/session/SBA.py  [4]                              |
   | CLI entry · session state · bilingual strings        |
-  | --tui / --bench-tui / --train-tui / --train-az        |
+  | --tui / --bench-tui / --train-tui / --train-az       |
   +---------------------------+--------------------------+
                               |
       ENGINE LAYER            v

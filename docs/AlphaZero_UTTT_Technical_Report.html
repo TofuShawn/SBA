@@ -796,7 +796,7 @@ pub struct SbaState {
     }</code></pre>
 </div>
 
-<p>三個入口的差異只在 C 側樹型：<b>MCTS</b> 走完整樹並支援根並行（§5.4）；<b>MCTS+RAVE／GRAVE</b> 走 <span class="kbd">_c_rave_grave_move</span>——單線程（RAVE 統計的根並行是獨立專案），樹重用掛在 <span class="kbd">_C_PREV['RAVE']</span>／<span class="kbd">['GRAVE']</span>，bias 由 <span class="kbd">rave_k</span> 開關驅動；<b>Flat MCTS</b>（研究基線，不在選單）走平坦核，每著法以獨立 playout 評分。Tree-reuse 的所有權規則（D63：熱 arena 在 <span class="kbd">_TREE_REUSE_LOCK</span> 下 pop、獨佔直到寫回）與 §5.4 的根並行共用同一套槽位契約。</p>
+<p>三個入口均已隨 D97 下沉至 <span class="kbd">src/sba-engine/src/engine.rs</span>，差異只在 C 側樹型：<b>MCTS</b>（<span class="kbd">mcts_move</span>）與 <b>MCTS+RAVE／GRAVE</b>（<span class="kbd">rave_grave_move</span>，已於 <span class="kbd">73c260f</span> 支援根並行）皆可開多執行緒並行並透過 <span class="kbd">sba-engine</span> 的互斥樹快取槽位（<span class="kbd">"MCTS"</span>／<span class="kbd">"RAVE"</span>／<span class="kbd">"GRAVE"</span>）做樹重用，RAVE／GRAVE 的 bias 由 <span class="kbd">rave_k</span> 開關驅動；<b>Flat MCTS</b>（研究基線，不在標準選單）走平坦核，每著法以獨立 playout 評分。Tree-reuse 的所有權規則（D63／D97：熱 arena 在 <span class="kbd">pop_prev</span> 下獨佔取出、搜尋完由 <span class="kbd">park_prev</span> 寫回）與 §5.4 的根並行共用同一套槽位契約。</p>
 <h3>3.6 殘局表 Solver 與開局書</h3>
 <p>普通 3×3 井字棋的 3<sup>9</sup> = 19,683 個盤面已由預計算表庫驅動（D38）：<span class="kbd">Tablebase::solve()</span>（<span class="kbd">src/sba-engine/src/tablebase.rs</span> 第 70–80 行）以記憶化 DFS 一次求解全表，<span class="kbd">data/tt_normal.bin</span> 改由 Rust 寫出、僅供核對讀回；<span class="kbd">solver_move()</span>（第 155–179 行）專責普通模式完美落子（終極模式 Solver 由 <span class="kbd">ai</span> 導流至原生 C 樹）。原 Python 版 <span class="kbd">src/analysis/tablebase.py</span>（<span class="kbd">build_tablebase()</span>／<span class="kbd">build_micro_tablebase()</span>）已隨 D97 退役。</p>
 

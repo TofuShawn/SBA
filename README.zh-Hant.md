@@ -117,10 +117,11 @@ python src/session/SBA.py --qt
 ### 2. 終端機版（TUI）
 
 ```bash
-python sba.py --tui
+python sba.py --tui                 # Python Textual 終端機版
+cargo run --release -p sba-tui      # 原生 Rust 終端機版（src/sba-tui，進程內直呼 sba-engine）
 ```
 
-Textual 終端機介面，同一套引擎與設定；適合 SSH／無 GUI 環境。
+兩套終端機介面共用 `config.toml`、同一批引擎與對齊的 HUD／棋盤版面（原生 Rust TUI 免 Python 啟動開銷，並在傳統 Windows `conhost.exe` 自動切換 ASCII 框線）；適合 SSH／無 GUI 環境。
 
 CLI 參數（`python sba.py` 與 `python src/session/SBA.py` 同一組）：
 
@@ -198,18 +199,18 @@ LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RA
 ## 架構地圖
 
 ```
-      UI 層（二選一——兩個前端、同一後端）
-  +----------------------+  +----------------------+
-  | src/ui/qtui.py  [5a] |  | src/ui/tui.py  [5b]  |
-  | PySide6 桌面版        |  | rich 終端機版        |
-  +----------+-----------+  +----------+-----------+
-             |                         |
-             +------------+------------+
+      UI 層（三選一——三個前端、共用原生後端）
+  +--------------------+  +--------------------+  +--------------------+
+  | src/ui/qtui.py [5a]|  | src/ui/tui.py [5b] |  | src/sba-tui/  [5c] |
+  | PySide6 桌面版     |  | Textual 終端機版   |  | 原生 Rust 終端機版 |
+  +---------+----------+  +---------+----------+  +---------+----------+
+            |                       |
+            +-------------+---------+
                           |
       黏合層               v
   +------------------------------------------------------+
   | src/session/SBA.py  [4]                              |
-  | CLI 入口 · 會話狀態 · 雙語字串                         |
+  | CLI 入口 · 會話狀態 · 雙語字串                       |
   | --tui / --bench-tui / --train-tui / --train-az       |
   +---------------------------+--------------------------+
                               |
