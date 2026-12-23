@@ -281,30 +281,39 @@ class RustInferClient:
 
     def request(self, payload, timeout=_REQ_TIMEOUT):
         """Send one JSON request and wait for its JSON reply."""
-        with self._lock:
-            if self._closed or self.proc.poll() is not None or self.proc.stdin is None:
-                raise RuntimeError("Rust inference server is not running")
-            line = json.dumps(payload, separators=(",", ":")) + "\n"
-            try:
-                self.proc.stdin.write(line)
-                self.proc.stdin.flush()
-            except (OSError, ValueError) as exc:
-                self._close_locked()
-                raise RuntimeError(f"failed writing to Rust inference server: {exc}") from exc
-            try:
-                raw = _readline_with_timeout(self.proc, self._lines, timeout, self._stderr_tail)
-            except Exception:
-                self._close_locked()
-                raise
-            try:
-                resp = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                self._close_locked()
-                raise RuntimeError(f"bad JSON from Rust inference server: {raw!r}") from exc
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                err = resp.get("error") if isinstance(resp, dict) else resp
-                raise RuntimeError(f"Rust inference error: {err}")
-            return resp
+        closed_on_error = False
+        try:
+            with self._lock:
+                if self._closed or self.proc.poll() is not None or self.proc.stdin is None:
+                    raise RuntimeError("Rust inference server is not running")
+                line = json.dumps(payload, separators=(",", ":")) + "\n"
+                try:
+                    self.proc.stdin.write(line)
+                    self.proc.stdin.flush()
+                except (OSError, ValueError) as exc:
+                    self._close_locked()
+                    closed_on_error = True
+                    raise RuntimeError(f"failed writing to Rust inference server: {exc}") from exc
+                try:
+                    raw = _readline_with_timeout(self.proc, self._lines, timeout, self._stderr_tail)
+                except Exception:
+                    self._close_locked()
+                    closed_on_error = True
+                    raise
+                try:
+                    resp = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    self._close_locked()
+                    closed_on_error = True
+                    raise RuntimeError(f"bad JSON from Rust inference server: {raw!r}") from exc
+                if not isinstance(resp, dict) or not resp.get("ok"):
+                    err = resp.get("error") if isinstance(resp, dict) else resp
+                    raise RuntimeError(f"Rust inference error: {err}")
+                return resp
+        finally:
+            if closed_on_error:
+                self._reader.join(timeout=1.0)
+                self._drainer.join(timeout=1.0)
 
     def search(
         self, game, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE, tree_reuse=None
@@ -381,10 +390,22 @@ def get_client(weights_path):
         if _CLIENT is not None and _CLIENT.matches(weights_path):
             return _CLIENT
         old, _CLIENT = _CLIENT, None
-        if old is not None:
-            old.close()
-        _CLIENT = RustInferClient(weights_path)
-        return _CLIENT
+    if old is not None:
+        old.close()
+    new_client = RustInferClient(weights_path)
+    with _CLIENT_LOCK:
+        if _CLIENT is not None and _CLIENT.matches(weights_path):
+            existing = _CLIENT
+            replaced = None
+        else:
+            replaced, _CLIENT = _CLIENT, new_client
+            existing = None
+    if existing is not None:
+        new_client.close()
+        return existing
+    if replaced is not None:
+        replaced.close()
+    return new_client
 
 
 def reset():

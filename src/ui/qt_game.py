@@ -334,8 +334,8 @@ class GamePage(EndfieldPage):
             self.go_to_step(len(self.session.get("moves", [])))
 
     def on_pause_shortcut(self):
-        """P: pause/resume the CvC loop (ignored outside CvC, like the TUI)."""
-        if self.session is not None and self.session.get("mode") == "cvc":
+        """P: pause/resume CvC or resume a rewound PvC AI turn (TUI parity)."""
+        if self.session is not None and self.session.get("mode") in ("cvc", "pvc"):
             self.on_pause_clicked()
 
     def _hist_step(self, delta):
@@ -1534,6 +1534,8 @@ class GamePage(EndfieldPage):
 
     def on_pause_clicked(self):
         s = self.session
+        if s is None or self.game is None:
+            return
         if s["mode"] == "pvc":
             rewound = self.step_idx < len(s.get("moves", []))
             if rewound and not self.game.is_over() and is_ai_turn(s) and not self.busy:

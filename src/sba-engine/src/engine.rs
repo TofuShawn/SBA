@@ -92,7 +92,9 @@ fn parse_opts(v: Option<&Value>) -> CSearchOpts {
     let mut o = CSearchOpts::default();
     let Some(x) = v else { return o };
     if let Some(n) = x.get("uct_c").and_then(Value::as_f64) {
-        o.uct_c = n;
+        if n.is_finite() {
+            o.uct_c = n.clamp(0.0, 100.0);
+        }
     }
     for (key, slot) in [
         ("dynamic_uct", 0usize),
@@ -167,7 +169,11 @@ fn pick_merged_move(game: &sba_game::SbaGame, stats: &[CRootStat], budget: u32) 
     if stats.is_empty() {
         return None;
     }
-    let min_visits = (budget / MIN_VISIT_DIVISOR).max(MIN_VISIT_FLOOR) as f64;
+    let total_visits: f64 = stats.iter().map(|s| s.visits).sum();
+    let eff_budget = (budget as f64).min(total_visits.max(1.0));
+    let min_visits = (eff_budget / MIN_VISIT_DIVISOR as f64)
+        .floor()
+        .max(MIN_VISIT_FLOOR as f64);
     let qualifies = |s: &CRootStat| s.visits >= min_visits;
     let cands: Vec<&CRootStat> = {
         let q: Vec<&CRootStat> = stats.iter().filter(|s| qualifies(s)).collect();
@@ -874,7 +880,7 @@ fn handle_move(v: &Value) -> Result<Value, String> {
     let budget = v
         .get("budget")
         .and_then(Value::as_u64)
-        .map(|n| n.clamp(1, u32::MAX as u64) as u32)
+        .map(|n| n.clamp(1, MAX_C_ITERS as u64) as u32)
         .unwrap_or(800);
     let depth = v
         .get("depth")
@@ -1200,7 +1206,7 @@ fn handle_analyze(v: &Value) -> Result<Value, String> {
     let budget = v
         .get("budget")
         .and_then(Value::as_u64)
-        .map(|n| n.clamp(1, u32::MAX as u64) as u32)
+        .map(|n| n.clamp(1, MAX_C_ITERS as u64) as u32)
         .unwrap_or(2000);
     let reuse = field_bool(v, "tree_reuse", true);
     let multithreaded = field_bool(v, "multithreaded", false);

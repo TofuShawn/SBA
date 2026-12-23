@@ -75,7 +75,10 @@ static int32_t ubfm_ensure_cap(UbfmTree *t, int32_t extra) {
     if ((int64_t)t->n + (int64_t)extra <= (int64_t)t->cap) return 0;
     int64_t new_cap = (int64_t)t->cap * 2;
     while (new_cap < (int64_t)t->n + (int64_t)extra) new_cap *= 2;
-    if (new_cap > INT32_MAX / 2) return -1;
+    if (new_cap > 1048576) {
+        new_cap = 1048576;
+        if (new_cap < (int64_t)t->n + (int64_t)extra) return -1;
+    }
     UbfmNode *na = (UbfmNode *)realloc(t->arena, (size_t)new_cap * sizeof(UbfmNode));
     if (!na) return -1;
     memset(na + t->cap, 0, (size_t)(new_cap - t->cap) * sizeof(UbfmNode));

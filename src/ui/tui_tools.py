@@ -36,7 +36,7 @@ from textual.widgets import (
     Static,
 )
 
-from session.SBA import BENCH_AI_NAMES, _NORMAL_EXCLUDED, ai_options_annotated
+from session.SBA import ai_options_annotated
 
 HINT_PARAMS = "[TAB] 下一欄 · [ENTER] 開始 · [1] 參數頁 · [2] 進度頁 · [Q] 離開"
 HINT_RUN = "[2] 進度頁 · [1] 回參數頁（可調整後重跑） · [Q] 離開"
@@ -153,15 +153,12 @@ class BenchTUI(App):
         self._col_keys = None
 
     def compose(self) -> ComposeResult:
-        is_normal = self._cfg["game_type"] == "normal"
-        names = (
-            [n for n in BENCH_AI_NAMES if n not in _NORMAL_EXCLUDED]
-            if is_normal
-            else list(BENCH_AI_NAMES)
-        )
-        engines = [(n, n) for n in names]
+        gt = self._cfg["game_type"]
+        is_normal = gt == "normal"
+        engines = [(label, key) for key, label in ai_options_annotated(gt).items()]
+        names = {key for _label, key in engines}
         default_a = "Minimax" if is_normal else "MCTS"
-        default_b = "Random" if is_normal else "MCTS+GRAVE"
+        default_b = "Minimax Pro" if is_normal else "MCTS+GRAVE"
         val_a = self._cfg["ai_a"] if self._cfg["ai_a"] in names else default_a
         val_b = self._cfg["ai_b"] if self._cfg["ai_b"] in names else default_b
         with _Page(id="page-params", classes="page-visible"):

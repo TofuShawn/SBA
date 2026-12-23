@@ -1567,7 +1567,17 @@ class GameScreen(Screen):
 
     def _render_help(self):
         s = self.session
-        extra = (" · p " + t("pause/resume", "暫停/繼續")) if s["mode"] == "cvc" else ""
+        pvc_can_resume = (
+            s["mode"] == "pvc"
+            and s.get("pvc_paused", False)
+            and not self._game().is_over()
+            and is_ai_turn(s)
+        )
+        extra = (
+            (" · p " + t("pause/resume", "暫停/繼續"))
+            if (s["mode"] == "cvc" or pvc_can_resume)
+            else ""
+        )
         help_text = (
             "b "
             + t("revert", "悔棋")

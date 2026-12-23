@@ -181,7 +181,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 && par[cur].bb.macro_won[1] == target_bb.macro_won[1]
                 && par[cur].bb.macro_open == target_bb.macro_open) {
                 int32_t new_root = rave_copy_subtree(tree, prev, cur, -1);
-                if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
+                if (new_root >= 0 && tree->n < max_nodes) {
                     root = &arena[new_root];
                     root->parent = -1;
                     root->move = -1;

@@ -102,17 +102,36 @@ impl AppConfig {
                     } else {
                         std::env::current_dir().unwrap_or_default().join(&candidate)
                     };
-                    let check = abs
-                        .parent()
-                        .and_then(|p| p.canonicalize().ok())
-                        .unwrap_or(abs);
+                    let check = if abs.symlink_metadata().is_ok() {
+                        abs.canonicalize().ok()
+                    } else {
+                        let mut tail = Vec::new();
+                        let mut cur = abs.as_path();
+                        loop {
+                            if cur.symlink_metadata().is_ok() {
+                                break cur.canonicalize().ok().map(|mut base| {
+                                    for comp in tail.into_iter().rev() {
+                                        base.push(comp);
+                                    }
+                                    base
+                                });
+                            }
+                            match (cur.file_name(), cur.parent()) {
+                                (Some(name), Some(parent)) => {
+                                    tail.push(name);
+                                    cur = parent;
+                                }
+                                _ => break None,
+                            }
+                        }
+                    };
                     let roots = [
                         std::env::current_dir()
                             .ok()
                             .and_then(|p| p.canonicalize().ok()),
                         std::env::temp_dir().canonicalize().ok(),
                     ];
-                    roots.into_iter().flatten().any(|r| check.starts_with(&r))
+                    check.is_some_and(|c| roots.into_iter().flatten().any(|r| c.starts_with(&r)))
                 };
                 if !allowed {
                     eprintln!("[sba-tui] ignoring unsafe SBA_CONFIG outside cwd/temp: {trimmed}");

@@ -329,7 +329,8 @@ fn run(args: Args) -> Result<(), String> {
 
             let (pred_p, pred_v) = model.forward(x);
             let logp = log_softmax(pred_p + mask_bias, 1);
-            let loss_p = (target_p * logp).sum_dim(1).mean().neg();
+            let safe_logp = logp.mask_fill(target_p.clone().lower_equal_elem(0.0), 0.0);
+            let loss_p = (target_p * safe_logp).sum_dim(1).mean().neg();
             let diff = pred_v.squeeze::<1>(1) - target_z;
             let loss_v = diff.clone().mul(diff).mean();
             let loss = loss_p.clone() + loss_v.clone();
