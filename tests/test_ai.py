@@ -83,7 +83,16 @@ def test_mcts_family_rejects_normal_boards():
     set_engine_config({"engine": {"opening_book": False}})
     try:
         g = NormalGame()
-        for engine in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE", "Flat MCTS"):
+        for engine in (
+            "MCTS",
+            "MCTS+RAVE",
+            "MCTS+GRAVE",
+            "MCTS+MCPS",
+            "MCTS+Hybrid",
+            "UBFM",
+            "Descent",
+            "Flat MCTS",
+        ):
             with pytest.raises(RuntimeError):
                 get_ai_move(g, engine, 300)
     finally:
@@ -168,6 +177,10 @@ def test_engine_raise_paths_without_the_dll(monkeypatch):
             ("MCTS", 100),
             ("MCTS+RAVE", 100),
             ("MCTS+GRAVE", 100),
+            ("MCTS+MCPS", 100),
+            ("MCTS+Hybrid", 100),
+            ("UBFM", 100),
+            ("Descent", 100),
             ("Flat MCTS", 100),
             ("Solver", 100),
         ):
@@ -206,6 +219,10 @@ def test_ultimate_game_winning_moves():
     assert get_ai_move(gu, "Minimax Pro", 300, 4) == (2, 2)
     assert get_ai_move(gu, "MCTS+RAVE", 2000) == (2, 2)
     assert get_ai_move(gu, "MCTS+GRAVE", 2000) == (2, 2)
+    assert get_ai_move(gu, "MCTS+MCPS", 2000) == (2, 2)
+    assert get_ai_move(gu, "MCTS+Hybrid", 1200) == (2, 2)
+    assert get_ai_move(gu, "UBFM", 400) == (2, 2)
+    assert get_ai_move(gu, "Descent", 400) == (2, 2)
 
 
 def test_cvc_termination():
@@ -217,6 +234,10 @@ def test_cvc_termination():
         ("ultimate", "Minimax Pro", "Random"),
         ("ultimate", "MCTS+RAVE", "Random"),
         ("ultimate", "MCTS+GRAVE", "Random"),
+        ("ultimate", "MCTS+MCPS", "Random"),
+        ("ultimate", "MCTS+Hybrid", "Random"),
+        ("ultimate", "UBFM", "Random"),
+        ("ultimate", "Descent", "Random"),
     ):
         game = NormalGame() if gt == "normal" else RustUltimateGame()
         guard = 0
@@ -242,6 +263,10 @@ def test_pvc_termination():
                 "MCTS",
                 "MCTS+RAVE",
                 "MCTS+GRAVE",
+                "MCTS+MCPS",
+                "MCTS+Hybrid",
+                "UBFM",
+                "Descent",
                 "Solver",
             ),
         ),

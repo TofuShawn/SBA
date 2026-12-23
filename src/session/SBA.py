@@ -45,8 +45,9 @@ from az import rustbridge, rustinfer  # noqa: E402
 from az.rustbridge import RustUltimateGame  # noqa: E402
 from engines import native  # noqa: E402
 from engines.ai import (  # noqa: E402
-    get_ai_move,
+    cfg_engine,
     cfg_session,
+    get_ai_move,
     position_win_rates,
 )
 
@@ -156,22 +157,46 @@ AI_OPTIONS = {
     "Solver": "Solver — 完美解（Normal 讀持久化解表，Ultimate 為 MCTS）",
     "MCTS": "MCTS — 蒙地卡羅",
     "MCTS+GRAVE": "MCTS+GRAVE — 蒙地卡羅+GRAVE",
-    # MCTS+RAVE and Flat MCTS stay out of the menu: GRAVE supersedes RAVE, and
-    # Flat is a research baseline. Both remain reachable via get_ai_move.
+}
+
+# Research / experimental engines gated behind [engine].experimental_engines
+# (default False) so the standard menu stays focused while keeping them
+# one toggle away in Settings and always reachable via get_ai_move / bench.
+EXPERIMENTAL_AI_OPTIONS = {
+    "MCTS+Hybrid": "MCTS+Hybrid — 隱式極小化極大+GRAVE+Solver（實驗性）",
+    "MCTS+MCPS": "MCTS+MCPS — 蒙地卡羅+MCPS（實驗性置換搜尋）",
+    "UBFM": "UBFM — 最佳優先極小化極大（實驗性 Best-First Minimax）",
+    "Descent": "Descent — 深度下降極小化極大（實驗性 Descent Minimax）",
+    "MCTS+RAVE": "MCTS+RAVE — 蒙地卡羅+RAVE（實驗性）",
+    "Flat MCTS": "Flat MCTS — 扁平蒙地卡羅（實驗性基線）",
 }
 
 # the removal's capability matrix (D65): the MCTS family has no Normal
 # backend — the C kernels serialize Ultimate layouts only — and
 # AlphaZero-on-Normal has no trained model to serve. The menu helpers keep
 # the UIs from offering a combination that get_ai_move would reject.
-_NORMAL_EXCLUDED = ("AlphaZero", "MCTS", "MCTS+GRAVE")
+_NORMAL_EXCLUDED = (
+    "AlphaZero",
+    "MCTS",
+    "MCTS+GRAVE",
+    "MCTS+Hybrid",
+    "MCTS+MCPS",
+    "UBFM",
+    "Descent",
+    "MCTS+RAVE",
+    "Flat MCTS",
+)
 
 
 def ai_options_for(game_type):
-    """The engine menu for a board size. Ultimate offers everything;
+    """The engine menu for a board size. Ultimate offers everything (plus
+    EXPERIMENTAL_AI_OPTIONS when [engine].experimental_engines is enabled);
     Normal drops the MCTS family and AlphaZero (see _NORMAL_EXCLUDED)."""
     if game_type == "ultimate":
-        return dict(AI_OPTIONS)
+        opts = dict(AI_OPTIONS)
+        if cfg_engine("experimental_engines"):
+            opts.update(EXPERIMENTAL_AI_OPTIONS)
+        return opts
     return {k: v for k, v in AI_OPTIONS.items() if k not in _NORMAL_EXCLUDED}
 
 
@@ -242,6 +267,10 @@ _ENGINE_DEPENDENT = frozenset(
         "MCTS",
         "MCTS+RAVE",
         "MCTS+GRAVE",
+        "MCTS+Hybrid",
+        "MCTS+MCPS",
+        "UBFM",
+        "Descent",
         "Flat MCTS",
     }
 )
@@ -719,6 +748,10 @@ BENCH_AI_NAMES = (
     "MCTS",
     "MCTS+RAVE",
     "MCTS+GRAVE",
+    "MCTS+Hybrid",
+    "MCTS+MCPS",
+    "UBFM",
+    "Descent",
     "Flat MCTS",
     "Solver",
     "AlphaZero",
@@ -773,7 +806,16 @@ def bench(
                     file=sys.stderr,
                 )
                 return 2
-            if game_type == "normal" and name in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE", "Flat MCTS"):
+            if game_type == "normal" and name in (
+                "MCTS",
+                "MCTS+RAVE",
+                "MCTS+GRAVE",
+                "MCTS+Hybrid",
+                "MCTS+MCPS",
+                "UBFM",
+                "Descent",
+                "Flat MCTS",
+            ):
                 print(
                     f"{name!r} has no Normal backend (the C kernels serialize"
                     " Ultimate layouts only) — pick Minimax/Minimax Pro/Solver/"

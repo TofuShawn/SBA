@@ -53,8 +53,17 @@ def crate_task(crate, cargo_args):
 
 
 def wsl_gcc_check():
-    """The CI C-warnings gate, mirrored locally: -Werror on all five C files."""
-    files = ["sba_ultt.c", "sba_rollout.c", "sba_mcts.c", "sba_rave.c", "sba_minimax.c"]
+    """The CI C-warnings gate, mirrored locally: -Werror on all eight C files."""
+    files = [
+        "sba_ultt.c",
+        "sba_rollout.c",
+        "sba_mcts.c",
+        "sba_rave.c",
+        "sba_mcps.c",
+        "sba_ubfm.c",
+        "sba_hybrid.c",
+        "sba_minimax.c",
+    ]
     for f in files:
         r = subprocess.run(
             [
@@ -75,7 +84,7 @@ def wsl_gcc_check():
         if r.returncode:
             print(f"{f}: FAIL\n{r.stderr[-600:]}")
             return 1
-    print("C gate: green (5 files, -Wall -Wextra -Werror)")
+    print(f"C gate: green ({len(files)} files, -Wall -Wextra -Werror)")
     return 0
 
 

@@ -141,7 +141,8 @@ jobs:
         run: |
           for f in src/engines/sba_ultt.c src/engines/sba_rollout.c \
                    src/engines/sba_mcts.c src/engines/sba_rave.c \
-                   src/engines/sba_minimax.c; do
+                   src/engines/sba_mcps.c src/engines/sba_ubfm.c \
+                   src/engines/sba_hybrid.c src/engines/sba_minimax.c; do
             gcc -std=c11 -fsyntax-only -Wall -Wextra -Werror \
                 -D__stdcall= -Isrc/engines "$f"
           done

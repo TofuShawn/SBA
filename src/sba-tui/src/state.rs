@@ -100,8 +100,24 @@ impl RewindMode {
 pub const ENGINES_ULTIMATE: &[&str] = &[
     "AlphaZero",
     "MCTS+GRAVE",
+    "MCTS",
+    "Minimax Pro",
+    "Minimax",
+    "Solver",
+    "Basic",
+    "Random",
+];
+
+pub const ENGINES_ULTIMATE_EXPERIMENTAL: &[&str] = &[
+    "AlphaZero",
+    "MCTS+GRAVE",
+    "MCTS+Hybrid",
+    "MCTS+MCPS",
+    "UBFM",
+    "Descent",
     "MCTS+RAVE",
     "MCTS",
+    "Flat MCTS",
     "Minimax Pro",
     "Minimax",
     "Solver",
@@ -384,6 +400,9 @@ impl AppState {
 
     pub fn engine_list(&self) -> &'static [&'static str] {
         match self.board_kind {
+            BoardKind::Ultimate if self.cfg.engine.experimental_engines => {
+                ENGINES_ULTIMATE_EXPERIMENTAL
+            }
             BoardKind::Ultimate => ENGINES_ULTIMATE,
             BoardKind::Normal => ENGINES_NORMAL,
         }

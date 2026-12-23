@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-const C_SOURCES: [&str; 5] = [
+const C_SOURCES: [&str; 8] = [
     "sba_ultt.c",
     "sba_rollout.c",
     "sba_mcts.c",
     "sba_rave.c",
+    "sba_mcps.c",
+    "sba_ubfm.c",
+    "sba_hybrid.c",
     "sba_minimax.c",
 ];
 

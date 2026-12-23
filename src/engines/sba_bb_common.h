@@ -681,4 +681,8 @@ int32_t sba_rollout_trace_bb(const SbaBB *bb_in, int32_t player, int32_t active,
                              uint64_t seed, int32_t *out_moves,
                              int32_t *out_len, const SbaSearchOpts *opts);
 
+/* Internal bitboard static evaluator (defined in sba_minimax.c). */
+double sba_eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
+                        int32_t active, int32_t use_tb);
+
 #endif /* SBA_BB_COMMON_H */

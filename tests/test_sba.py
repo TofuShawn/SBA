@@ -31,6 +31,31 @@ def test_ai_options_capability_matrix():
     assert set(ai_options_for("normal")) == {"Random", "Basic", "Minimax", "Minimax Pro", "Solver"}
 
 
+def test_ai_options_experimental_engines_toggle():
+    """[engine].experimental_engines exposes MCPS/RAVE/Flat MCTS on Ultimate
+    only while keeping Normal unaffected."""
+    set_engine_config({"engine": {"experimental_engines": True}})
+    try:
+        ult = ai_options_for("ultimate")
+        assert {
+            "MCTS+Hybrid",
+            "MCTS+MCPS",
+            "UBFM",
+            "Descent",
+            "MCTS+RAVE",
+            "Flat MCTS",
+        }.issubset(ult)
+        assert set(ai_options_for("normal")) == {
+            "Random",
+            "Basic",
+            "Minimax",
+            "Minimax Pro",
+            "Solver",
+        }
+    finally:
+        set_engine_config()
+
+
 def test_bench_rejects_normal_mcts_family():
     """bench on Normal with an MCTS-family engine must fail fast with the
     capability message, not crash inside get_ai_move."""

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub struct EngineConfig {
     pub rollout_heuristic: bool,
     pub c_rollout_pattern: bool,
+    pub experimental_engines: bool,
     pub tree_reuse: bool,
     pub dynamic_uct: bool,
     pub opening_book: bool,
@@ -36,6 +37,7 @@ impl Default for EngineConfig {
         Self {
             rollout_heuristic: true,
             c_rollout_pattern: false,
+            experimental_engines: false,
             tree_reuse: true,
             dynamic_uct: true,
             opening_book: true,
@@ -138,6 +140,10 @@ impl AppConfig {
             t.insert(
                 String::from("assistant_sims"),
                 toml::Value::Integer(self.engine.assistant_sims as i64),
+            );
+            t.insert(
+                String::from("experimental_engines"),
+                toml::Value::Boolean(self.engine.experimental_engines),
             );
         }
 

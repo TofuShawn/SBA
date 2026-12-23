@@ -452,6 +452,7 @@ def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
                 "dynamic_uct",
                 "symmetry",
                 "multithreaded",
+                "experimental_engines",
             ),
             "MINIMAX PRO": (
                 "micro_tablebase",

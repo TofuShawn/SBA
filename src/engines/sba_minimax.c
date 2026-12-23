@@ -1009,3 +1009,8 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     if (out_score && searched) *out_score = final_score;
     return 0;
 }
+
+double sba_eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
+                        int32_t active, int32_t use_tb) {
+    return eval_ultt_bb(bb, player, to_move, active, use_tb);
+}

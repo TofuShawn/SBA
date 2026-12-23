@@ -191,6 +191,79 @@ extern "C" {
         out_tree: *mut *mut c_void,
         prev_tree: *const c_void,
     ) -> i32;
+    fn sba_mcps_search(
+        cells: *const i32,
+        macro_b: *const i32,
+        player: i32,
+        active: i32,
+        iterations: i32,
+        seed: u64,
+        opts: *const CSearchOpts,
+        out_best: *mut i32,
+        out_count: *mut i32,
+        out_moves: *mut i32,
+        out_visits: *mut f64,
+        out_wins: *mut f64,
+        out_mover: *mut i32,
+        out_draws: *mut i32,
+        out_tree: *mut *mut c_void,
+        prev_tree: *const c_void,
+    ) -> i32;
+    fn sba_ubfm_search(
+        cells: *const i32,
+        macro_b: *const i32,
+        player: i32,
+        active: i32,
+        iterations: i32,
+        seed: u64,
+        opts: *const CSearchOpts,
+        out_best: *mut i32,
+        out_count: *mut i32,
+        out_moves: *mut i32,
+        out_visits: *mut f64,
+        out_wins: *mut f64,
+        out_mover: *mut i32,
+        out_draws: *mut i32,
+        out_tree: *mut *mut c_void,
+        prev_tree: *const c_void,
+    ) -> i32;
+    fn sba_descent_search(
+        cells: *const i32,
+        macro_b: *const i32,
+        player: i32,
+        active: i32,
+        iterations: i32,
+        seed: u64,
+        opts: *const CSearchOpts,
+        out_best: *mut i32,
+        out_count: *mut i32,
+        out_moves: *mut i32,
+        out_visits: *mut f64,
+        out_wins: *mut f64,
+        out_mover: *mut i32,
+        out_draws: *mut i32,
+        out_tree: *mut *mut c_void,
+        prev_tree: *const c_void,
+    ) -> i32;
+    fn sba_hybrid_search(
+        cells: *const i32,
+        macro_b: *const i32,
+        player: i32,
+        active: i32,
+        iterations: i32,
+        seed: u64,
+        k: i32,
+        opts: *const CSearchOpts,
+        out_best: *mut i32,
+        out_count: *mut i32,
+        out_moves: *mut i32,
+        out_visits: *mut f64,
+        out_wins: *mut f64,
+        out_mover: *mut i32,
+        out_draws: *mut i32,
+        out_tree: *mut *mut c_void,
+        prev_tree: *const c_void,
+    ) -> i32;
     fn sba_minimax_pro(
         cells: *const i32,
         macro_b: *const i32,
@@ -398,6 +471,147 @@ pub fn rave_grave_search(
     b.finish(rc)
 }
 
+/// Run C Monte Carlo Permutation Search (MCPS) directly on `game`.
+pub fn mcps_search(
+    game: &SbaGame,
+    iterations: i32,
+    seed: u64,
+    opts: &CSearchOpts,
+    prev: Option<&CTree>,
+) -> Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)> {
+    let (cells, mac, player, active) = game.to_c_parts();
+    let mut b = RawTreeBuffers::new();
+    let prev_ptr = prev.map_or(ptr::null(), |t| t.handle as *const c_void);
+    let rc = unsafe {
+        sba_mcps_search(
+            cells.as_ptr(),
+            mac.as_ptr(),
+            player,
+            active,
+            iterations,
+            seed,
+            opts,
+            &mut b.best,
+            &mut b.count,
+            b.moves.as_mut_ptr(),
+            b.visits.as_mut_ptr(),
+            b.wins.as_mut_ptr(),
+            b.mover.as_mut_ptr(),
+            b.draws.as_mut_ptr(),
+            &mut b.out_tree,
+            prev_ptr,
+        )
+    };
+    b.finish(rc)
+}
+
+/// Run C Unbounded Best-First Minimax (UBFM) directly on `game`.
+pub fn ubfm_search(
+    game: &SbaGame,
+    iterations: i32,
+    seed: u64,
+    opts: &CSearchOpts,
+    prev: Option<&CTree>,
+) -> Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)> {
+    ensure_tb_init();
+    let (cells, mac, player, active) = game.to_c_parts();
+    let mut b = RawTreeBuffers::new();
+    let prev_ptr = prev.map_or(ptr::null(), |t| t.handle as *const c_void);
+    let rc = unsafe {
+        sba_ubfm_search(
+            cells.as_ptr(),
+            mac.as_ptr(),
+            player,
+            active,
+            iterations,
+            seed,
+            opts,
+            &mut b.best,
+            &mut b.count,
+            b.moves.as_mut_ptr(),
+            b.visits.as_mut_ptr(),
+            b.wins.as_mut_ptr(),
+            b.mover.as_mut_ptr(),
+            b.draws.as_mut_ptr(),
+            &mut b.out_tree,
+            prev_ptr,
+        )
+    };
+    b.finish(rc)
+}
+
+/// Run C Descent Minimax directly on `game`.
+pub fn descent_search(
+    game: &SbaGame,
+    iterations: i32,
+    seed: u64,
+    opts: &CSearchOpts,
+    prev: Option<&CTree>,
+) -> Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)> {
+    ensure_tb_init();
+    let (cells, mac, player, active) = game.to_c_parts();
+    let mut b = RawTreeBuffers::new();
+    let prev_ptr = prev.map_or(ptr::null(), |t| t.handle as *const c_void);
+    let rc = unsafe {
+        sba_descent_search(
+            cells.as_ptr(),
+            mac.as_ptr(),
+            player,
+            active,
+            iterations,
+            seed,
+            opts,
+            &mut b.best,
+            &mut b.count,
+            b.moves.as_mut_ptr(),
+            b.visits.as_mut_ptr(),
+            b.wins.as_mut_ptr(),
+            b.mover.as_mut_ptr(),
+            b.draws.as_mut_ptr(),
+            &mut b.out_tree,
+            prev_ptr,
+        )
+    };
+    b.finish(rc)
+}
+
+/// Run C MCTS+Hybrid (Implicit Minimax + GRAVE + Solver) directly on `game`.
+pub fn hybrid_search(
+    game: &SbaGame,
+    iterations: i32,
+    seed: u64,
+    k: i32,
+    opts: &CSearchOpts,
+    prev: Option<&CTree>,
+) -> Option<(Option<i32>, Vec<CRootStat>, Option<CTree>)> {
+    ensure_tb_init();
+    let (cells, mac, player, active) = game.to_c_parts();
+    let mut b = RawTreeBuffers::new();
+    let prev_ptr = prev.map_or(ptr::null(), |t| t.handle as *const c_void);
+    let rc = unsafe {
+        sba_hybrid_search(
+            cells.as_ptr(),
+            mac.as_ptr(),
+            player,
+            active,
+            iterations,
+            seed,
+            k,
+            opts,
+            &mut b.best,
+            &mut b.count,
+            b.moves.as_mut_ptr(),
+            b.visits.as_mut_ptr(),
+            b.wins.as_mut_ptr(),
+            b.mover.as_mut_ptr(),
+            b.draws.as_mut_ptr(),
+            &mut b.out_tree,
+            prev_ptr,
+        )
+    };
+    b.finish(rc)
+}
+
 /// Run C Minimax Pro directly on `game`. Returns `(best_move, score)`.
 pub fn minimax_pro(
     game: &SbaGame,
@@ -504,6 +718,30 @@ mod tests {
         let (grv, _, _) =
             rave_grave_search(&g, 64, 44, 150, true, &opts, None).expect("grave search");
         assert!(g.legal().contains(&grv.expect("grave move")));
+
+        let (mcps_mv, _, mcps_tree) = mcps_search(&g, 64, 45, &opts, None).expect("mcps search");
+        let mcps_mv = mcps_mv.expect("mcps move");
+        assert!(g.legal().contains(&mcps_mv));
+        let mut g3 = g;
+        assert_eq!(g3.apply(mcps_mv / 9, mcps_mv % 9), sba_game::OK);
+        let (mcps_mv2, _, _) =
+            mcps_search(&g3, 64, 46, &opts, mcps_tree.as_ref()).expect("mcps reuse");
+        assert!(g3.legal().contains(&mcps_mv2.expect("mcps reuse move")));
+
+        let (ubfm_mv, _, ubfm_tree) = ubfm_search(&g, 64, 47, &opts, None).expect("ubfm search");
+        let ubfm_mv = ubfm_mv.expect("ubfm move");
+        assert!(g.legal().contains(&ubfm_mv));
+        let mut g4 = g;
+        assert_eq!(g4.apply(ubfm_mv / 9, ubfm_mv % 9), sba_game::OK);
+        let (ubfm_mv2, _, _) =
+            ubfm_search(&g4, 64, 48, &opts, ubfm_tree.as_ref()).expect("ubfm reuse");
+        assert!(g4.legal().contains(&ubfm_mv2.expect("ubfm reuse move")));
+
+        let (desc_mv, _, _) = descent_search(&g, 64, 49, &opts, None).expect("descent search");
+        assert!(g.legal().contains(&desc_mv.expect("descent move")));
+
+        let (hyb_mv, _, _) = hybrid_search(&g, 64, 50, 150, &opts, None).expect("hybrid search");
+        assert!(g.legal().contains(&hyb_mv.expect("hybrid move")));
 
         let (pmv, _score) = minimax_pro(&g, 2, 1000, &CProOpts::default()).expect("pro");
         assert!(g.legal().contains(&pmv));

@@ -307,6 +307,10 @@ class MenuPage(EndfieldPage):
             label = t("Player O — AI Level", "玩家 O — AI 等級")
         self.ai_o_label.setText(label)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_visibility()
+
     def _on_start(self):
         s = new_session()
         s["game_type"] = self.game_type.currentData()
@@ -331,6 +335,7 @@ class SettingsPage(EndfieldPage):
 
     KEY_LABELS = {
         "c_rollout_pattern": ("Pattern rollout", "Pattern 變體"),
+        "experimental_engines": ("Experimental engines", "實驗性演算法"),
         "rollout_heuristic": ("Heuristic rollouts", "啟發式 rollout"),
         "tree_reuse": ("Tree reuse", "跨手重用搜尋樹"),
         "dynamic_uct": ("Dynamic UCT", "動態 UCT 探索"),
@@ -369,6 +374,7 @@ class SettingsPage(EndfieldPage):
                 "dynamic_uct",
                 "symmetry",
                 "multithreaded",
+                "experimental_engines",
             ],
         ),
         (

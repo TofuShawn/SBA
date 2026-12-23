@@ -36,7 +36,18 @@ _TABLEBASE_PATH = os.path.join(ROOT, "data", "tt_normal.bin")
 
 # The engines that consult the opening book before searching (D97: the
 # same set the native engine gates on — `engine_uses_book` in engine.rs).
-_BOOK_ENGINES = {"Basic", "Minimax", "Minimax Pro", "MCTS", "MCTS+RAVE", "MCTS+GRAVE"}
+_BOOK_ENGINES = {
+    "Basic",
+    "Minimax",
+    "Minimax Pro",
+    "MCTS",
+    "MCTS+RAVE",
+    "MCTS+GRAVE",
+    "MCTS+MCPS",
+    "MCTS+Hybrid",
+    "UBFM",
+    "Descent",
+}
 
 
 def reset_engine_caches():

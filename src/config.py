@@ -74,6 +74,7 @@ _CFG_DEFAULTS = {
         "micro_tablebase": True,
         "symmetry": True,
         "c_rollout_pattern": False,
+        "experimental_engines": False,
         "multithreaded": False,
         "use_lmr": True,
         "use_killers": True,
