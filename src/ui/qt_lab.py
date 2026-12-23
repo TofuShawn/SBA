@@ -1,4 +1,3 @@
-import math
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,6 +12,7 @@ visible — backend, device, conv path, the cost of each layer, and the
 throughput it reaches.
 """
 
+import math
 import time
 
 from PySide6.QtCore import QRect, Qt, QThread, Signal

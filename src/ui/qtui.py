@@ -1,4 +1,3 @@
-import contextlib
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -25,6 +24,7 @@ Maintenance notes:
 """
 
 import argparse
+import contextlib
 import importlib
 import logging
 import math

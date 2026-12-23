@@ -275,10 +275,10 @@ fn run(args: Args) -> Result<(), String> {
                     let mut ob = 0u16;
                     for i in 0..9 {
                         let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
-                        if st[sp] != 0.0 {
+                        if st[sp] > 0.5 {
                             xb |= 1u16 << i;
                         }
-                        if st[81 + sp] != 0.0 {
+                        if st[81 + sp] > 0.5 {
                             ob |= 1u16 << i;
                         }
                         if st[3 * 81 + sp] > 0.5 {
@@ -293,7 +293,7 @@ fn run(args: Args) -> Result<(), String> {
                     let (mr, mc) = (m / 3, m % 3);
                     for i in 0..9 {
                         let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
-                        let empty = st[sp] == 0.0 && st[81 + sp] == 0.0;
+                        let empty = st[sp] <= 0.5 && st[81 + sp] <= 0.5;
                         let in_active = !has_active || st[3 * 81 + sp] > 0.5;
                         let legal = empty && open_macro[m] && in_active;
                         if legal {

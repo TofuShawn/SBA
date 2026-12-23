@@ -67,7 +67,8 @@ pub fn clear_cache() {
     lock_cache().clear();
 }
 
-const MAX_C_ITERS: i64 = ((i32::MAX - 64) / 2) as i64;
+// Must match the `iterations > 10000000` guard in `src/engines/sba_{mcts,rave,mcps,ubfm,hybrid}.c`.
+const MAX_C_ITERS: i64 = 10_000_000;
 
 fn clamp_c_i32(v: i64) -> i32 {
     v.clamp(1, MAX_C_ITERS) as i32

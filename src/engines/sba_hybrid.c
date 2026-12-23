@@ -177,7 +177,9 @@ int32_t __stdcall sba_hybrid_search(const int32_t *cells, const int32_t *macro,
     SbaBB target_bb;
     sba_bb_init(&target_bb, cells, macro);
 
-    HybridTree *tree = hybrid_tree_alloc(iterations * 2 + 64);
+    int64_t cap64 = (int64_t)iterations * 2 + 64;
+    if (cap64 > 262144) cap64 = 262144;
+    HybridTree *tree = hybrid_tree_alloc((int32_t)cap64);
     if (!tree) return -2;
     HybridNode *arena = tree->arena;
     int32_t max_nodes = tree->cap;

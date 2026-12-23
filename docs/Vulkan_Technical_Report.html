@@ -1012,7 +1012,7 @@ footer {
     </table>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1542–1556 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1581–1595 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
   <pre><code>    <span class="code-kw">fn</span> choose_fast_variant(&amp;<span class="code-kw">self</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
         <span class="code-kw">let</span> small_tile = n &lt;= <span class="code-num">16</span>;
         <span class="code-kw">match</span> (<span class="code-kw">self</span>.pipelines.fast_large, <span class="code-kw">self</span>.pipelines.fast_small) {
@@ -1074,7 +1074,7 @@ footer {
     desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
 }</code></pre>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 977–1030 行 — forward_with：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 980–1033 行 — forward_with：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
   <pre><code>    fn forward_with&lt;F: FnOnce(&amp;mut [f32])&gt;(
         &amp;mut self,
         n: usize,

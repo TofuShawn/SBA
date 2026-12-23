@@ -126,7 +126,9 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     SbaBB target_bb;
     sba_bb_init(&target_bb, cells, macro);
 
-    RaveTree *tree = rave_tree_alloc(iterations * 2 + 64, grave);
+    int64_t cap64 = (int64_t)iterations * 2 + 64;
+    if (cap64 > 262144) cap64 = 262144;
+    RaveTree *tree = rave_tree_alloc((int32_t)cap64, grave);
     if (!tree) return NULL;
     RaveNode *arena = tree->arena;
     int32_t max_nodes = tree->cap;

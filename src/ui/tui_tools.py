@@ -1,5 +1,3 @@
-import sys
-import contextlib
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -15,7 +13,9 @@ flow works on a bare SSH session with no mouse. Auto-exit is a test hook:
 the Pilot smoke needs the app to leave after the work lands.
 """
 
+import contextlib
 import os
+import sys
 import time
 import traceback
 
@@ -36,7 +36,7 @@ from textual.widgets import (
     Static,
 )
 
-from session.SBA import BENCH_AI_NAMES, ai_options_annotated
+from session.SBA import BENCH_AI_NAMES, _NORMAL_EXCLUDED, ai_options_annotated
 
 HINT_PARAMS = "[TAB] 下一欄 · [ENTER] 開始 · [1] 參數頁 · [2] 進度頁 · [Q] 離開"
 HINT_RUN = "[2] 進度頁 · [1] 回參數頁（可調整後重跑） · [Q] 離開"
@@ -154,7 +154,11 @@ class BenchTUI(App):
 
     def compose(self) -> ComposeResult:
         is_normal = self._cfg["game_type"] == "normal"
-        names = ["Minimax", "Random"] if is_normal else list(BENCH_AI_NAMES)
+        names = (
+            [n for n in BENCH_AI_NAMES if n not in _NORMAL_EXCLUDED]
+            if is_normal
+            else list(BENCH_AI_NAMES)
+        )
         engines = [(n, n) for n in names]
         default_a = "Minimax" if is_normal else "MCTS"
         default_b = "Random" if is_normal else "MCTS+GRAVE"

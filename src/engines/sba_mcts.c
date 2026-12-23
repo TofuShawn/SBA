@@ -98,8 +98,10 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
     SbaBB target_bb;
     sba_bb_init(&target_bb, cells, macro);
 
-    /* 2x headroom: a reused subtree plus this search's new nodes. */
-    SbaTree *tree = tree_alloc(iterations * 2 + 64);
+    /* 2x headroom capped at 1M nodes (~100 MB) so huge budgets never OOM. */
+    int64_t cap64 = (int64_t)iterations * 2 + 64;
+    if (cap64 > 1048576) cap64 = 1048576;
+    SbaTree *tree = tree_alloc((int32_t)cap64);
     if (!tree) return -2;
     MctsNode *arena = tree->arena;
     int32_t max_nodes = tree->cap;

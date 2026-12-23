@@ -289,17 +289,17 @@ class RustInferClient:
                 self.proc.stdin.write(line)
                 self.proc.stdin.flush()
             except (OSError, ValueError) as exc:
-                self.close()
+                self._close_locked()
                 raise RuntimeError(f"failed writing to Rust inference server: {exc}") from exc
             try:
                 raw = _readline_with_timeout(self.proc, self._lines, timeout, self._stderr_tail)
             except Exception:
-                self.close()
+                self._close_locked()
                 raise
             try:
                 resp = json.loads(raw)
             except json.JSONDecodeError as exc:
-                self.close()
+                self._close_locked()
                 raise RuntimeError(f"bad JSON from Rust inference server: {raw!r}") from exc
             if not isinstance(resp, dict) or not resp.get("ok"):
                 err = resp.get("error") if isinstance(resp, dict) else resp
@@ -346,27 +346,30 @@ class RustInferClient:
             return None
         return {(int(k) // 9, int(k) % 9): float(p) for k, p in raw if float(p) > 0.0}
 
+    def _close_locked(self):
+        self._closed = True
+        proc = self.proc
+        if proc.stdin is not None:
+            with contextlib.suppress(OSError, ValueError):
+                proc.stdin.close()
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=1.0)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    pipe.close()
+
     def close(self):
         with self._lock:
-            self._closed = True
-            proc = self.proc
-            if proc.stdin is not None:
-                with contextlib.suppress(OSError, ValueError):
-                    proc.stdin.close()
-            if proc.poll() is None:
-                with contextlib.suppress(OSError):
-                    proc.terminate()
-                try:
-                    proc.wait(timeout=1.0)
-                except subprocess.TimeoutExpired:
-                    with contextlib.suppress(OSError):
-                        proc.kill()
-                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                        proc.wait(timeout=1.0)
-            for pipe in (proc.stdout, proc.stderr):
-                if pipe is not None:
-                    with contextlib.suppress(OSError, ValueError):
-                        pipe.close()
+            self._close_locked()
         self._reader.join(timeout=1.0)
         self._drainer.join(timeout=1.0)
 

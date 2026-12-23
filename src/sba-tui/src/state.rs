@@ -481,6 +481,7 @@ impl AppState {
         self.ai_thinking = false;
         self.cvc_paused = false;
         self.history_paused = false;
+        self.failed_turn = None;
         self.next_ai_due = None;
         self.gen = self.gen.wrapping_add(1);
         self.last_move_note.clear();

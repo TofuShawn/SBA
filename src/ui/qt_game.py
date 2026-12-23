@@ -1534,6 +1534,12 @@ class GamePage(EndfieldPage):
 
     def on_pause_clicked(self):
         s = self.session
+        if s["mode"] == "pvc":
+            rewound = self.step_idx < len(s.get("moves", []))
+            if rewound and not self.game.is_over() and is_ai_turn(s) and not self.busy:
+                self.run_ai()
+                self.update_cvc_controls()
+            return
         s["cvc_paused"] = not s.get("cvc_paused", False)
         if s["cvc_paused"]:
             self.cvc_timer.stop()
@@ -1549,7 +1555,9 @@ class GamePage(EndfieldPage):
         self.next_btn.setIcon(qtui._media_icon("next"))
 
     def _update_pause_icon(self):
-        paused = self.session.get("cvc_paused", False)
+        s = self.session
+        pvc_rewound = s["mode"] == "pvc" and self.step_idx < len(s.get("moves", []))
+        paused = pvc_rewound or s.get("cvc_paused", False)
         self._pause_icon = "play" if paused else "pause"
         self._update_transport_icons()
         self.pause_btn.setToolTip((t("Resume", "繼續") if paused else t("Pause", "暫停")) + " (P)")
@@ -1563,14 +1571,16 @@ class GamePage(EndfieldPage):
     def update_cvc_controls(self):
         cvc = self.session is not None and self.session["mode"] == "cvc"
         self.cvc_card.setVisible(cvc)
-        self.pause_btn.setVisible(cvc)
         self.next_btn.setVisible(cvc)
         if self.game is None:
+            self.pause_btn.setVisible(cvc)
             return
         rewound = self.step_idx < len(self.session.get("moves", []))
         ai_turn = not self.game.is_over() and is_ai_turn(self.session)
+        pvc_can_resume = self.session["mode"] == "pvc" and rewound and ai_turn
+        self.pause_btn.setVisible(cvc or pvc_can_resume)
         self.revert_btn.setEnabled(self.step_idx > 0)
-        self.pause_btn.setEnabled(True)
+        self.pause_btn.setEnabled(not self.busy if pvc_can_resume else True)
         self._update_pause_icon()
         self.next_btn.setEnabled(rewound or (ai_turn and not self.busy))
 

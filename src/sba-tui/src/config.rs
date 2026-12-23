@@ -94,10 +94,28 @@ impl AppConfig {
                 let has_parent = candidate
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir));
-                if has_parent {
-                    eprintln!(
-                        "[sba-tui] ignoring unsafe SBA_CONFIG path containing '..': {trimmed}"
-                    );
+                let allowed = if has_parent {
+                    false
+                } else {
+                    let abs = if candidate.is_absolute() {
+                        candidate.clone()
+                    } else {
+                        std::env::current_dir().unwrap_or_default().join(&candidate)
+                    };
+                    let check = abs
+                        .parent()
+                        .and_then(|p| p.canonicalize().ok())
+                        .unwrap_or(abs);
+                    let roots = [
+                        std::env::current_dir()
+                            .ok()
+                            .and_then(|p| p.canonicalize().ok()),
+                        std::env::temp_dir().canonicalize().ok(),
+                    ];
+                    roots.into_iter().flatten().any(|r| check.starts_with(&r))
+                };
+                if !allowed {
+                    eprintln!("[sba-tui] ignoring unsafe SBA_CONFIG outside cwd/temp: {trimmed}");
                 } else {
                     return candidate;
                 }

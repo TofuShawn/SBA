@@ -1323,6 +1323,17 @@ class GameScreen(Screen):
 
     def action_pause(self):
         s = self.session
+        if s["mode"] == "pvc":
+            if s.get("pvc_paused", False) and not self._game().is_over() and is_ai_turn(s):
+                s["pvc_paused"] = False
+                self._step_ai()
+                self._update_controls()
+                self._render_status()
+                return
+            self.notify(
+                t("Pause only works in Computer vs Computer", "暫停僅用於電腦對戰"), timeout=2
+            )
+            return
         if s["mode"] != "cvc":
             self.notify(
                 t("Pause only works in Computer vs Computer", "暫停僅用於電腦對戰"), timeout=2
@@ -1582,9 +1593,16 @@ class GameScreen(Screen):
         cvc = s["mode"] == "cvc"
         self.query_one("#cvc-card").set_class(cvc, "cvc-mode")
         self.query_one("#btn-revert", Button).disabled = s["step"] == 0
+        pvc_can_resume = (
+            s["mode"] == "pvc"
+            and s.get("pvc_paused", False)
+            and game is not None
+            and not game.is_over()
+            and is_ai_turn(s)
+        )
         pause_btn = self.query_one("#btn-pause", Button)
-        pause_btn.disabled = not cvc
-        pause_btn.label = "繼續" if s.get("cvc_paused", False) else "暫停"
+        pause_btn.disabled = not (cvc or pvc_can_resume)
+        pause_btn.label = "繼續" if (pvc_can_resume or s.get("cvc_paused", False)) else "暫停"
         back = self.query_one("#btn-back", Button)
         back.label = "選單"
         again = self.query_one("#btn-again", Button)

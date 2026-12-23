@@ -77,6 +77,9 @@ typedef struct {
     int32_t count;        /* valid playouts in window (0..MCPS_WIN_SIZE) */
     int32_t cursor;       /* next cyclic slot (0..MCPS_WIN_SIZE - 1) */
     int32_t active_words; /* ceil(count / 64), 0..MCPS_WIN_WORDS */
+    int32_t seq[256];
+    int32_t p_moves[2][128];
+    int32_t playout_codes[256];
 } McpsWindow;
 
 static McpsTree *mcps_tree_alloc(int32_t cap) {
@@ -259,7 +262,9 @@ int32_t __stdcall sba_mcps_search(const int32_t *cells, const int32_t *macro,
     SbaBB target_bb;
     sba_bb_init(&target_bb, cells, macro);
 
-    McpsTree *tree = mcps_tree_alloc(iterations * 2 + 64);
+    int64_t cap64 = (int64_t)iterations * 2 + 64;
+    if (cap64 > 262144) cap64 = 262144;
+    McpsTree *tree = mcps_tree_alloc((int32_t)cap64);
     if (!tree) return -2;
     McpsWindow *win = (McpsWindow *)calloc(1, sizeof(McpsWindow));
     if (!win) {
@@ -440,7 +445,7 @@ int32_t __stdcall sba_mcps_search(const int32_t *cells, const int32_t *macro,
         }
 
         /* --- rollout with trace (direct bitboard path) --- */
-        int32_t seq[256];
+        int32_t *seq = win->seq;
         int32_t seq_len = 0;
         int32_t rollout_start_player = node->player;
         int32_t result = sba_bb_result(&node->bb);
@@ -452,9 +457,9 @@ int32_t __stdcall sba_mcps_search(const int32_t *cells, const int32_t *macro,
 
         /* Partition rollout moves by player (for AMAF) and collect all move
          * codes (tree + rollout) for the cyclic permutation window. */
-        int32_t p_moves[2][128];
+        int32_t (*p_moves)[128] = win->p_moves;
         int32_t p_cnt[2] = { 0, 0 };
-        int32_t playout_codes[256];
+        int32_t *playout_codes = win->playout_codes;
         int32_t n_codes = 0;
 
         int32_t rp = rollout_start_player - 1;

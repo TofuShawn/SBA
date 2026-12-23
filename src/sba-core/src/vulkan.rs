@@ -481,6 +481,7 @@ pub struct VulkanNet {
     query_pool: Option<vk::QueryPool>,
     query_count: u32,
     timestamp_period: f32,
+    timestamp_valid_bits: u32,
     timestamp_supported: bool,
     profile_enabled: bool,
     profile_ms: Vec<(String, f64)>,
@@ -580,7 +581,7 @@ impl VulkanNet {
         if phys_devs.is_empty() {
             return Err(String::from("no Vulkan physical devices"));
         }
-        let mut chosen: Option<(vk::PhysicalDevice, u32, String, bool, bool)> = None;
+        let mut chosen: Option<(vk::PhysicalDevice, u32, String, bool, u32)> = None;
         for pd in phys_devs {
             let props = instance.get_physical_device_properties(pd);
             let qf = instance.get_physical_device_queue_family_properties(pd);
@@ -590,17 +591,18 @@ impl VulkanNet {
             else {
                 continue;
             };
-            let ts_supported = qf[qidx].timestamp_valid_bits != 0;
+            let ts_bits = qf[qidx].timestamp_valid_bits;
             let name = CStr::from_ptr(props.device_name.as_ptr())
                 .to_string_lossy()
                 .into_owned();
             let discrete = props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
             if chosen.as_ref().map(|c| !c.3 && discrete).unwrap_or(true) {
-                chosen = Some((pd, qidx as u32, name, discrete, ts_supported));
+                chosen = Some((pd, qidx as u32, name, discrete, ts_bits));
             }
         }
-        let (physical_device, queue_family, device_name, _, timestamp_supported) =
+        let (physical_device, queue_family, device_name, _, timestamp_valid_bits) =
             chosen.ok_or_else(|| String::from("no Vulkan device with a compute queue"))?;
+        let timestamp_supported = timestamp_valid_bits != 0;
         let device_props = instance.get_physical_device_properties(physical_device);
         let timestamp_period = device_props.limits.timestamp_period;
         let max_storage_buffer_range = device_props.limits.max_storage_buffer_range as u64;
@@ -938,6 +940,7 @@ impl VulkanNet {
             query_pool,
             query_count,
             timestamp_period,
+            timestamp_valid_bits,
             timestamp_supported,
             profile_enabled: false,
             profile_ms: Vec::new(),
@@ -1076,21 +1079,54 @@ impl VulkanNet {
         let total_m = u32::try_from(total_m_usize)
             .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
         let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
-        // Pre-validate worst-case compute dispatch dimensions against device limits
+        let split_small = self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
+        // Pre-validate every actual compute dispatch dimension against device limits
         // before resetting/recording the command buffer.
-        self.check_dispatch(ceil_div(total_m, 256), 1, 1)?;
-        self.check_dispatch(n_u32, 1, 1)?;
-        self.check_dispatch(
-            ceil_div(total_m, 16),
-            ceil_div(self.plan.channels.div_ceil(4) as u32 * 4, 16),
-            1,
-        )?;
-        if let Some(total_vec4) = total_m.checked_mul(32) {
-            self.check_dispatch(ceil_div(total_vec4, 64), 1, 1)?;
-        } else {
-            return Err(format!(
-                "batch size {n} overflows split-K reduce vec4 count"
-            ));
+        for op in &self.plan.ops {
+            match op.kind {
+                OpKind::Pack => self.check_dispatch(ceil_div(total_m, 256), 1, 1)?,
+                OpKind::ConvGeneric { cout_pad, .. } => {
+                    let elems = total_m
+                        .checked_mul(cout_pad)
+                        .ok_or_else(|| format!("batch size {n} overflows ConvGeneric work size"))?;
+                    self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                }
+                OpKind::ConvFast { .. } if split_small => {
+                    self.check_dispatch(
+                        ceil_div(total_m, SPLIT_TILE_M),
+                        ceil_div(128, SPLIT_TILE_N),
+                        1,
+                    )?;
+                    let total_vec4 = total_m.checked_mul(32).ok_or_else(|| {
+                        format!("batch size {n} overflows split-K reduce vec4 count")
+                    })?;
+                    self.check_dispatch(ceil_div(total_vec4, 64), 1, 1)?;
+                }
+                OpKind::ConvFast { .. } => {
+                    if self.pipelines.conv_coop.is_some() && n > COOP_MIN_BATCH && op.w16_off != 0 {
+                        self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 1, 1)?;
+                    } else if let Some((tile_m, tile_n, _)) = self.choose_fast_variant(n) {
+                        self.check_dispatch(ceil_div(total_m, tile_m), ceil_div(128, tile_n), 1)?;
+                    } else {
+                        let elems = total_m.checked_mul(128).ok_or_else(|| {
+                            format!("batch size {n} overflows ConvGeneric fallback")
+                        })?;
+                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                    }
+                }
+                OpKind::Head { .. } => {
+                    if self.pipelines.head_c128.is_some() {
+                        self.check_dispatch(n_u32, 1, 1)?;
+                    } else {
+                        let elems = total_m
+                            .checked_mul(8)
+                            .ok_or_else(|| format!("batch size {n} overflows Head work size"))?;
+                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                    }
+                }
+                OpKind::PolFc => self.check_dispatch(ceil_div(total_m, 64), 1, 1)?,
+                OpKind::ValFc => self.check_dispatch(n_u32, 1, 1)?,
+            }
         }
         let out_offset = total_m;
         unsafe {
@@ -1172,7 +1208,6 @@ impl VulkanNet {
                     .cmd_write_timestamp(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, qp, 0);
             }
             let n_ops = self.plan.ops.len();
-            let split_small = self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
             for (idx, op) in self.plan.ops.iter().enumerate() {
                 if split_small {
                     if let OpKind::ConvFast { relu, residual } = op.kind {
@@ -1528,10 +1563,14 @@ impl VulkanNet {
                     )
                     .map_err(|e| format!("get_query_pool_results failed: {e:?}"))?;
                 self.profile_ms.clear();
+                let ts_mask = if self.timestamp_valid_bits >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << self.timestamp_valid_bits) - 1
+                };
                 for i in 0..self.op_names.len() {
-                    let dt = raw[i + 1].saturating_sub(raw[i]) as f64
-                        * self.timestamp_period as f64
-                        / 1.0e6;
+                    let ticks = raw[i + 1].wrapping_sub(raw[i]) & ts_mask;
+                    let dt = ticks as f64 * self.timestamp_period as f64 / 1.0e6;
                     self.profile_ms.push((self.op_names[i].clone(), dt));
                 }
             }

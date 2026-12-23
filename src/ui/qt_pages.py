@@ -1,4 +1,3 @@
-import contextlib
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,6 +7,8 @@ Split out of ui.qtui (H2). Theme reads (ACTIVE_THEME, THEME_LABELS, PAL)
 go through the live ``qtui`` module so the tests' direct module rebinds and
 live set_theme switches keep working (D47).
 """
+
+import contextlib
 
 from PySide6.QtCore import QSettings, QThread, Qt, Signal
 from PySide6.QtWidgets import (
