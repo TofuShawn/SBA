@@ -7,7 +7,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 const C_SOURCES: [&str; 8] = [
@@ -22,6 +22,17 @@ const C_SOURCES: [&str; 8] = [
 ];
 
 const C_HEADERS: [&str; 3] = ["sba_ultt.h", "sba_tree_common.h", "sba_bb_common.h"];
+
+/// True when `prog` can actually be spawned (e.g. `cl.exe` on a plain MSVC
+/// target whose PATH has no Visual Studio developer environment).
+fn tool_runs(prog: &str) -> bool {
+    Command::new(prog)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
 
 fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).ok()?.modified().ok()
@@ -69,10 +80,19 @@ fn main() {
         .max();
 
     let is_windows = target.contains("windows");
-    let is_msvc = target.contains("msvc");
+    // An MSVC target only takes the cl/lib path when cl.exe is really on
+    // PATH; GitHub's windows-latest runner sets up MinGW instead, so fall
+    // back to the gcc/ar branch like the pre-MSVC build script did.
+    let msvc_cc = env::var("CC").unwrap_or_else(|_| String::from("cl.exe"));
+    let is_msvc = target.contains("msvc")
+        && Path::new(&msvc_cc)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("cl"))
+        && tool_runs(&msvc_cc);
     let (cc, ar) = if is_msvc {
         (
-            env::var("CC").unwrap_or_else(|_| String::from("cl.exe")),
+            msvc_cc,
             env::var("AR").unwrap_or_else(|_| String::from("lib.exe")),
         )
     } else if target.contains("windows-gnu") {
