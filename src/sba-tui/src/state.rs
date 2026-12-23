@@ -103,7 +103,6 @@ pub const ENGINES_ULTIMATE: &[&str] = &[
     "MCTS",
     "Minimax Pro",
     "Minimax",
-    "Solver",
     "Basic",
     "Random",
 ];
@@ -120,12 +119,11 @@ pub const ENGINES_ULTIMATE_EXPERIMENTAL: &[&str] = &[
     "Flat MCTS",
     "Minimax Pro",
     "Minimax",
-    "Solver",
     "Basic",
     "Random",
 ];
 
-pub const ENGINES_NORMAL: &[&str] = &["Solver", "Minimax", "Basic", "Random"];
+pub const ENGINES_NORMAL: &[&str] = &["Solver", "Minimax", "MCTS", "Basic", "Random"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MovePos {

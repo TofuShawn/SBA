@@ -16,19 +16,25 @@ from engines.ai import cfg_session, set_engine_config, save_engine_config
 
 
 def test_ai_options_capability_matrix():
-    """D65: the engine menu follows the board size — the MCTS family has no
-    Normal backend, and AlphaZero-on-Normal has no trained model to serve."""
+    """The engine menu follows the board size: Normal includes MCTS + Solver,
+    while Ultimate hides Solver (no 9x9 tablebase) and adds AlphaZero/GRAVE."""
     assert set(ai_options_for("ultimate")) == {
         "AlphaZero",
         "Random",
         "Basic",
         "Minimax",
         "Minimax Pro",
-        "Solver",
         "MCTS",
         "MCTS+GRAVE",
     }
-    assert set(ai_options_for("normal")) == {"Random", "Basic", "Minimax", "Minimax Pro", "Solver"}
+    assert set(ai_options_for("normal")) == {
+        "Random",
+        "Basic",
+        "Minimax",
+        "Minimax Pro",
+        "Solver",
+        "MCTS",
+    }
 
 
 def test_ai_options_experimental_engines_toggle():
@@ -45,25 +51,27 @@ def test_ai_options_experimental_engines_toggle():
             "MCTS+RAVE",
             "Flat MCTS",
         }.issubset(ult)
+        assert "Solver" not in ult
         assert set(ai_options_for("normal")) == {
             "Random",
             "Basic",
             "Minimax",
             "Minimax Pro",
             "Solver",
+            "MCTS",
         }
     finally:
         set_engine_config()
 
 
 def test_bench_rejects_normal_mcts_family():
-    """bench on Normal with an MCTS-family engine must fail fast with the
-    capability message, not crash inside get_ai_move."""
+    """bench on Normal with an Ultimate-only MCTS variant must fail fast with
+    the capability message, not crash inside get_ai_move."""
     rc = bench(
         games=1,
         iterations=4,
         game_type="normal",
-        ai_a="MCTS",
+        ai_a="MCTS+GRAVE",
         ai_b="Random",
         quiet=True,
     )

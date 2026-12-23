@@ -154,7 +154,7 @@ AI_OPTIONS = {
     "Basic": "Basic — 基礎",
     "Minimax": "Minimax — 極小化極大",
     "Minimax Pro": "Minimax Pro — 進階極小化極大（置換表加速）",
-    "Solver": "Solver — 完美解（Normal 讀持久化解表，Ultimate 為 MCTS）",
+    "Solver": "Solver — 完美解（3×3 殘局表）",
     "MCTS": "MCTS — 蒙地卡羅",
     "MCTS+GRAVE": "MCTS+GRAVE — 蒙地卡羅+GRAVE",
 }
@@ -177,7 +177,6 @@ EXPERIMENTAL_AI_OPTIONS = {
 # the UIs from offering a combination that get_ai_move would reject.
 _NORMAL_EXCLUDED = (
     "AlphaZero",
-    "MCTS",
     "MCTS+GRAVE",
     "MCTS+Hybrid",
     "MCTS+MCPS",
@@ -187,13 +186,17 @@ _NORMAL_EXCLUDED = (
     "Flat MCTS",
 )
 
+# Solver on Ultimate is an alias to MCTS (no 9x9 tablebase exists), so hide it
+# from Ultimate menus while keeping it callable directly for backward compat.
+_ULTIMATE_EXCLUDED = ("Solver",)
+
 
 def ai_options_for(game_type):
-    """The engine menu for a board size. Ultimate offers everything (plus
-    EXPERIMENTAL_AI_OPTIONS when [engine].experimental_engines is enabled);
-    Normal drops the MCTS family and AlphaZero (see _NORMAL_EXCLUDED)."""
+    """The engine menu for a board size. Ultimate offers all Ultimate engines
+    except Solver (plus EXPERIMENTAL_AI_OPTIONS when [engine].experimental_engines
+    is enabled); Normal offers Random/Basic/Minimax/Minimax Pro/Solver/MCTS."""
     if game_type == "ultimate":
-        opts = dict(AI_OPTIONS)
+        opts = {k: v for k, v in AI_OPTIONS.items() if k not in _ULTIMATE_EXCLUDED}
         if cfg_engine("experimental_engines"):
             opts.update(EXPERIMENTAL_AI_OPTIONS)
         return opts
@@ -808,7 +811,7 @@ def bench(
                 return 2
             if game_type == "normal" and name in _NORMAL_EXCLUDED:
                 print(
-                    f"{name!r} has no Normal backend — pick Minimax/Minimax Pro/Solver/"
+                    f"{name!r} has no Normal backend — pick Minimax/Minimax Pro/MCTS/Solver/"
                     "Basic/Random, or omit --normal for Ultimate",
                     file=sys.stderr,
                 )

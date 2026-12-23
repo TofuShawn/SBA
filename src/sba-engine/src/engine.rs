@@ -640,6 +640,156 @@ fn engine_uses_book(ai_type: &str) -> bool {
     )
 }
 
+/// Arena-based UCT MCTS for 3x3 Normal boards.
+fn mcts_normal(n: &Normal, budget: u32, c_uct: f64) -> (Option<Move>, Vec<CRootStat>) {
+    if n.is_over() {
+        return (None, Vec::new());
+    }
+    let legal = n.legal();
+    if legal.is_empty() {
+        return (None, Vec::new());
+    }
+    if legal.len() == 1 {
+        let mv = legal[0];
+        let stat = CRootStat {
+            move_code: mv as i32,
+            visits: 1.0,
+            wins: 0.5,
+            mover: n.player() as i32,
+            draws: 0,
+        };
+        return (Some(Move::Normal(mv as u8)), vec![stat]);
+    }
+
+    struct Node {
+        state: Normal,
+        untried: Vec<usize>,
+        children: Vec<usize>,
+        mv: usize,
+        mover: u8,
+        parent: Option<usize>,
+        visits: u32,
+        wins: f64,
+        draws: u32,
+    }
+
+    let iters = budget.clamp(1, 200_000) as usize;
+    let mut nodes: Vec<Node> = Vec::with_capacity(iters.min(8192) + 16);
+    nodes.push(Node {
+        state: *n,
+        untried: legal,
+        children: Vec::new(),
+        mv: 0,
+        mover: 0,
+        parent: None,
+        visits: 0,
+        wins: 0.0,
+        draws: 0,
+    });
+
+    let mut rng = rand::thread_rng();
+    for _ in 0..iters {
+        let mut idx = 0usize;
+
+        // 1. Selection
+        while nodes[idx].untried.is_empty() && !nodes[idx].children.is_empty() {
+            let parent_log = (nodes[idx].visits.max(1) as f64).ln();
+            let mut best_child = nodes[idx].children[0];
+            let mut best_uct = f64::NEG_INFINITY;
+            for &ch in &nodes[idx].children {
+                let cnode = &nodes[ch];
+                let v = cnode.visits.max(1) as f64;
+                let uct = (cnode.wins / v) + c_uct * (parent_log / v).sqrt();
+                if uct > best_uct {
+                    best_uct = uct;
+                    best_child = ch;
+                }
+            }
+            idx = best_child;
+        }
+
+        // 2. Expansion
+        if !nodes[idx].untried.is_empty() && !nodes[idx].state.is_over() {
+            let pick = rng.gen_range(0..nodes[idx].untried.len());
+            let mv = nodes[idx].untried.swap_remove(pick);
+            let mover = nodes[idx].state.player();
+            if let Some(child_state) = nodes[idx].state.child(mv) {
+                let child_untried = child_state.legal();
+                let child_idx = nodes.len();
+                nodes.push(Node {
+                    state: child_state,
+                    untried: child_untried,
+                    children: Vec::new(),
+                    mv,
+                    mover,
+                    parent: Some(idx),
+                    visits: 0,
+                    wins: 0.0,
+                    draws: 0,
+                });
+                nodes[idx].children.push(child_idx);
+                idx = child_idx;
+            }
+        }
+
+        // 3. Random playout
+        let mut sim = nodes[idx].state;
+        while !sim.is_over() {
+            let leg = sim.legal();
+            if leg.is_empty() {
+                break;
+            }
+            let mv = leg[rng.gen_range(0..leg.len())];
+            if sim.apply(mv).is_err() {
+                break;
+            }
+        }
+        let res = sim.result();
+
+        // 4. Backpropagation
+        let mut cur = Some(idx);
+        while let Some(nid) = cur {
+            let node = &mut nodes[nid];
+            node.visits += 1;
+            if node.mover != 0 {
+                if res == node.mover {
+                    node.wins += 1.0;
+                } else if res == crate::normal::DRAW {
+                    node.wins += 0.5;
+                    node.draws += 1;
+                }
+            }
+            cur = node.parent;
+        }
+    }
+
+    let mut stats: Vec<CRootStat> = nodes[0]
+        .children
+        .iter()
+        .map(|&ch| {
+            let c = &nodes[ch];
+            CRootStat {
+                move_code: c.mv as i32,
+                visits: c.visits as f64,
+                wins: c.wins,
+                mover: c.mover as i32,
+                draws: c.draws as i32,
+            }
+        })
+        .collect();
+
+    if stats.is_empty() {
+        return (None, stats);
+    }
+    stats.sort_by(|a, b| {
+        b.visits
+            .total_cmp(&a.visits)
+            .then_with(|| b.wins.total_cmp(&a.wins))
+    });
+    let best_mv = Move::Normal(stats[0].move_code as u8);
+    (Some(best_mv), stats)
+}
+
 fn apply_hooks(
     resp: &mut Map<String, Value>,
     stats: &[CRootStat],
@@ -666,12 +816,21 @@ fn apply_hooks(
             } else {
                 0.0
             };
-            json!([from_code(s.move_code).text(), s.visits / root_visits, wr])
+            let mv_text = if matches!(best, Some(Move::Normal(_))) {
+                Move::Normal(s.move_code as u8).text()
+            } else {
+                from_code(s.move_code).text()
+            };
+            json!([mv_text, s.visits / root_visits, wr])
         })
         .collect();
     resp.insert(String::from("top"), json!(top));
     if let Some(mv) = best {
-        if let Some(code) = code_of(mv) {
+        let code_opt = match mv {
+            Move::Normal(i) => Some(i as i32),
+            _ => code_of(mv),
+        };
+        if let Some(code) = code_opt {
             let picked = stats.iter().find(|s| s.move_code == code);
             let wr = picked
                 .map(|p| {
@@ -797,20 +956,21 @@ fn handle_move(v: &Value) -> Result<Value, String> {
             };
             (mv, Vec::new(), false)
         }
-        "MCTS" => {
-            if !c_mcts {
-                return Err(String::from(
-                    "the MCTS family requires the native engine (python dev.py build)",
-                ));
+        "MCTS" => match game {
+            Game::Normal(n) => {
+                let (mv, stats) = mcts_normal(&n, budget, std::f64::consts::SQRT_2);
+                (mv, stats, true)
             }
-            let Some(g) = game.ultimate() else {
-                return Err(String::from(
-                    "the MCTS family applies to Ultimate boards only",
-                ));
-            };
-            let (mv, stats) = mcts_move(g, budget, &opts, reuse, multithreaded, workers);
-            (mv, stats, true)
-        }
+            Game::Ultimate(g) => {
+                if !c_mcts {
+                    return Err(String::from(
+                        "the MCTS family requires the native engine (python dev.py build)",
+                    ));
+                }
+                let (mv, stats) = mcts_move(&g, budget, &opts, reuse, multithreaded, workers);
+                (mv, stats, true)
+            }
+        },
         "MCTS+RAVE" | "MCTS+GRAVE" => {
             if !c_mcts {
                 return Err(String::from(
@@ -1271,15 +1431,35 @@ mod tests {
     }
 
     #[test]
-    fn normal_rejects_mcts_family_with_clear_error() {
+    fn normal_rejects_ultimate_only_mcts_variants_with_clear_error() {
         let game = json!({ "kind": "normal", "board": ".........", "current": 0 });
         let resp = request(
-            json!({ "op": "move", "game": game, "ai_type": "MCTS", "opening_book": false }),
+            json!({ "op": "move", "game": game, "ai_type": "MCTS+GRAVE", "opening_book": false }),
         );
         assert_eq!(resp["ok"], false);
         assert!(resp["error"]
             .as_str()
             .unwrap()
             .contains("Ultimate boards only"));
+    }
+
+    #[test]
+    fn mcts_normal_takes_winning_move_and_blocks() {
+        // X has 0, 1 -> must take 2 to win
+        let mut g = Normal::fresh();
+        for mv in [0, 3, 1, 4] {
+            g.apply(mv).unwrap();
+        }
+        let (mv, stats) = mcts_normal(&g, 400, std::f64::consts::SQRT_2);
+        assert_eq!(mv, Some(Move::Normal(2)));
+        assert!(!stats.is_empty());
+
+        // O threatens 3, 4 -> X must block at 5
+        let mut g2 = Normal::fresh();
+        for mv in [0, 3, 8, 4] {
+            g2.apply(mv).unwrap();
+        }
+        let (mv2, _) = mcts_normal(&g2, 400, std::f64::consts::SQRT_2);
+        assert_eq!(mv2, Some(Move::Normal(5)));
     }
 }
