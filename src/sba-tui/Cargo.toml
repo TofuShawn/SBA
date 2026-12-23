@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 crossterm = "0.29"
-ratatui = "0.29"
+ratatui = "0.30"
 sba-engine = { path = "../sba-engine" }
 sba_game = { path = "../sba-game" }
 serde = { version = "1", features = ["derive"] }
