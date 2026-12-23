@@ -207,34 +207,34 @@ LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RA
             |                       |
             +-------------+---------+
                           |
-      黏合層               v
+      黏合層              v
   +------------------------------------------------------+
   | src/session/SBA.py  [4]                              |
   | CLI 入口 · 會話狀態 · 雙語字串                       |
   | --tui / --bench-tui / --train-tui / --train-az       |
   +---------------------------+--------------------------+
                               |
-      引擎層                   v
+      引擎層                  v
   +------------------------------------------------------+
-  | src/engines/ai.py  [2]  門面（D47）：get_ai_move       |
-  |   派發、AlphaZero 橋、快取重置                         |
-  |   引擎模組（C 原生引擎即搜尋後端——python 樹已退役）：     |
-  |   src/config.py            ROOT、config.toml、路徑防護 |
-  |   src/engines/native.py    JSON 邊界（即 DLL）         |
-  |   開局書／殘局表／分析都在 sba_engine 動態庫內（D97）    |
-  |   ——單一邊界、單一所有者                               |
+  | src/engines/ai.py  [2]  門面（D47）：get_ai_move     |
+  |   派發、AlphaZero 橋、快取重置                       |
+  |   引擎模組（C 原生引擎即搜尋後端；python 樹退役）：  |
+  |   src/config.py          ROOT、config.toml、路徑防護 |
+  |   src/engines/native.py    JSON 邊界（即 DLL）       |
+  |   開局書／殘局表／分析都在 sba_engine 動態庫（D97）  |
+  |   ——單一邊界、單一所有者                             |
   +---------+--------------------------------------------+
             |
             |  rustinfer（原生對弈／熱力圖，免 torch — D94）
             v
   +------------------------------------------------------+
   | src/az/alphazero.py  [3]                             |
-  | 神經引導 MCTS：AZNet policy+value 頭、                |
-  | 自對弈 worker、replay buffer、LR/temp 退火            |
-  | 僅終極模式（D4）                                      |
+  | 神經引導 MCTS：AZNet policy+value 頭、               |
+  | 自對弈 worker、replay buffer、LR/temp 退火           |
+  | 僅終極模式（D4）                                     |
   +---------------------------+--------------------------+
                               |
-      規則層                   v
+      規則層                  v
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
   | NormalGame（3x3 規則與共用棋盤輔助）                 |

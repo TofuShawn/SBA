@@ -267,7 +267,7 @@ temp directory** (the same path guard covers config saves).
   |   src/config.py            ROOT, config.toml, guard  |
   |   src/engines/native.py    JSON boundary (the DLL)   |
   |   books / tablebase / analysis live inside the       |
-  |   sba_engine cdylib (D97) — one boundary, one owner   |
+  |   sba_engine cdylib (D97) — one boundary, one owner  |
   +---------+--------------------------------------------+
             |
             |  rustinfer (native play/priors; torch-free, D94)
@@ -283,8 +283,8 @@ temp directory** (the same path guard covers config saves).
   +------------------------------------------------------+
   | src/core/game.py  [1]                                |
   | NormalGame (3x3 rules & shared board helpers)        |
-  | Ultimate rules live in Rust: src/az/rustbridge.py  |
-  | (RustUltimateGame — D65 retired Python Ultimate)   |
+  | Ultimate rules live in Rust: src/az/rustbridge.py    |
+  | (RustUltimateGame — D65 retired Python Ultimate)     |
   +------------------------------------------------------+
 
   SIDE CAR (no layer — loads in from the side)
