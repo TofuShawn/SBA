@@ -15,7 +15,7 @@ name = "sba_tui"
 path = "src/main.rs"
 
 [dependencies]
-crossterm = "0.28"
+crossterm = "0.29"
 ratatui = "0.29"
 sba-engine = { path = "../sba-engine" }
 sba_game = { path = "../sba-game" }
