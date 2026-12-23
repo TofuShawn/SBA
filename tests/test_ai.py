@@ -76,15 +76,15 @@ def test_flat_mcts_legal_move_on_ultimate():
     assert get_ai_move(g, "Flat MCTS", 600) in g.legal_moves()
 
 
-def test_mcts_family_rejects_normal_boards():
-    """The C tree kernels serialize Ultimate layouts only — Normal boards
-    have no MCTS backend now that the python stack retired (the opening
-    book is off so the book cannot answer for the engine)."""
+def test_mcts_normal_works_but_ultimate_only_variants_reject_normal_boards():
+    """Plain MCTS has a self-contained 3x3 Rust UCT backend; the C tree
+    kernels still serialize Ultimate layouts only (opening book off so the
+    book cannot answer)."""
     set_engine_config({"engine": {"opening_book": False}})
     try:
         g = NormalGame()
+        assert get_ai_move(g, "MCTS", 300) in g.legal_moves()
         for engine in (
-            "MCTS",
             "MCTS+RAVE",
             "MCTS+GRAVE",
             "MCTS+MCPS",
