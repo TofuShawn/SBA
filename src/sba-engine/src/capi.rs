@@ -101,7 +101,7 @@ impl Drop for CTree {
     }
 }
 
-extern "C" {
+extern "system" {
     fn sba_minimax_tb_init() -> i32;
     fn sba_tree_free(tree: *mut c_void) -> i32;
     fn sba_rollout(

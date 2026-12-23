@@ -622,12 +622,12 @@ def alphazero_benchmark(sims=800):
 
 def aznet_flops_per_sample(channels=128, blocks=5):
     """Analytic FLOPs of one 9x9 AzNet forward (one multiply-add = 2 FLOPs):
-    4->ch conv_in, `blocks` x two ch->ch 3x3 convs, two ch->ch 1x1 heads, and
+    4->ch conv_in, `blocks` x two ch->ch 3x3 convs, two ch->8 1x1 heads, and
     the three linear layers (648->81, 648->64, 64->1)."""
     ch = int(channels)
     flops = 81 * 2 * 4 * ch * 9  # conv_in (3x3, 4 -> ch)
     flops += 2 * int(blocks) * 81 * 2 * ch * ch * 9  # backbone 3x3 convs
-    flops += 2 * 81 * 2 * ch * ch  # pol_conv + val_conv (1x1)
+    flops += 2 * 81 * 2 * ch * 8  # pol_conv + val_conv (1x1, ch -> 8)
     flops += 2 * 81 * 648  # pol_fc
     flops += 2 * 64 * 648  # val_fc1
     flops += 2 * 64  # val_fc2
@@ -639,7 +639,7 @@ def aznet_param_count(channels=128, blocks=5):
     ch = int(channels)
     n = 4 * ch * 9 + ch  # conv_in
     n += 2 * int(blocks) * (ch * ch * 9 + ch)  # two 3x3 convs per block
-    n += 2 * (ch * ch + ch)  # pol_conv + val_conv
+    n += 2 * (8 * ch + 8)  # pol_conv + val_conv (1x1, ch -> 8)
     n += (81 * 648 + 81) + (64 * 648 + 64) + (64 + 1)  # pol_fc, val_fc1, val_fc2
     return n
 
@@ -977,7 +977,11 @@ def main(argv=None):
 
         sys.exit(alphazero.main(["eval"] + [a for a in args if a != "--eval-az"]))
     if "--tui" in args:
-        from ui import tui
+        try:
+            from ui import tui
+        except ImportError as exc:
+            print(exc)
+            sys.exit(1)
 
         sys.exit(tui.main())
     if "--bench-tui" in args:
@@ -1012,7 +1016,11 @@ def main(argv=None):
     # module instead of importing a second copy.
     sys.modules.setdefault("session.SBA", sys.modules["__main__"])
     # Default entry (also explicit via --qt): PySide6 desktop app.
-    from ui import qtui
+    try:
+        from ui import qtui
+    except ImportError as exc:
+        print(exc)
+        sys.exit(1)
 
     qtui.main(args)
 

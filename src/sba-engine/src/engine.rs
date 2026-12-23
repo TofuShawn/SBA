@@ -67,6 +67,12 @@ pub fn clear_cache() {
     lock_cache().clear();
 }
 
+const MAX_C_ITERS: i64 = ((i32::MAX - 64) / 2) as i64;
+
+fn clamp_c_i32(v: i64) -> i32 {
+    v.clamp(1, MAX_C_ITERS) as i32
+}
+
 fn truthy(v: &Value) -> Option<bool> {
     if let Some(b) = v.as_bool() {
         Some(b)
@@ -258,7 +264,7 @@ fn mcts_move(
     if threads <= 1 {
         let seed = rand::thread_rng().gen::<u64>();
         if let Some((mv, stats, tree)) =
-            capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+            capi::mcts_search(game, clamp_c_i32(budget as i64), seed, opts, prev.as_ref())
         {
             single_mv = mv;
             merged = stats;
@@ -330,7 +336,7 @@ fn rave_grave_move(
         let seed = rand::thread_rng().gen::<u64>();
         if let Some((mv, stats, tree)) = capi::rave_grave_search(
             game,
-            budget.max(1) as i32,
+            clamp_c_i32(budget as i64),
             seed,
             k,
             grave,
@@ -403,7 +409,7 @@ fn mcps_move(
     if threads <= 1 {
         let seed = rand::thread_rng().gen::<u64>();
         if let Some((mv, stats, tree)) =
-            capi::mcps_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+            capi::mcps_search(game, clamp_c_i32(budget as i64), seed, opts, prev.as_ref())
         {
             single_mv = mv;
             merged = stats;
@@ -468,9 +474,9 @@ fn ubfm_descent_move(
     let mut single_mv: Option<i32> = None;
 
     let res = if descent {
-        capi::descent_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+        capi::descent_search(game, clamp_c_i32(budget as i64), seed, opts, prev.as_ref())
     } else {
-        capi::ubfm_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+        capi::ubfm_search(game, clamp_c_i32(budget as i64), seed, opts, prev.as_ref())
     };
     if let Some((mv, stats, tree)) = res {
         single_mv = mv;
@@ -509,9 +515,14 @@ fn hybrid_move(
 
     if threads <= 1 {
         let seed = rand::thread_rng().gen::<u64>();
-        if let Some((mv, stats, tree)) =
-            capi::hybrid_search(game, budget.max(1) as i32, seed, k, opts, prev.as_ref())
-        {
+        if let Some((mv, stats, tree)) = capi::hybrid_search(
+            game,
+            clamp_c_i32(budget as i64),
+            seed,
+            k,
+            opts,
+            prev.as_ref(),
+        ) {
             single_mv = mv;
             merged = stats;
             parked_tree = tree;
@@ -577,7 +588,7 @@ pub fn analysis_mcts(
     if threads <= 1 {
         let seed = rand::thread_rng().gen::<u64>();
         if let Some((_, stats, _tree)) =
-            capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+            capi::mcts_search(game, clamp_c_i32(budget as i64), seed, opts, prev.as_ref())
         {
             merged = stats;
         }
@@ -698,13 +709,13 @@ fn handle_move(v: &Value) -> Result<Value, String> {
     let depth = v
         .get("depth")
         .and_then(Value::as_i64)
-        .map(|n| n.max(1) as i32)
+        .map(clamp_c_i32)
         .unwrap_or(3);
     let opts = parse_opts(v.get("opts"));
     let rave_k = v
         .get("rave_k")
         .and_then(Value::as_i64)
-        .map(|n| n as i32)
+        .map(|n| n.clamp(0, MAX_C_ITERS) as i32)
         .unwrap_or(150);
     let reuse = field_bool(v, "tree_reuse", true);
     let opening_book = field_bool(v, "opening_book", true);
@@ -863,7 +874,7 @@ fn handle_move(v: &Value) -> Result<Value, String> {
                 return Err(String::from("Flat MCTS applies to Ultimate boards only"));
             };
             let n_moves = g.legal().len().max(1) as u32;
-            let per_move = (budget / n_moves).max(1) as i32;
+            let per_move = clamp_c_i32((budget / n_moves) as i64);
             let seed = rand::thread_rng().gen::<u64>();
             let mv = capi::flat_mcts(g, per_move, seed, &opts).map(from_code);
             (mv, Vec::new(), false)
@@ -921,8 +932,13 @@ fn handle_search(v: &Value) -> Result<Value, String> {
             let Some(g) = game.ultimate() else {
                 return Err(String::from("Ultimate boards only"));
             };
-            let iterations = v.get("iterations").and_then(Value::as_i64).unwrap_or(800) as i32;
-            let k = v.get("k").and_then(Value::as_i64).unwrap_or(150) as i32;
+            let iterations =
+                clamp_c_i32(v.get("iterations").and_then(Value::as_i64).unwrap_or(800));
+            let k = v
+                .get("k")
+                .and_then(Value::as_i64)
+                .unwrap_or(150)
+                .clamp(0, MAX_C_ITERS) as i32;
             let res = match algo {
                 "mcts" => capi::mcts_search(g, iterations, seed, &opts, None),
                 "mcps" => capi::mcps_search(g, iterations, seed, &opts, None),
@@ -942,13 +958,13 @@ fn handle_search(v: &Value) -> Result<Value, String> {
         }
         "minimax_ultimate" => {
             let g = game.ultimate().ok_or("Ultimate boards only")?;
-            let depth = v.get("depth").and_then(Value::as_i64).unwrap_or(3) as i32;
+            let depth = clamp_c_i32(v.get("depth").and_then(Value::as_i64).unwrap_or(3));
             let mv = capi::minimax_ultimate(g, depth, &opts).map(|c| json!([c / 9, c % 9]));
             Ok(json!({ "ok": true, "move": mv.unwrap_or(Value::Null) }))
         }
         "minimax_pro" => {
             let g = game.ultimate().ok_or("Ultimate boards only")?;
-            let depth = v.get("depth").and_then(Value::as_i64).unwrap_or(3) as i32;
+            let depth = clamp_c_i32(v.get("depth").and_then(Value::as_i64).unwrap_or(3));
             let (pro, time_ms) = parse_pro_time(v.get("pro"));
             let res = capi::minimax_pro(g, depth, time_ms, &pro);
             let (mv, score) = match res {
@@ -968,7 +984,11 @@ fn handle_search(v: &Value) -> Result<Value, String> {
         }
         "flat_mcts" => {
             let g = game.ultimate().ok_or("Ultimate boards only")?;
-            let per_move = v.get("per_move").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let per_move = v
+                .get("per_move")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .clamp(0, MAX_C_ITERS) as i32;
             let mv = capi::flat_mcts(g, per_move, seed, &opts).map(|c| json!([c / 9, c % 9]));
             Ok(json!({ "ok": true, "move": mv.unwrap_or(Value::Null) }))
         }

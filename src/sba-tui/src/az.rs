@@ -6,9 +6,39 @@
 
 use sba_game::SbaGame;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const BANNER_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const STDERR_TAIL_BYTES: usize = 4096;
+
+/// Ensures a spawned child is killed and reaped if `AzServer::spawn` returns
+/// early on any error path.
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn as_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("ChildGuard already disarmed")
+    }
+
+    fn disarm(mut self) -> Child {
+        self.0.take().expect("ChildGuard already disarmed")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct AzRuntimeInfo {
@@ -39,7 +69,8 @@ impl AzRuntimeInfo {
 pub struct AzServer {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    rx_lines: mpsc::Receiver<Result<Option<String>, String>>,
+    stderr_tail: Arc<Mutex<String>>,
     pub info: AzRuntimeInfo,
 }
 
@@ -55,40 +86,121 @@ impl AzServer {
         Self::spawn(&exe, &weights)
     }
 
+    fn format_with_stderr(stderr_tail: &Arc<Mutex<String>>, msg: String) -> String {
+        let tail = stderr_tail
+            .lock()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if tail.is_empty() {
+            msg
+        } else {
+            format!("{msg} (stderr: {tail})")
+        }
+    }
+
     pub fn spawn(exe: &Path, weights: &Path) -> Result<Self, String> {
-        let mut child = Command::new(exe)
+        let child = Command::new(exe)
             .arg("serve")
             .arg("--weights")
             .arg(weights)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", exe.display()))?;
+        let mut guard = ChildGuard(Some(child));
 
-        let stdin = child
+        let stdin = guard
+            .as_mut()
             .stdin
             .take()
             .ok_or_else(|| String::from("failed to open sba_debug stdin"))?;
-        let stdout = child
+        let stdout = guard
+            .as_mut()
             .stdout
             .take()
             .ok_or_else(|| String::from("failed to open sba_debug stdout"))?;
-        let mut reader = BufReader::new(stdout);
+        let stderr = guard.as_mut().stderr.take();
 
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| format!("read ready banner: {e}"))?;
-        if n == 0 {
-            let _ = child.kill();
-            return Err(String::from("sba_debug exited before ready banner"));
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        if let Some(mut err_pipe) = stderr {
+            let tail_ref = Arc::clone(&stderr_tail);
+            thread::spawn(move || {
+                let mut buf = [0u8; 512];
+                while let Ok(n) = err_pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    if let Ok(mut s) = tail_ref.lock() {
+                        s.push_str(&chunk);
+                        if s.len() > STDERR_TAIL_BYTES {
+                            let drop_to = s.len() - STDERR_TAIL_BYTES;
+                            let split = s
+                                .char_indices()
+                                .find(|(i, _)| *i >= drop_to)
+                                .map(|(i, _)| i)
+                                .unwrap_or(s.len());
+                            s.drain(..split);
+                        }
+                    }
+                }
+            });
         }
-        let banner: Value =
-            serde_json::from_str(line.trim()).map_err(|e| format!("bad ready banner: {e}"))?;
+
+        let (tx_lines, rx_lines) = mpsc::channel::<Result<Option<String>, String>>();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = tx_lines.send(Ok(None));
+                        break;
+                    }
+                    Ok(_) => {
+                        if tx_lines.send(Ok(Some(line))).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx_lines.send(Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+
+        let line = match rx_lines.recv_timeout(BANNER_TIMEOUT) {
+            Ok(Ok(Some(l))) => l,
+            Ok(Ok(None)) => {
+                return Err(Self::format_with_stderr(
+                    &stderr_tail,
+                    String::from("sba_debug exited before ready banner"),
+                ));
+            }
+            Ok(Err(e)) => {
+                return Err(Self::format_with_stderr(
+                    &stderr_tail,
+                    format!("read ready banner: {e}"),
+                ));
+            }
+            Err(_) => {
+                return Err(Self::format_with_stderr(
+                    &stderr_tail,
+                    String::from("timed out waiting for sba_debug ready banner"),
+                ));
+            }
+        };
+
+        let banner: Value = serde_json::from_str(line.trim()).map_err(|e| {
+            Self::format_with_stderr(&stderr_tail, format!("bad ready banner: {e}"))
+        })?;
         if banner.get("type").and_then(Value::as_str) != Some("ready") {
-            let _ = child.kill();
-            return Err(format!("unexpected sba_debug banner: {banner}"));
+            return Err(Self::format_with_stderr(
+                &stderr_tail,
+                format!("unexpected sba_debug banner: {banner}"),
+            ));
         }
 
         let info = AzRuntimeInfo {
@@ -114,29 +226,46 @@ impl AzServer {
         };
 
         Ok(Self {
-            child,
+            child: guard.disarm(),
             stdin,
-            stdout: reader,
+            rx_lines,
+            stderr_tail,
             info,
         })
     }
 
     fn request(&mut self, payload: &Value) -> Result<Value, String> {
         let line = payload.to_string();
-        writeln!(self.stdin, "{line}").map_err(|e| format!("write sba_debug: {e}"))?;
-        self.stdin
-            .flush()
-            .map_err(|e| format!("flush sba_debug: {e}"))?;
-        let mut resp = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut resp)
-            .map_err(|e| format!("read sba_debug: {e}"))?;
-        if n == 0 {
-            return Err(String::from("sba_debug pipe closed"));
-        }
-        let v: Value =
-            serde_json::from_str(resp.trim()).map_err(|e| format!("bad sba_debug json: {e}"))?;
+        writeln!(self.stdin, "{line}").map_err(|e| {
+            Self::format_with_stderr(&self.stderr_tail, format!("write sba_debug: {e}"))
+        })?;
+        self.stdin.flush().map_err(|e| {
+            Self::format_with_stderr(&self.stderr_tail, format!("flush sba_debug: {e}"))
+        })?;
+        let resp = match self.rx_lines.recv_timeout(REQUEST_TIMEOUT) {
+            Ok(Ok(Some(l))) => l,
+            Ok(Ok(None)) => {
+                return Err(Self::format_with_stderr(
+                    &self.stderr_tail,
+                    String::from("sba_debug pipe closed"),
+                ));
+            }
+            Ok(Err(e)) => {
+                return Err(Self::format_with_stderr(
+                    &self.stderr_tail,
+                    format!("read sba_debug: {e}"),
+                ));
+            }
+            Err(_) => {
+                return Err(Self::format_with_stderr(
+                    &self.stderr_tail,
+                    String::from("sba_debug request timed out"),
+                ));
+            }
+        };
+        let v: Value = serde_json::from_str(resp.trim()).map_err(|e| {
+            Self::format_with_stderr(&self.stderr_tail, format!("bad sba_debug json: {e}"))
+        })?;
         if !v.get("ok").and_then(Value::as_bool).unwrap_or(false) {
             let msg = v
                 .get("error")

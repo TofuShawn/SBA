@@ -18,12 +18,13 @@ import ctypes
 import json
 import logging
 import os
+import sys
 import threading
 
 log = logging.getLogger("sba.native")
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_LIB_SUFFIX = ".dll" if os.name == "nt" else ".so"
+_LIB_SUFFIX = ".dll" if os.name == "nt" else (".dylib" if sys.platform == "darwin" else ".so")
 _ENGINE_LIB = os.path.join(_ROOT, "bin", "sba_engine" + _LIB_SUFFIX)
 ABI = 2
 

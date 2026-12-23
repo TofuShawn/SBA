@@ -58,10 +58,11 @@ try:
         QStackedWidget,
         QWidget,
     )
-except ImportError:
-    print("PySide6 is not installed for this Python interpreter.")
-    print("Install the desktop UI with:  python -m pip install -r requirements.txt")
-    raise SystemExit(1) from None
+except ImportError as exc:
+    raise ImportError(
+        "PySide6 is not installed for this Python interpreter. "
+        "Install the desktop UI with: python -m pip install -r requirements.txt"
+    ) from exc
 
 from core.game import X
 from engines import native

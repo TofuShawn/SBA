@@ -155,6 +155,8 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
                 if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
                     root = &arena[new_root];
                     root->parent = -1;
+                    root->move = -1;
+                    root->mover = 0;
                 } else {
                     tree->n = 0;   /* overflow: start from a fresh root */
                 }

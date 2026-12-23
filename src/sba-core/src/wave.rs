@@ -69,7 +69,12 @@ fn add_virtual_loss(tree: &mut Tree, mut cur: u32) {
 
 /// Wave-mode backprop: strip virtual stats and accumulate sign-flipped real
 /// stats in one leaf->root walk.
-fn backprop_wave(tree: &mut Tree, mut cur: u32, mut value: f32) {
+fn backprop_wave(tree: &mut Tree, mut cur: u32, value: f32) {
+    let mut value = if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     while cur != NO_NODE {
         let node = &mut tree.nodes[cur as usize];
         node.v_visits -= 1.0;

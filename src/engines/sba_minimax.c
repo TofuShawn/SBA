@@ -509,7 +509,7 @@ int32_t __stdcall sba_flat_mcts(const int32_t *cells, const int32_t *macro,
     int32_t heuristic = opts ? opts->rollout_heuristic : 1;
 
     SbaBB bb;
-    sba_bb_init(&bb, cells, macro);
+    if (sba_bb_init(&bb, cells, macro) != 0) return -1;
 
     int32_t moves[81];
     int32_t n = legal_list_bb(&bb, active, moves);
@@ -827,8 +827,11 @@ static double pro_negamax_bb(const SbaBB *bb, int32_t player, int32_t active,
             if (o->use_lmr && depth >= 3 && i >= 3 && !is_tactical) {
                 r = (depth >= 6 && i >= 7) ? 2 : 1;
             }
-            /* PVS null-window probe (with optional LMR depth reduction) */
-            double nw_beta = alpha + 1e-4;
+            /* PVS null-window probe (with optional LMR depth reduction).
+             * Scale epsilon with |alpha| so float TT rounding (ULP >= 1.2e-4
+             * at |score| >= 2048) never causes spurious fail-highs. */
+            double nw_eps = fmax(1e-3, fabs(alpha) * 1e-5);
+            double nw_beta = alpha + nw_eps;
             if (nw_beta > beta) nw_beta = beta;
             val = -pro_negamax_bb(&child, next_player, next_active,
                                   depth - 1 - r, -nw_beta, -alpha, ps, o,

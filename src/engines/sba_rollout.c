@@ -382,6 +382,7 @@ int32_t sba_rollout_random_bb(const SbaBB *bb_in, int32_t player,
 /* Public __stdcall exports (ABI pinned in sba_ultt.h). */
 int32_t __stdcall sba_rollout(const int32_t *cells_in, const int32_t *macro_in,
                               int32_t player, int32_t active, uint64_t seed) {
+    if (!cells_in || !macro_in) return -2;
     SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;
@@ -392,6 +393,7 @@ int32_t __stdcall sba_rollout_pattern(const int32_t *cells_in,
                                       const int32_t *macro_in,
                                       int32_t player, int32_t active,
                                       uint64_t seed) {
+    if (!cells_in || !macro_in) return -2;
     SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;
@@ -403,8 +405,9 @@ int32_t __stdcall sba_rollout_trace(const int32_t *cells_in,
                                     int32_t active, uint64_t seed,
                                     int32_t *out_moves, int32_t *out_len,
                                     const SbaSearchOpts *opts) {
-    SbaBB b;
     if (out_len) *out_len = 0;
+    if (!cells_in || !macro_in) return -2;
+    SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;
     return sba_rollout_trace_bb(&b, player, active, seed, out_moves, out_len, opts);
@@ -413,6 +416,7 @@ int32_t __stdcall sba_rollout_trace(const int32_t *cells_in,
 int32_t __stdcall sba_rollout_random(const int32_t *cells_in,
                                      const int32_t *macro_in, int32_t player,
                                      int32_t active, uint64_t seed) {
+    if (!cells_in || !macro_in) return -2;
     SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;

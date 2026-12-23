@@ -69,7 +69,13 @@ fn main() {
         .max();
 
     let is_windows = target.contains("windows");
-    let (cc, ar) = if target.contains("windows-gnu") {
+    let is_msvc = target.contains("msvc");
+    let (cc, ar) = if is_msvc {
+        (
+            env::var("CC").unwrap_or_else(|_| String::from("cl.exe")),
+            env::var("AR").unwrap_or_else(|_| String::from("lib.exe")),
+        )
+    } else if target.contains("windows-gnu") {
         (
             env::var("CC_x86_64_pc_windows_gnu")
                 .unwrap_or_else(|_| String::from("x86_64-w64-mingw32-gcc")),
@@ -83,11 +89,13 @@ fn main() {
         )
     };
 
+    let obj_ext = if is_msvc { ".obj" } else { ".o" };
+    let msvc_opt = if opt_level == "0" { "/Od" } else { "/O2" };
     let mut objs = Vec::with_capacity(C_SOURCES.len());
     let mut dirty = Vec::new();
     for src in C_SOURCES {
         let src_path = engines_dir.join(src);
-        let obj_path = out_dir.join(src.replace(".c", ".o"));
+        let obj_path = out_dir.join(src.replace(".c", obj_ext));
         if needs_rebuild(&src_path, &obj_path, newest_header) {
             dirty.push((src, src_path, obj_path.clone()));
         }
@@ -103,21 +111,29 @@ fn main() {
                 let engines_ref = &engines_dir;
                 handles.push(s.spawn(move || {
                     let mut cmd = Command::new(cc_ref);
-                    cmd.arg(c_opt)
-                        .arg("-fPIC")
-                        .arg("-std=c11")
-                        .arg("-Wall")
-                        .arg("-Wextra")
-                        .arg("-I")
-                        .arg(engines_ref);
-                    if !is_windows {
-                        cmd.arg("-D__stdcall=");
+                    if is_msvc {
+                        cmd.arg("/nologo")
+                            .arg(msvc_opt)
+                            .arg("/std:c11")
+                            .arg("/W3")
+                            .arg(format!("/I{}", engines_ref.display()))
+                            .arg("/c")
+                            .arg(format!("/Fo{}", obj_path.display()))
+                            .arg(&src_path);
+                    } else {
+                        cmd.arg(c_opt)
+                            .arg("-fPIC")
+                            .arg("-std=c11")
+                            .arg("-Wall")
+                            .arg("-Wextra")
+                            .arg("-I")
+                            .arg(engines_ref);
+                        if !is_windows {
+                            cmd.arg("-D__stdcall=");
+                        }
+                        cmd.arg("-c").arg("-o").arg(&obj_path).arg(&src_path);
                     }
                     let status = cmd
-                        .arg("-c")
-                        .arg("-o")
-                        .arg(&obj_path)
-                        .arg(&src_path)
                         .status()
                         .unwrap_or_else(|e| panic!("failed to spawn C compiler `{cc_ref}`: {e}"));
                     assert!(status.success(), "C compilation failed for {src}");
@@ -129,20 +145,33 @@ fn main() {
         });
     }
 
-    let archive = out_dir.join("libsba_c_engine.a");
+    let archive = out_dir.join(if is_msvc {
+        "sba_c_engine.lib"
+    } else {
+        "libsba_c_engine.a"
+    });
     if rebuilt || !archive.exists() {
         if archive.exists() {
             let _ = fs::remove_file(&archive);
         }
         let mut ar_cmd = Command::new(&ar);
-        ar_cmd.arg("rcs").arg(&archive);
-        for obj in &objs {
-            ar_cmd.arg(obj);
+        if is_msvc {
+            ar_cmd
+                .arg("/NOLOGO")
+                .arg(format!("/OUT:{}", archive.display()));
+            for obj in &objs {
+                ar_cmd.arg(obj);
+            }
+        } else {
+            ar_cmd.arg("rcs").arg(&archive);
+            for obj in &objs {
+                ar_cmd.arg(obj);
+            }
         }
         let status = ar_cmd
             .status()
             .unwrap_or_else(|e| panic!("failed to spawn archiver `{ar}`: {e}"));
-        assert!(status.success(), "archiving libsba_c_engine.a failed");
+        assert!(status.success(), "archiving {} failed", archive.display());
     }
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());

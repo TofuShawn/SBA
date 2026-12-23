@@ -8,6 +8,7 @@ The `src/` import path comes from pyproject.toml
 (`tool.pytest.ini_options.pythonpath`) — no sys.path surgery here.
 """
 
+import contextlib
 import gc
 import random
 
@@ -16,13 +17,20 @@ import pytest
 from engines.ai import reset_engine_caches, set_engine_config
 
 
+def _safe_reset_caches():
+    """Clear native caches when sba_engine is built; ignore when absent so
+    pure-Python tests still run in source-only environments."""
+    with contextlib.suppress(RuntimeError):
+        reset_engine_caches()
+
+
 @pytest.fixture(autouse=True)
 def clean_engine():
     set_engine_config({})  # ignore any user config.toml overrides
     random.seed(12345)
-    reset_engine_caches()
+    _safe_reset_caches()
     yield
-    reset_engine_caches()
+    _safe_reset_caches()
     gc.collect()  # finalize Qt / C-tree wrappers before the next test
 
 

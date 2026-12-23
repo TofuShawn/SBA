@@ -647,8 +647,9 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-7">
-  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 927–999 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
-  <pre><code class="language-c">    for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
+  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 930–1002 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
+  <pre><code class="language-c">
+    for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
         double alpha = -1e300, beta = 1e300;
         if (o-&gt;use_aspiration &amp;&amp; d &gt; 1 &amp;&amp; have_prev) {
             double margin = fabs(prev_val) * 0.1;
@@ -720,7 +721,8 @@ pub struct SbaState {
             if (ps.timed_out || bm &lt; 0) break;
         }
         prev_val = bv;
-        have_prev = 1;</code></pre>
+        have_prev = 1;
+</code></pre>
 </div>
 
 <h3>3.5 MCTS 家族：C 引擎承載</h3>
@@ -730,9 +732,8 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c2">
-  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/native.py</span> 第 228–290 行 — move()：家族派發與能力閘門（D97：JSON 邊界 sba_engine_request）</span><span>派發面</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def move(
-    game,
+  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/native.py</span> 第 231–291 行 — move()：家族派發與能力閘門（D97：JSON 邊界 sba_engine_request）</span><span>派發面</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
     ai_type,
     budget=800,
     depth=3,
@@ -793,7 +794,8 @@ pub struct SbaState {
         "note": resp.get("note"),
         "top": None if top is None else [(str(t[0]), float(t[1]), float(t[2])) for t in top],
         "progress": resp.get("progress"),
-    }</code></pre>
+    }
+</code></pre>
 </div>
 
 <p>三個入口均已隨 D97 下沉至 <span class="kbd">src/sba-engine/src/engine.rs</span>，差異只在 C 側樹型：<b>MCTS</b>（<span class="kbd">mcts_move</span>）與 <b>MCTS+RAVE／GRAVE</b>（<span class="kbd">rave_grave_move</span>，已於 <span class="kbd">73c260f</span> 支援根並行）皆可開多執行緒並行並透過 <span class="kbd">sba-engine</span> 的互斥樹快取槽位（<span class="kbd">"MCTS"</span>／<span class="kbd">"RAVE"</span>／<span class="kbd">"GRAVE"</span>）做樹重用，RAVE／GRAVE 的 bias 由 <span class="kbd">rave_k</span> 開關驅動；<b>Flat MCTS</b>（研究基線，不在標準選單）走平坦核，每著法以獨立 playout 評分。Tree-reuse 的所有權規則（D63／D97：熱 arena 在 <span class="kbd">pop_prev</span> 下獨佔取出、搜尋完由 <span class="kbd">park_prev</span> 寫回）與 §5.4 的根並行共用同一套槽位契約。</p>
@@ -1007,8 +1009,9 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 60–116 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
+  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 60–121 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
 fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32) {
     while cur != NO_NODE {
         let node = &amp;mut tree.nodes[cur as usize];
@@ -1020,7 +1023,12 @@ fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32) {
 
 /// Wave-mode backprop: strip virtual stats and accumulate sign-flipped real
 /// stats in one leaf-&gt;root walk.
-fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, mut value: f32) {
+fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, value: f32) {
+    let mut value = if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     while cur != NO_NODE {
         let node = &amp;mut tree.nodes[cur as usize];
         node.v_visits -= 1.0;
@@ -1064,13 +1072,15 @@ fn search_wave(
                 add_virtual_loss(tree, leaf);
                 batch.push(leaf);
             }
-        }</code></pre>
+        }
+</code></pre>
 </div>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 117–136 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">        // ---- ONE batched evaluate, then real backprop + expansion each ----
+  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 122–141 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+        // ---- ONE batched evaluate, then real backprop + expansion each ----
         if !batch.is_empty() {
             let planes: Vec&lt;[f32; 324]&gt; = batch
                 .iter()
@@ -1089,7 +1099,8 @@ fn search_wave(
                 backprop_wave(tree, leaf, value);
                 expand_with_priors(tree, leaf, &amp;probs, limits, rng)?;
             }
-        }</code></pre>
+        }
+</code></pre>
 </div>
 
 <h3>4.4 同步批次整合（非異步）：葉子並行批推理</h3>
@@ -1405,8 +1416,9 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 111–145 行 — parse_pro/parse_pro_time：開關直達 C（D97）</span><span>Opts 橋</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">fn parse_pro(v: Option&lt;&amp;Value&gt;) -&gt; CProOpts {
+  <label class="codecap" for="cb-c3"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 117–151 行 — parse_pro/parse_pro_time：開關直達 C（D97）</span><span>Opts 橋</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+fn parse_pro(v: Option&lt;&amp;Value&gt;) -&gt; CProOpts {
     let mut o = CProOpts::default();
     let Some(x) = v else { return o };
     for (key, slot) in [
@@ -1440,7 +1452,8 @@ fn parse_pro_time(v: Option&lt;&amp;Value&gt;) -&gt; (CProOpts, i32) {
         .and_then(Value::as_i64)
         .unwrap_or(8000) as i32;
     (pro, ms)
-}</code></pre>
+}
+</code></pre>
 </div>
 
 <p>C 側 <span class="kbd">sba_minimax_pro</span>（<span class="kbd">sba_minimax.c</span> 第 871 行起）依序執行：終局檢查 → <span class="kbd">calloc</span> 配置置換槽（2 的冪容量、封頂 2<sup>20</sup>）與歸零 <span class="kbd">killers</span>（第 886–904 行）→ 疊代加深與 <span class="kbd">eval_ultt_bb</span> 靜態評估，並於 <span class="kbd">pro_elapsed_ms()</span> 超越 <span class="kbd">time_limit_ms</span> 時立即回傳當前最佳手。</p>
@@ -1452,8 +1465,9 @@ fn parse_pro_time(v: Option&lt;&amp;Value&gt;) -&gt; (CProOpts, i32) {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 46–64、243–308 行 — pop_prev/park_prev 與 mcts_move：執行緒編排與重用 pop（D97）</span><span>根並行</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">fn pop_prev(key: &amp;'static str, reuse: bool) -&gt; Option&lt;CTree&gt; {
+  <label class="codecap" for="cb-c4"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 46–64、250–315 行 — pop_prev/park_prev 與 mcts_move：執行緒編排與重用 pop（D97）</span><span>根並行</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+fn pop_prev(key: &amp;'static str, reuse: bool) -&gt; Option&lt;CTree&gt; {
     if !reuse {
         return None;
     }
@@ -1472,7 +1486,6 @@ fn park_prev(key: &amp;'static str, tree: Option&lt;CTree&gt;, prev: Option&lt;C
         map.entry(key).or_insert(p);
     }
 }
-/// MCTS with root parallelization + tree reuse (the `_c_mcts_move` port).
 fn mcts_move(
     game: &amp;sba_game::SbaGame,
     budget: u32,
@@ -1490,7 +1503,7 @@ fn mcts_move(
     if threads &lt;= 1 {
         let seed = rand::thread_rng().gen::&lt;u64&gt;();
         if let Some((mv, stats, tree)) =
-            capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+            capi::mcts_search(game, clamp_c_i32(budget as i64), seed, opts, prev.as_ref())
         {
             single_mv = mv;
             merged = stats;
@@ -1537,7 +1550,9 @@ fn mcts_move(
         pick_merged_move(game, &amp;merged, budget)
     };
     (move_code.map(from_code), merged)
-}</code></pre>
+}
+
+</code></pre>
 </div>
 
 <p>合併與所有權的交接（<span class="kbd">_merge_mcts_results</span> / <span class="kbd">_park_prev</span>）：四元統計 <span class="kbd">(visits, wins, mover, draws)</span> 逐鍵相加（mover 計數也曾因只加首線程而靜默失真）；活 arena 取第一個非空者寫回 <span class="kbd">_C_PREV['MCTS']</span>；搜尋半途陣亡且無新 arena 時，把<b>未動過的熱樹原樣歸還</b>槽位（<span class="kbd">sba_mcts_search</span> 對 prev 是唯讀——不會污染）。D63 的所有權規則貫穿全段：熱 arena 在鎖下 <b>pop</b>，搜尋獨佔直到寫回；並行的 analysis 錯過槽位便自建 arena，絕不讀取搜尋中的樹。</p>

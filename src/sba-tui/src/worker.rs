@@ -50,13 +50,54 @@ pub enum WorkerResp {
     },
 }
 
-pub fn spawn_worker() -> (Sender<WorkerReq>, Receiver<WorkerResp>) {
+pub fn spawn_worker() -> (
+    Sender<WorkerReq>,
+    Receiver<WorkerResp>,
+    thread::JoinHandle<()>,
+) {
     let (tx_req, rx_req) = mpsc::channel::<WorkerReq>();
     let (tx_resp, rx_resp) = mpsc::channel::<WorkerResp>();
 
-    thread::spawn(move || {
+    let handle = thread::spawn(move || {
         let mut az: Option<AzServer> = None;
-        while let Ok(req) = rx_req.recv() {
+        let mut pending: Vec<WorkerReq> = Vec::new();
+        loop {
+            let first = if pending.is_empty() {
+                match rx_req.recv() {
+                    Ok(r) => r,
+                    Err(_) => break,
+                }
+            } else {
+                pending.remove(0)
+            };
+
+            // Drain any additional queued requests so Shutdown wins immediately,
+            // EngineMove/ResetCaches/ProbeAz run ahead of Analyze, and stale
+            // Analyze jobs coalesce to only the latest one.
+            let mut batch = vec![first];
+            while let Ok(more) = rx_req.try_recv() {
+                batch.push(more);
+            }
+            if batch.iter().any(|r| matches!(r, WorkerReq::Shutdown)) {
+                break;
+            }
+            let mut latest_analyze: Option<WorkerReq> = None;
+            let mut urgent: Vec<WorkerReq> = Vec::new();
+            for item in batch {
+                match item {
+                    WorkerReq::Analyze { .. } => latest_analyze = Some(item),
+                    other => urgent.push(other),
+                }
+            }
+            if let Some(a) = latest_analyze {
+                urgent.push(a);
+            }
+            let mut iter = urgent.into_iter();
+            let Some(req) = iter.next() else {
+                continue;
+            };
+            pending.extend(iter);
+
             match req {
                 WorkerReq::Shutdown => break,
                 WorkerReq::ProbeAz => match AzServer::spawn_default() {
@@ -78,7 +119,9 @@ pub fn spawn_worker() -> (Sender<WorkerReq>, Receiver<WorkerResp>) {
                 WorkerReq::ResetCaches => {
                     sba_engine::engine::clear_cache();
                     if let Some(srv) = az.as_mut() {
-                        let _ = srv.reset();
+                        if srv.reset().is_err() {
+                            az = None;
+                        }
                     }
                 }
                 WorkerReq::EngineMove {
@@ -116,7 +159,7 @@ pub fn spawn_worker() -> (Sender<WorkerReq>, Receiver<WorkerResp>) {
         }
     });
 
-    (tx_req, rx_resp)
+    (tx_req, rx_resp, handle)
 }
 
 fn run_engine_move(

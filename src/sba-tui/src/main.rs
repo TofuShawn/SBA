@@ -76,7 +76,7 @@ fn main() -> io::Result<()> {
 
 fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
     let mut app = AppState::new();
-    let (tx_req, rx_resp) = worker::spawn_worker();
+    let (tx_req, rx_resp, worker_handle) = worker::spawn_worker();
     let _ = tx_req.send(WorkerReq::ProbeAz);
 
     let mut last_hitboxes: Option<GameHitboxes> = None;
@@ -117,6 +117,7 @@ fn run_app(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> 
     }
 
     let _ = tx_req.send(WorkerReq::Shutdown);
+    let _ = worker_handle.join();
     Ok(())
 }
 
@@ -186,6 +187,7 @@ fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: Work
                 Err(err) => {
                     app.status_is_error = true;
                     app.status_line = format!("引擎錯誤：{err}");
+                    app.failed_turn = Some((app.gen, app.step_idx));
                     if app.play_mode == PlayMode::CvC {
                         app.cvc_paused = true;
                     }
@@ -213,6 +215,9 @@ fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: Work
 
 fn maybe_drive_ai(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
     if app.screen != Screen::Game || app.ai_thinking || app.current_snapshot().is_over() {
+        return;
+    }
+    if app.failed_turn == Some((app.gen, app.step_idx)) {
         return;
     }
     if app.is_human_turn() {

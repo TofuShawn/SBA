@@ -81,10 +81,11 @@ try:
         Static,
         Switch,
     )
-except ImportError:
-    print("Textual is not installed for this Python interpreter.")
-    print("Install the UI with:  python -m pip install -r requirements.txt")
-    raise SystemExit(1) from None
+except ImportError as exc:
+    raise ImportError(
+        "Textual is not installed for this Python interpreter. "
+        "Install the UI with: python -m pip install -r requirements.txt"
+    ) from exc
 
 
 X_COLOR = "#C9A2FF"  # X purple (readable on dark terminals)

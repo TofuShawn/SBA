@@ -12,6 +12,7 @@ exact wording, so the message can be re-tuned without rewriting them.
 """
 
 import asyncio
+import contextlib
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -150,11 +151,20 @@ def native(monkeypatch):
     return _set
 
 
+def _optional_ui_modules():
+    """Import UI modules that are installed in this environment (skipping Qt
+    when PySide6 is absent so TUI-only tests still run cleanly)."""
+    mods = []
+    for name in ("ui.qtui", "ui.tui", "ui.tui_tools"):
+        with contextlib.suppress(ImportError):
+            mods.append(__import__(name, fromlist=["*"]))
+    return mods
+
+
 @pytest.fixture
 def az_missing(monkeypatch):
     """AlphaZero unusable; the native layer is whatever the native fixture says."""
     from session import SBA
-    from ui import qtui, tui, tui_tools
 
     report = {
         "missing": ["torch", "az_ultimate.pt"],
@@ -162,7 +172,7 @@ def az_missing(monkeypatch):
         "summary": "AlphaZero unavailable — torch / az_ultimate.pt.",
     }
     monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: report)
-    for mod in (qtui, tui, tui_tools):
+    for mod in _optional_ui_modules():
         monkeypatch.setattr(mod, "alphazero_report", lambda game_type: report, raising=False)
     return report
 
@@ -170,10 +180,9 @@ def az_missing(monkeypatch):
 @pytest.fixture
 def az_ok(monkeypatch):
     from session import SBA
-    from ui import qtui, tui, tui_tools
 
     monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: None)
-    for mod in (qtui, tui, tui_tools):
+    for mod in _optional_ui_modules():
         monkeypatch.setattr(mod, "alphazero_report", lambda game_type: None, raising=False)
 
 

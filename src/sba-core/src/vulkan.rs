@@ -753,18 +753,28 @@ impl VulkanNet {
         guard.pipelines.push(pack);
         let conv_generic = create_pipeline(device, layout, pipeline_cache, CONV_GENERIC_SPV)?;
         guard.pipelines.push(conv_generic);
+        // Check device shared-memory limit before building high-shmem kernels
+        // (Vulkan 1.1 only guarantees 16 KiB; fall back to smaller/generic kernels).
+        const CONV_FAST_LARGE_SHMEM: u32 = 17_408;
+        const HEAD_C128_SHMEM: u32 = 45_568;
+        let max_shmem = device_props.limits.max_compute_shared_memory_size;
         let (fast_large, fast_small) = if fast {
-            let large = create_pipeline(device, layout, pipeline_cache, CONV_FAST_LARGE_SPV)?;
-            guard.pipelines.push(large);
+            let large = if max_shmem >= CONV_FAST_LARGE_SHMEM {
+                let p = create_pipeline(device, layout, pipeline_cache, CONV_FAST_LARGE_SPV)?;
+                guard.pipelines.push(p);
+                Some(p)
+            } else {
+                None
+            };
             let small = create_pipeline(device, layout, pipeline_cache, CONV_FAST_SMALL_SPV)?;
             guard.pipelines.push(small);
-            (Some(large), Some(small))
+            (large, Some(small))
         } else {
             (None, None)
         };
         let head = create_pipeline(device, layout, pipeline_cache, HEAD_SPV)?;
         guard.pipelines.push(head);
-        let head_c128 = if fast {
+        let head_c128 = if fast && max_shmem >= HEAD_C128_SHMEM {
             let p = create_pipeline(device, layout, pipeline_cache, HEAD_C128_SPV)?;
             guard.pipelines.push(p);
             Some(p)
@@ -1221,13 +1231,23 @@ impl VulkanNet {
                                 [op.w16_off, op.b_off, total_m, flags, 0, 0, 0, 0],
                             ),
                             _ => {
-                                let (tile_m, tile_n, op_pipeline) = self.choose_fast_variant(n)?;
-                                (
-                                    op_pipeline,
-                                    ceil_div(total_m, tile_m),
-                                    ceil_div(128, tile_n),
-                                    [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
-                                )
+                                if let Some((tile_m, tile_n, op_pipeline)) =
+                                    self.choose_fast_variant(n)
+                                {
+                                    (
+                                        op_pipeline,
+                                        ceil_div(total_m, tile_m),
+                                        ceil_div(128, tile_n),
+                                        [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
+                                    )
+                                } else {
+                                    (
+                                        self.pipelines.conv_generic,
+                                        ceil_div(total_m * 128, 64),
+                                        1,
+                                        [op.w_off, op.b_off, n as u32, 128, 128, 128, flags, 0],
+                                    )
+                                }
                             }
                         }
                     }
@@ -1385,20 +1405,25 @@ impl VulkanNet {
             // small-batch / serve round trip where the kernels themselves are
             // well under 0.5 ms.
             let spin_deadline = std::time::Instant::now() + std::time::Duration::from_micros(1500);
-            loop {
+            let wait_res: Result<(), String> = loop {
                 match self.device.get_fence_status(self.fence) {
-                    Ok(true) => break,
+                    Ok(true) => break Ok(()),
                     Ok(false) => {
                         if std::time::Instant::now() >= spin_deadline {
-                            self.device
+                            break self
+                                .device
                                 .wait_for_fences(&[self.fence], true, u64::MAX)
-                                .map_err(|e| format!("vkWaitForFences failed: {e:?}"))?;
-                            break;
+                                .map_err(|e| format!("vkWaitForFences failed: {e:?}"));
                         }
                         std::hint::spin_loop();
                     }
-                    Err(e) => return Err(format!("vkGetFenceStatus failed: {e:?}")),
+                    Err(e) => break Err(format!("vkGetFenceStatus failed: {e:?}")),
                 }
+            };
+            if let Err(err) = wait_res {
+                let _ = self.device.device_wait_idle();
+                let _ = self.device.reset_fences(&[self.fence]);
+                return Err(err);
             }
             self.device
                 .reset_fences(&[self.fence])
@@ -1425,16 +1450,19 @@ impl VulkanNet {
         Ok(())
     }
 
-    fn choose_fast_variant(&self, n: usize) -> Result<(u32, u32, vk::Pipeline), String> {
-        let (large, small) = match (&self.pipelines.fast_large, &self.pipelines.fast_small) {
-            (Some(a), Some(b)) => (a, b),
-            _ => return Err(String::from("vulkan: channels=128 pipelines not built")),
-        };
+    fn choose_fast_variant(&self, n: usize) -> Option<(u32, u32, vk::Pipeline)> {
         let small_tile = n <= 16;
-        if small_tile {
-            Ok((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, *small))
-        } else {
-            Ok((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, *large))
+        match (self.pipelines.fast_large, self.pipelines.fast_small) {
+            (Some(large), Some(small)) => {
+                if small_tile {
+                    Some((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small))
+                } else {
+                    Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large))
+                }
+            }
+            (None, Some(small)) => Some((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small)),
+            (Some(large), None) => Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large)),
+            (None, None) => None,
         }
     }
 }
@@ -1596,11 +1624,15 @@ struct TempCmdGuard<'a> {
     device: &'a ash::Device,
     pool: vk::CommandPool,
     fence: Option<vk::Fence>,
+    submitted: bool,
 }
 
 impl Drop for TempCmdGuard<'_> {
     fn drop(&mut self) {
         unsafe {
+            if self.submitted {
+                let _ = self.device.device_wait_idle();
+            }
             if let Some(fence) = self.fence.take() {
                 self.device.destroy_fence(fence, None);
             }
@@ -1716,6 +1748,12 @@ unsafe fn create_pipeline(
     cache: vk::PipelineCache,
     spv: &[u8],
 ) -> Result<vk::Pipeline, String> {
+    if !spv.len().is_multiple_of(4) {
+        return Err(format!(
+            "SPIR-V byte length {} is not a multiple of 4",
+            spv.len()
+        ));
+    }
     let words: Vec<u32> = spv
         .as_chunks::<4>()
         .0
@@ -1723,7 +1761,7 @@ unsafe fn create_pipeline(
         .map(|c| u32::from_le_bytes(*c))
         .collect();
     let smci = vk::ShaderModuleCreateInfo {
-        code_size: spv.len(),
+        code_size: words.len() * 4,
         p_code: words.as_ptr(),
         ..Default::default()
     };
@@ -1887,6 +1925,7 @@ unsafe fn upload_bytes(
         device,
         pool,
         fence: None,
+        submitted: false,
     };
     let cmd = device
         .allocate_command_buffers(&vk::CommandBufferAllocateInfo {
@@ -1931,9 +1970,11 @@ unsafe fn upload_bytes(
         device
             .queue_submit(queue, &[submit], fence)
             .map_err(|e| format!("weight upload submit failed: {e:?}"))?;
+        cmd_guard.submitted = true;
         device
             .wait_for_fences(&[fence], true, u64::MAX)
             .map_err(|e| format!("weight upload wait failed: {e:?}"))?;
+        cmd_guard.submitted = false;
         Ok(())
     })()
 }

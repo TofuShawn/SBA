@@ -402,9 +402,9 @@ def test_tui_engine_note_hidden_without_native_worker(monkeypatch):
 
 def test_aznet_param_and_flop_formulas():
     """The displayed model size comes from these formulas, so pin them:
-    128ch x 5 blocks is 1,607,770 params / 245,121,680 FLOPs per sample."""
-    assert SBA.aznet_param_count(128, 5) == 1_607_770
-    assert SBA.aznet_flops_per_sample(128, 5) == 245_121_680
+    128ch x 5 blocks is 1,576,810 params / 240,145,040 FLOPs per sample."""
+    assert SBA.aznet_param_count(128, 5) == 1_576_810
+    assert SBA.aznet_flops_per_sample(128, 5) == 240_145_040
     # smaller networks shrink monotonically (a 32ch/3-block net is ~16x fewer flops)
     assert SBA.aznet_flops_per_sample(32, 3) < SBA.aznet_flops_per_sample(128, 5)
     assert SBA.aznet_param_count(32, 3) < SBA.aznet_param_count(64, 3)
@@ -467,7 +467,7 @@ def test_telemetry_turns_measurements_into_throughput(_native_weights, monkeypat
     assert row256["tflops"] == flops * 256 / 2.0e-3 / 1e12
     assert d["priors_ms"] == 0.5 and d["search_ms"] == 10.0 and d["sims"] == 800
     assert d["sims_per_sec"] == 800 / 0.01
-    assert d["params"] == 1_607_770 and d["flops_per_sample"] == flops
+    assert d["params"] == 1_576_810 and d["flops_per_sample"] == flops
     assert d["engine"] == _VULKAN_LABEL
 
 
@@ -493,8 +493,8 @@ _TELEMETRY = {
     "info": dict(_VULKAN_INFO),
     "channels": 128,
     "blocks": 5,
-    "params": 1_607_770,
-    "flops_per_sample": 245_121_680,
+    "params": 1_576_810,
+    "flops_per_sample": 240_145_040,
     "batches": [
         {"batch": 1, "ms": 0.4, "tflops": 0.6, "ops": []},
         {"batch": 16, "ms": 0.9, "tflops": 4.4, "ops": []},
@@ -527,7 +527,7 @@ def test_lab_page_stack_facts_before_measuring(monkeypatch):
     assert "cooperative matrix 16×16×16" in vals[1]
     assert "BatchNorm folded at load" in vals[2]
     assert "dispatches / forward" not in vals[2]  # only after a profile
-    assert "1,607,770 params" in vals[3]
+    assert "1,576,810 params" in vals[3]
     assert page.run_btn.isEnabled()
     assert "—" in [page.stat_fwd[1].text()]
 
@@ -540,7 +540,7 @@ def test_lab_page_apply_telemetry_fills_stats_ops_and_stack(monkeypatch):
     assert page.stat_search[1].text() == "8.00"
     assert page.stat_priors[1].text() == "0.50"
     detail = page.detail_lbl.text()
-    assert "b256 2.00 ms" in detail and "100.0k sims/s" in detail and "1,607,770 params" in detail
+    assert "b256 2.00 ms" in detail and "100.0k sims/s" in detail and "1,576,810 params" in detail
     # one bar per dispatch, widest op = full scale
     assert len(page._op_bars) == 6
     assert max(b.fraction() for b in page._op_bars) == 1.0

@@ -108,10 +108,14 @@ impl AppConfig {
     /// Update the editable keys in `config.toml` while preserving any extra
     /// tables such as `[engine.opening_book_ultimate]`.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        let mut root: toml::Value = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| raw.parse::<toml::Value>().ok())
-            .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
+        let mut root: toml::Value = if path.exists() {
+            let raw = std::fs::read_to_string(path)
+                .map_err(|e| format!("read {}: {e}", path.display()))?;
+            raw.parse::<toml::Value>()
+                .map_err(|e| format!("refusing to overwrite broken {}: {e}", path.display()))?
+        } else {
+            toml::Value::Table(toml::map::Map::new())
+        };
 
         let Some(top) = root.as_table_mut() else {
             return Err(String::from("config.toml root is not a TOML table"));
@@ -170,7 +174,21 @@ impl AppConfig {
         }
 
         let out = toml::to_string_pretty(&root).map_err(|e| format!("toml encode: {e}"))?;
-        std::fs::write(path, out).map_err(|e| format!("write {}: {e}", path.display()))
+        let tmp = path.with_extension(format!("toml.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, out).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            // On Windows, rename fails when destination already exists; retry after remove.
+            #[cfg(windows)]
+            {
+                let _ = std::fs::remove_file(path);
+                if std::fs::rename(&tmp, path).is_ok() {
+                    return Ok(());
+                }
+            }
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("replace {}: {e}", path.display()));
+        }
+        Ok(())
     }
 
     /// Build the `opts` JSON object expected by `sba_engine::engine::handle_request`.

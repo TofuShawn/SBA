@@ -300,7 +300,12 @@ impl Tree {
     }
 
     /// Accumulate visits and sign-flipped wins from `leaf` up to `root`.
-    pub(crate) fn backprop(&mut self, leaf: u32, mut value: f32) {
+    pub(crate) fn backprop(&mut self, leaf: u32, value: f32) {
+        let mut value = if value.is_finite() {
+            value.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         let mut cur = leaf;
         while cur != NO_NODE {
             let node = &mut self.nodes[cur as usize];
