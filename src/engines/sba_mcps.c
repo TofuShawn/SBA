@@ -345,6 +345,7 @@ int32_t __stdcall sba_mcps_search(const int32_t *cells, const int32_t *macro,
     }
 
     for (int32_t it = 0; it < iterations; it++) {
+        if (sba_bb_result(&root->bb) != 0) break;
         /* --- selection: track closest same-player GRAVE & perm refs --- */
         McpsNode *node = root;
         const McpsNode *ref_by_player[3] = { NULL, NULL, NULL };

@@ -377,17 +377,16 @@ pub fn draw_sidebar(
             assist_inner,
         );
     } else {
-        let (xr, _dr, or) = app.analysis.rates;
-        let tot = xr + or;
-        let (xf, of) = if tot > 0.0 {
-            (xr / tot, or / tot)
+        let (xr, dr, or) = app.analysis.rates;
+        let tot = xr + dr + or;
+        let (xf, df, of) = if tot > 0.0 {
+            (xr / tot, dr / tot, or / tot)
         } else {
-            (0.5, 0.5)
+            (0.5, 0.0, 0.5)
         };
-        let (xb, xe) = bar_str(xf, 8);
-        let (ob, oe) = bar_str(of, 8);
-        let mut lines = Vec::new();
-        lines.push(Line::from(vec![
+        let (xb, xe) = bar_str(xf, 6);
+        let (ob, oe) = bar_str(of, 6);
+        let mut rate_spans = vec![
             Span::styled(
                 "X ",
                 Style::default()
@@ -397,7 +396,7 @@ pub fn draw_sidebar(
             Span::styled(xb, Style::default().fg(pal.x_color)),
             Span::styled(xe, Style::default().fg(pal.border)),
             Span::styled(
-                format!(" {:>3.0}%  ", xf * 100.0),
+                format!(" {:>3.0}% ", xf * 100.0),
                 Style::default().fg(pal.ink),
             ),
             Span::styled(
@@ -412,7 +411,15 @@ pub fn draw_sidebar(
                 format!(" {:>3.0}%", of * 100.0),
                 Style::default().fg(pal.ink),
             ),
-        ]));
+        ];
+        if df >= 0.005 {
+            rate_spans.push(Span::styled(
+                format!("  D {:>3.0}%", df * 100.0),
+                Style::default().fg(pal.muted),
+            ));
+        }
+        let mut lines = Vec::new();
+        lines.push(Line::from(rate_spans));
         lines.push(Line::raw(""));
 
         if app.analysis.items.is_empty() {

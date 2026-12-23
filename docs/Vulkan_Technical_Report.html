@@ -665,7 +665,7 @@ footer {
   <p>本報告完整記錄 SBA 推論引擎從跨框架瓶頸診斷（D55–D74）到自研 Vulkan 計算後端落地（D76–D86）與離散卡 ReBAR 回讀修正的工程全貌。全篇聚焦四個關鍵設計：<b>（1）單一命令緩衝區與靜態 Conv+BN 折疊</b>，將整趟 ResNet 推論壓縮為 16 次 Dispatch 與單次圍欄同步；<b>（2）三路自適應 3×3 卷積調度</b>，依批次大小 <span class="kbd">N</span> 與硬體擴充自動切換 Split-K（<span class="kbd">N ≤ 16</span>）、FP16 <span class="kbd">VK_KHR_cooperative_matrix</span> [3] 與 FP32 純量分塊；<b>（3）非對稱雙向記憶體路由</b>，拆分 <span class="kbd">direct_in</span> 與 <span class="kbd">direct_out</span> 以避開離散顯示卡未快取 PCIe 回讀停頓 [4]；以及<b>（4）可觀測與防洩漏的生產級封裝</b>（RAII Guards、獨立結束碼與 Qt Engine Lab 逐層 GPU 時間戳剖析）。</p>
 
   <div class="abstract-en">
-    <b>Abstract.</b> This standalone technical report details the architecture, kernel design, and measured performance of SBA's native Vulkan compute backend (<span class="kbd">src/sba-core/src/vulkan.rs</span>) for Ultimate Tic-Tac-Toe AlphaZero ResNet inference (<span class="kbd">AZNet(9, 128, 5)</span>: 1,576,810 parameters, 240.15 MFLOPs/board). Built directly on <span class="kbd">ash 0.38</span> with 11 compile-time embedded SPIR-V compute shaders, the backend replaces a SIMT-bottlenecked <span class="kbd">burn/wgpu</span> pipeline without introducing PyTorch, ROCm, or Vulkan SDK runtime dependencies. By folding BatchNorm statically at weight load, recording all 16 dispatches into a single command buffer, dispatching 3×3 backbone convolutions across three adaptive paths (9-tap Split-K for <span class="kbd">N ≤ 16</span>, FP16 <span class="kbd">VK_KHR_cooperative_matrix</span> for <span class="kbd">N &gt; 16</span>, and tiled FP32 fallbacks), and splitting host-visible I/O into write-only ReBAR (<span class="kbd">direct_in</span>) vs. <span class="kbd">HOST_CACHED</span>-only readback (<span class="kbd">direct_out</span>), SBA cuts Radeon RX 7900 XTX batch-256 latency from 34.01 ms to 2.05 ms (1.83× faster than local PyTorch ROCm at 3.75 ms) and accelerates 16-game × 800-sim self-play by 12.5× (106.31 s → 8.52 s) with bitwise-identical seed-100 move selection.
+    <b>Abstract.</b> This standalone technical report details the architecture, kernel design, and measured performance of SBA's native Vulkan compute backend (<span class="kbd">src/sba-core/src/vulkan.rs</span>) for Ultimate Tic-Tac-Toe AlphaZero ResNet inference (<span class="kbd">AZNet(9, 128, 5)</span>: 1,576,810 parameters, 240.15 MFLOPs/board). Built directly on <span class="kbd">ash 0.38</span> with 11 compile-time embedded SPIR-V compute shaders, the backend replaces a SIMT-bottlenecked <span class="kbd">burn/wgpu</span> pipeline without introducing PyTorch, ROCm, or Vulkan SDK runtime dependencies. By folding BatchNorm statically at weight load, recording all 16 dispatches into a single command buffer, dispatching 3×3 backbone convolutions across three adaptive paths (9-tap Split-K for <span class="kbd">N ≤ 16</span>, FP16 <span class="kbd">VK_KHR_cooperative_matrix</span> for <span class="kbd">N &gt; 16</span>, and tiled FP32 fallbacks), and splitting host-visible I/O into write-only ReBAR (<span class="kbd">direct_in</span>) vs. <span class="kbd">HOST_CACHED</span>-only readback (<span class="kbd">direct_out</span>), SBA cuts Radeon RX 7900 XTX batch-256 latency from 34.01 ms to 2.05 ms (1.83× faster than local PyTorch ROCm at 3.75 ms) and accelerates 16-game × 800-sim self-play by 12.5× (106.31 s → 8.52 s) with identical seed-100 move selection.
   </div>
 </section>
 
@@ -1012,7 +1012,7 @@ footer {
     </table>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1453–1467 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1458–1472 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
   <pre><code>    <span class="code-kw">fn</span> choose_fast_variant(&amp;<span class="code-kw">self</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
         <span class="code-kw">let</span> small_tile = n &lt;= <span class="code-num">16</span>;
         <span class="code-kw">match</span> (<span class="code-kw">self</span>.pipelines.fast_large, <span class="code-kw">self</span>.pipelines.fast_small) {
@@ -1074,7 +1074,7 @@ footer {
     desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
 }</code></pre>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 935–978 行 — forward_with：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 940–983 行 — forward_with：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
   <pre><code>    <span class="code-kw">fn</span> forward_with&lt;F: <span class="code-ty">FnOnce</span>(&amp;<span class="code-kw">mut</span> [<span class="code-ty">f32</span>])&gt;(
         &amp;<span class="code-kw">mut</span> <span class="code-kw">self</span>,
         n: <span class="code-ty">usize</span>,
@@ -1282,7 +1282,7 @@ footer {
     </table>
   </div>
 
-  <h3 id="a4">A.4 參考文獻</h3>
+  <h3 id="a3">A.3 參考文獻</h3>
   <div class="table-wrap">
     <table>
       <thead>
@@ -1302,7 +1302,7 @@ footer {
     </table>
   </div>
 
-  <h3>A.5 版本紀錄</h3>
+  <h3>A.4 版本紀錄</h3>
   <p class="tbl-cap" id="tbl7">表 7　版本紀錄（v1.0–v1.2）</p>
   <div class="table-wrap">
     <table>

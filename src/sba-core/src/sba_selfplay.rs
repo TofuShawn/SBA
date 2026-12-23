@@ -124,10 +124,19 @@ fn main() {
         );
         std::process::exit(2);
     }
-    if args.sims == 0 || args.threads == 0 || !(0.0..=1.0).contains(&args.dirichlet_eps) {
+    if args.sims == 0
+        || args.threads == 0
+        || !(0.0..=1.0).contains(&args.dirichlet_eps)
+        || !args.c_puct.is_finite()
+        || args.c_puct < 0.0
+        || !args.temp_start.is_finite()
+        || args.temp_start < 0.0
+        || !args.temp_end.is_finite()
+        || args.temp_end < 0.0
+    {
         eprintln!(
-            "invalid arguments: sims={}, threads={}, dirichlet_eps={}",
-            args.sims, args.threads, args.dirichlet_eps
+            "invalid arguments: sims={}, threads={}, dirichlet_eps={}, c_puct={}, temp_start={}, temp_end={}",
+            args.sims, args.threads, args.dirichlet_eps, args.c_puct, args.temp_start, args.temp_end
         );
         std::process::exit(2);
     }

@@ -173,14 +173,15 @@ static int32_t ubfm_search_core(const int32_t *cells, const int32_t *macro,
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     if (out_tree) *out_tree = NULL;
     if (!cells || !macro || (player != 1 && player != 2)) return -2;
-    if (iterations <= 0 || iterations > (INT32_MAX - 128) / 4) return -2;
+    if (iterations <= 0 || iterations > (INT32_MAX - 128) / 8) return -2;
 
     SbaBB target_bb;
     sba_bb_init(&target_bb, cells, macro);
 
-    int32_t init_cap = iterations * 8 + 128;
-    if (init_cap < 256) init_cap = 256;
-    if (init_cap > 262144) init_cap = 262144;
+    int64_t init_cap64 = (int64_t)iterations * 8 + 128;
+    if (init_cap64 < 256) init_cap64 = 256;
+    if (init_cap64 > 262144) init_cap64 = 262144;
+    int32_t init_cap = (int32_t)init_cap64;
     uint32_t expect_magic = descent ? SBA_TREE_MAGIC_DESCENT : SBA_TREE_MAGIC_UBFM;
     UbfmTree *tree = ubfm_tree_alloc(init_cap, expect_magic);
     if (!tree) return -2;
@@ -277,6 +278,7 @@ static int32_t ubfm_search_core(const int32_t *cells, const int32_t *macro,
         /* --- 1. Best-first descent along the unresolved PV --- */
         int32_t cur = root_idx;
         int32_t step_expansions = 0;
+        int32_t oom = 0;
         while (expansions < iterations && tree->arena[cur].solved == UBFM_OPEN) {
             if (!tree->arena[cur].expanded) {
                 /* --- 2. Full expansion of the selected leaf --- */
@@ -284,7 +286,10 @@ static int32_t ubfm_search_core(const int32_t *cells, const int32_t *macro,
                 sba_bb_legal_mask(legal, &tree->arena[cur].bb, tree->arena[cur].active);
                 int32_t n_legal = sba_popcount64(legal[0]) + sba_popcount64(legal[1]);
                 if (n_legal > 0) {
-                    if (ubfm_ensure_cap(tree, n_legal) != 0) break;
+                    if (ubfm_ensure_cap(tree, n_legal) != 0) {
+                        oom = 1;
+                        break;
+                    }
                     int32_t p = tree->arena[cur].player;
                     int32_t np = (p == 1) ? 2 : 1;
                     SbaBB parent_bb = tree->arena[cur].bb;
@@ -384,6 +389,7 @@ static int32_t ubfm_search_core(const int32_t *cells, const int32_t *macro,
             if (best_ch < 0) break;
             cur = best_ch;
         }
+        if (oom) break;
         if (step_expansions == 0) expansions++;
 
         /* --- 3. Exact negamax + solver backpropagation --- */

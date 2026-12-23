@@ -743,6 +743,11 @@ impl VulkanNet {
                 },
                 None,
             )
+            .or_else(|_| {
+                // Retry with an empty cache if the on-disk file was corrupt so
+                // save_pipeline_cache can cleanly overwrite it afterward.
+                device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
+            })
             .unwrap_or(vk::PipelineCache::null());
         if pipeline_cache != vk::PipelineCache::null() {
             guard.pipeline_cache = Some(pipeline_cache);
@@ -1727,6 +1732,8 @@ fn pipeline_cache_path(props: &vk::PhysicalDeviceProperties) -> std::path::PathB
     ))
 }
 
+static CACHE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 unsafe fn save_pipeline_cache(
     device: &ash::Device,
     cache: vk::PipelineCache,
@@ -1734,7 +1741,8 @@ unsafe fn save_pipeline_cache(
 ) {
     if let Ok(bytes) = device.get_pipeline_cache_data(cache) {
         if !bytes.is_empty() {
-            let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+            let seq = CACHE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
             if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
                 let _ = std::fs::remove_file(&tmp);
             }

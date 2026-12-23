@@ -60,6 +60,16 @@ pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
     fields
 }
 
+/// Pad a label containing CJK wide characters to `target_cols` terminal cells.
+fn pad_label(ptr: &str, label: &str, target_cols: usize) -> String {
+    let w: usize = label
+        .chars()
+        .map(|c| if (c as u32) >= 0x1100 { 2 } else { 1 })
+        .sum();
+    let pad = target_cols.saturating_sub(w);
+    format!("{ptr}{label}{}", " ".repeat(pad))
+}
+
 fn radio_line(options: &[(&str, bool)], pal: Palette) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     for (idx, &(lbl, active)) in options.iter().enumerate() {
@@ -175,7 +185,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 row.push(Span::styled("  [ 開始遊戲  Enter ]", btn_st));
             }
             MenuField::BoardKind => {
-                row.push(Span::styled(format!("{ptr}{:<14}", "遊戲類型"), label_st));
+                row.push(Span::styled(pad_label(ptr, "遊戲類型", 14), label_st));
                 row.push(Span::raw("  "));
                 row.extend(radio_line(
                     &[
@@ -186,7 +196,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 ));
             }
             MenuField::PlayMode => {
-                row.push(Span::styled(format!("{ptr}{:<14}", "模式"), label_st));
+                row.push(Span::styled(pad_label(ptr, "模式", 14), label_st));
                 row.push(Span::raw("  "));
                 row.extend(radio_line(
                     &[
@@ -198,7 +208,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 ));
             }
             MenuField::HumanSide => {
-                row.push(Span::styled(format!("{ptr}{:<14}", "先手"), label_st));
+                row.push(Span::styled(pad_label(ptr, "先手", 14), label_st));
                 row.push(Span::raw("  "));
                 row.extend(radio_line(
                     &[
@@ -221,10 +231,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 ));
             }
             MenuField::XEngine => {
-                row.push(Span::styled(
-                    format!("{ptr}{:<14}", "玩家 X 引擎"),
-                    label_st,
-                ));
+                row.push(Span::styled(pad_label(ptr, "玩家 X 引擎", 14), label_st));
                 row.push(Span::styled(
                     format!("  < {} >", app.engine_name_for_side(0)),
                     Style::default()
@@ -233,10 +240,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 ));
             }
             MenuField::OEngine => {
-                row.push(Span::styled(
-                    format!("{ptr}{:<14}", "玩家 O 引擎"),
-                    label_st,
-                ));
+                row.push(Span::styled(pad_label(ptr, "玩家 O 引擎", 14), label_st));
                 row.push(Span::styled(
                     format!("  < {} >", app.engine_name_for_side(1)),
                     Style::default()
@@ -246,7 +250,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
             }
             MenuField::MctsBudget => {
                 let frac = (app.cfg.session.mcts_budget as f64 - 100.0) / 6300.0;
-                row.push(Span::styled(format!("{ptr}{:<14}", "MCTS 強度"), label_st));
+                row.push(Span::styled(pad_label(ptr, "MCTS 強度", 14), label_st));
                 row.push(Span::styled(
                     format!(
                         "  [{}] {:>4}",
@@ -258,10 +262,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
             }
             MenuField::MinimaxDepth => {
                 let frac = (app.cfg.session.minimax_depth as f64 - 1.0) / 7.0;
-                row.push(Span::styled(
-                    format!("{ptr}{:<14}", "Minimax 深度"),
-                    label_st,
-                ));
+                row.push(Span::styled(pad_label(ptr, "Minimax 深度", 14), label_st));
                 row.push(Span::styled(
                     format!(
                         "  [{}] d={}",
@@ -274,17 +275,14 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
             MenuField::CvcSpeed => {
                 let ms = app.cvc_delay_ms.clamp(100, 1000);
                 let frac = (ms as f64 - 100.0) / 900.0;
-                row.push(Span::styled(
-                    format!("{ptr}{:<14}", "電腦對戰速度"),
-                    label_st,
-                ));
+                row.push(Span::styled(pad_label(ptr, "電腦對戰速度", 14), label_st));
                 row.push(Span::styled(
                     format!("  [{}] {:.1}s", slider_bar(frac, 18), ms as f64 / 1000.0),
                     Style::default().fg(pal.ink),
                 ));
             }
             MenuField::CvcAuto => {
-                row.push(Span::styled(format!("{ptr}{:<14}", "自動進行"), label_st));
+                row.push(Span::styled(pad_label(ptr, "自動進行", 14), label_st));
                 let st = if app.cvc_auto {
                     Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
                 } else {
@@ -309,11 +307,11 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 } else {
                     String::from("  關閉 (單執行緒)")
                 };
-                row.push(Span::styled(format!("{ptr}{:<14}", "C 樹根並行"), label_st));
+                row.push(Span::styled(pad_label(ptr, "C 樹根並行", 14), label_st));
                 row.push(Span::styled(txt, Style::default().fg(pal.ink)));
             }
             MenuField::Assistant => {
-                row.push(Span::styled(format!("{ptr}{:<14}", "AI 助手"), label_st));
+                row.push(Span::styled(pad_label(ptr, "AI 助手", 14), label_st));
                 let st = if app.assistant_enabled {
                     Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
                 } else {
@@ -327,14 +325,14 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 row.push(Span::styled(val, st));
             }
             MenuField::RewindMode => {
-                row.push(Span::styled(format!("{ptr}{:<14}", "回退續行"), label_st));
+                row.push(Span::styled(pad_label(ptr, "回退續行", 14), label_st));
                 row.push(Span::styled(
                     format!("  {}", app.rewind_mode.as_str()),
                     Style::default().fg(pal.ink),
                 ));
             }
             MenuField::Theme => {
-                row.push(Span::styled(format!("{ptr}{:<14}", "介面主題"), label_st));
+                row.push(Span::styled(pad_label(ptr, "介面主題", 14), label_st));
                 row.push(Span::styled(
                     format!("  {}", app.theme.as_str()),
                     Style::default().fg(pal.ink),

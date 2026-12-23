@@ -363,9 +363,18 @@ pub fn find_sba_debug() -> Option<PathBuf> {
 }
 
 pub fn find_weights() -> Option<PathBuf> {
-    let candidates = [
+    let mut candidates = vec![
         PathBuf::from("models/az_ultimate.safetensors"),
         PathBuf::from("az_ultimate.safetensors"),
     ];
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(dir) = cur.parent() {
+            candidates.insert(0, dir.join("models/az_ultimate.safetensors"));
+            candidates.insert(1, dir.join("az_ultimate.safetensors"));
+            if let Some(parent) = dir.parent() {
+                candidates.insert(2, parent.join("models/az_ultimate.safetensors"));
+            }
+        }
+    }
     candidates.into_iter().find(|p| p.is_file())
 }

@@ -503,8 +503,18 @@ impl AppState {
             self.step_idx += 1;
             self.highlight_move = None;
             self.cursor_rc = mv.to_global_rc();
+            self.gen = self.gen.wrapping_add(1);
+            self.ai_thinking = false;
             self.status_is_error = false;
-            self.status_line = format!("回放第 {} 手：{}", self.step_idx, mv.label());
+            if self.current_snapshot().is_over() {
+                self.status_line = match self.current_snapshot().result_code() {
+                    1 => String::from("對局結束：X 獲勝！按 N 開新局，[ / ] 回看棋譜"),
+                    2 => String::from("對局結束：O 獲勝！按 N 開新局，[ / ] 回看棋譜"),
+                    _ => String::from("對局結束：和局！按 N 開新局，[ / ] 回看棋譜"),
+                };
+            } else {
+                self.status_line = format!("回放第 {} 手：{}", self.step_idx, mv.label());
+            }
             return Ok(());
         }
         let next = self.current_snapshot().apply(mv)?;

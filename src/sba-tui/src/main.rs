@@ -423,7 +423,7 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
         KeyCode::Char(' ') | KeyCode::Enter => {
             try_human_move(app, tx_req, app.cursor_rc);
         }
-        KeyCode::Char(c @ '1'..='9') => {
+        KeyCode::Char(c @ '1'..='5') => {
             let idx = (c as u8 - b'1') as usize;
             if let Some(item) = app.analysis.items.get(idx).cloned() {
                 app.highlight_move = Some(item.mv);

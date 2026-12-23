@@ -387,6 +387,9 @@ fn handle_serve_request(
                 .and_then(|x| x.as_f64())
                 .map(|v| v as f32)
                 .unwrap_or(1.5);
+            if !c_puct.is_finite() || c_puct < 0.0 {
+                return Err(format!("invalid c_puct: {c_puct}"));
+            }
             let batch_size = req
                 .get("batch_size")
                 .and_then(|x| x.as_u64())
