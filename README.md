@@ -46,7 +46,7 @@ analysis panel, and three play modes.
   deck labels, targeting brackets, stamp placement and win-line animation
   ("reduce motion" available)
 - **Two desktop skins, switched live**: the Endfield console theme and
-  **IKB** (white paper, black ink, Klein-blue elements, X in 水洗藍, O in
+  **IKB** (white paper, black ink, Klein-blue elements, X in washed blue, O in
   yellow) — picked on the Settings page, applied to the open window at
   once and saved to `config.toml` (`[session] theme`)
 - **Draw masks**: a full drawn Ultimate chunk shows a grey mask with a hash
