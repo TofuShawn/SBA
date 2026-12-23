@@ -321,38 +321,15 @@ Ultimate 模式跑不起來）。本機實測：
 |---|---|
 | 端到端自對弈（800 sims、8 threads） | 6.1 vs 23.7 pos/s（0.26x——Phase A ≥4x 線未達） |
 
-Phase A 對齊紀錄（D57）：Python wave 搜尋 1:1 移植進 `search.rs`；layer-3
-parity 200/200 top-1（100%）/ KL 0.0000——200 局全部位元組級相等訪問向量；
-批次填充 0.894（每派發約 229 行）。剩餘吞吐差距為後端限制：burn/cubecl 前向
-在 RDNA3 Vulkan 上每 229 行批約 37 ms，torch/ROCm-HIP 每 256 行批 2.84 ms
-（約 13 倍 kernel 差），多 queue 流水線在本機的天花板約 1.4x（詳見
-docs/decisions.md D57）。一次性 A/B 量測腳本（`bench_selfplay.py`、
-`parity_search.py`）已隨 D94 退役；Python wave 搜尋參考以 golden 向量凍存於
-`tests/golden/`——Python 實作退場後對齊錨仍在。改用預設的原生 Vulkan
-後端後（D76–D78），RX 7900 XTX 上 `batch-256` 降至 `4.48 ms`、
-`search sims=800` 降至 `16.13 ms`，`sba_selfplay`（16 局 × 800 sims × 8
-threads）由 `106.25 s` 降至 `14.61 s`（`7.27×`，8 局探針 `7.5 → 46.2 pos/s`）。
-再啟用 `VK_KHR_cooperative_matrix` 後（D79），channels=128 的 3×3 卷積改走
-fp16×fp16→fp32（無此擴充的裝置退回 fp32）：`batch-256` 由 `4.48 ms` 降至
-`2.05 ms`（約 `35.6 TFLOP/s` fp16），自對弈由 `14.45 s` 降至 `8.52 s`
-（`1.70×`；對 wgpu 為 `12.5×`），seed 100 的步數與結果不變；對 torch 的
-policy/value 誤差由 ~`1e-6` 升至 ~`5e-4`/`1.7e-4`（softmax ~`3e-5`），
-可用 `SBA_VK_FP32_CONV=1` 強制走 fp32 核心。UI 會回報實際在跑什麼（D85）：
-探針回報 Vulkan 時選單眉標顯示 `NATIVE VULKAN NN`，模型行顯示
-`Vulkan · <裝置> · fp16 CoopMat`，設定 → INFERENCE 列出來源並提供
-「量測 NN 速度」按鈕（priors 往返與全新 800 sims 搜索的即時中位數），
-落子後狀態行顯示 `AlphaZero · Vulkan · … · 800 sims · 0.02 s`。選單的 **Engine
-Lab** 頁（`ui/qt_lab.py`，D86）更進一步：即時跑一次 profile，畫出逐 dispatch 的
-GPU 時間戳拆解（batch 256 共 16 dispatches，10 層主幹 conv 約 91%）、端到端實測
-TFLOP/s、各批次延遲、sims/s、解析公式的參數與 FLOPs，以及卷積路徑
-（fp16×fp16→fp32 cooperative matrix 16×16×16、subgroup 64）。
-
-AZ 自對弈約 7–9 秒一局（80 sims、單 worker）——瓶頸在神經網路前向，
-狀態層加速受 Amdahl 上限約束。
-
-補充：樹重用在 C 與 Python 兩條路都保留熱子樹（`tree_reuse` 開關雙端把關，D53）；
-設定頁可撥全部開關（D28）；pattern rollout 變體預設關閉（D26；2026-11-15 於
-當前 C 樹重驗——對 Basic 85% vs 92.5%，rollout 成本 3.9 倍：仍然無增益）。
+**AlphaZero 推論（RX 7900 XTX，D57、D76–D86）：** 預設原生 Vulkan 後端以
+fp16 `VK_KHR_cooperative_matrix` 把 batch-256 降到 2.05 ms（35.6 TFLOP/s），
+16 局 × 800 sims 自對弈由 106.25 s 降至 8.52 s（對 wgpu 12.5×），seed-100
+步法不變；`SBA_VK_FP32_CONV=1` 可強制 fp32 核心。wave 搜尋移植以
+`tests/golden/` 凍存的 200/200 top-1（KL 0.0000）對齊錨釘住，一次性 A/B
+腳本已隨 D94 退役。設定 → INFERENCE 回報實際後端並提供「量測 NN 速度」按鈕，
+Engine Lab 頁提供逐 dispatch 的 GPU 時間戳剖析（16 dispatches，主幹 conv 約
+91%）。歷史 burn/wgpu 數據與取捨見 [D57–D86](docs/decisions.md) 與
+[Vulkan 技術報告](docs/Vulkan_Technical_Report.html)。
 
 ---
 

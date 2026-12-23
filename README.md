@@ -373,44 +373,18 @@ not run). Measured on this machine:
 |---|---|
 | end-to-end self-play @800 sims, 8 threads | 6.1 vs 23.7 pos/s (0.26x — Phase A ≥4x bar NOT met) |
 
-Phase A parity records (D57): the Python wave search is ported 1:1 into
-`search.rs`; layer-3 parity 200/200 top-1 (100%) / KL 0.0000 — byte-equal
-visit vectors on all 200 positions; batch fill 0.894 (~229 rows per
-dispatch). The remaining throughput gap is backend-bound: the burn/cubecl
-forward costs ~37 ms per 229-row batch on RDNA3 Vulkan vs torch/ROCm-HIP's
-2.84 ms per 256-row batch (≈13x kernel gap), so even a multi-queue pipeline
-caps at ≈1.4x on this hardware (details in docs/decisions.md D57). The one-off
-A/B harnesses (`bench_selfplay.py`, `parity_search.py`) retired with D94; the
-Python wave-search reference lives on as frozen golden vectors (`tests/golden/`)
-— the parity anchor survives the retirement of the Python implementation. On RX 7900 XTX the native Vulkan backend (default since
-D78; D76–D77) removes that `burn/wgpu` bottleneck: `batch-256` dropped to
-`4.48 ms`, `search sims=800` to `16.13 ms`, and `sba_selfplay` (`16` games ×
-`800` sims × `8` threads) improved from `106.25 s` to `14.61 s` (`7.27×`,
-`8`-game probe `7.5 → 46.2 pos/s`). With `VK_KHR_cooperative_matrix` (D79) the
-channels=128 3×3 convs run fp16×fp16→fp32 (fp32 fallback on devices without
-it): `batch-256` `4.48 → 2.05 ms` (~`35.6 TFLOP/s` fp16), self-play `14.45 →
-8.52 s` (`1.70×`; `12.5×` vs wgpu) with the seed-100 moves/results unchanged;
-policy/value error vs torch rises from ~`1e-6` to ~`5e-4`/`1.7e-4` (softmax
-~`3e-5`), and `SBA_VK_FP32_CONV=1` forces the fp32 kernels. The UI reports
-what actually runs (D85): the menu eyebrow shows `NATIVE VULKAN NN` when the
-probe says Vulkan, the model line reads `Vulkan · <device> · fp16 CoopMat`,
-Settings → INFERENCE names the engine and has a **Measure NN speed** button
-(live median priors round trip + fresh 800-sim search), and the post-move
-line shows `AlphaZero · Vulkan · … · 800 sims · 0.02 s`. The menu's **Engine
-Lab** page (`ui/qt_lab.py`, D86) goes further: it runs a live profile and draws
-the per-dispatch GPU-timestamp breakdown (16 dispatches at batch 256, 10 backbone
-convs ≈ 91%), achieved end-to-end TFLOP/s, per-batch latencies, sims/s, params /
-FLOPs from analytic formulas, and the conv path (fp16×fp16→fp32 cooperative
-matrix 16×16×16, subgroup 64).
-
-AZ self-play runs ~7–9 s/game @80 sims (128ch/5blocks, 1 worker) — the loop
-is NN-forward-bound, so state-layer gains are bounded by Amdahl.
-
-Extras: tree reuse carries the warm subtree between moves on BOTH the C and
-Python paths (the `tree_reuse` switch gates both ends, D53); settings page
-toggles every switch (D28); pattern rollout variant kept off by default
-(D26; re-validated 2026-11-15 on the current C trees — 85% vs 92.5%
-vs-Basic, 3.9x rollout cost: still no gain).
+**AlphaZero inference (RX 7900 XTX, D57, D76–D86):** the native Vulkan
+backend (default) runs batch-256 in 2.05 ms with fp16
+`VK_KHR_cooperative_matrix` (35.6 TFLOP/s), cutting 16-game × 800-sim
+self-play from 106.25 s to 8.52 s (12.5× vs wgpu) with seed-100 moves
+unchanged; `SBA_VK_FP32_CONV=1` forces the fp32 kernels. The wave-search
+port is pinned by 200/200 top-1 parity (KL 0.0000) frozen in
+`tests/golden/`; the one-off A/B harnesses retired with D94. Settings →
+INFERENCE reports the active backend and has a **Measure NN speed**
+button, and the **Engine Lab** page profiles per-dispatch GPU timestamps
+(16 dispatches, ~91% backbone convs). Historical burn/wgpu numbers and
+trade-offs live in [D57–D86](docs/decisions.md) and the
+[Vulkan technical report](docs/Vulkan_Technical_Report.html).
 
 ---
 
