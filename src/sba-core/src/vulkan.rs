@@ -830,7 +830,7 @@ impl VulkanNet {
         } else {
             (None, None)
         };
-        let conv_coop = if fast && coopmat {
+        let conv_coop = if fast && coopmat && max_shmem >= 26_624 {
             let p = create_pipeline(device, layout, pipeline_cache, CONV_COOP_SPV)?;
             guard.pipelines.push(p);
             Some(p)
