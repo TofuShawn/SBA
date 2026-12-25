@@ -9,12 +9,12 @@
 //! AlphaZero inference.
 
 mod az;
-mod config;
 mod eventlog;
-mod i18n;
 mod state;
 mod theme;
 mod ui;
+
+pub use sba_engine::{config, i18n};
 mod worker;
 
 use crate::state::{AppState, BoardKind, GameSnapshot, MovePos, PlayMode, RewindMode, Screen};

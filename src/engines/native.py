@@ -476,3 +476,26 @@ def rollout(game, *, seed=None, opts=None, trace=False):
     seq = resp.get("trace")
     moves = None if seq is None else [(int(m[0]), int(m[1])) for m in seq]
     return resp.get("result"), moves
+
+
+# ---------------------------------------------------------------------------
+# Shared runtime ops (config, i18n, eventlog) owned by sba-engine
+# ---------------------------------------------------------------------------
+
+
+def config_load():
+    """Load config.toml via sba-engine's canonical TOML parser."""
+    resp = request({"op": "config_load"})
+    return resp.get("config"), resp.get("path")
+
+
+def i18n_tr(lang, key):
+    """Translate one locale key via sba-engine's embedded locale catalogs."""
+    resp = request({"op": "i18n_tr", "lang": str(lang), "key": str(key)})
+    return str(resp.get("text", key))
+
+
+def eventlog_append(record, *, enabled=True):
+    """Append a structured JSONL event record through sba-engine's canonical log sink."""
+    resp = request({"op": "eventlog_append", "enabled": bool(enabled), "record": dict(record)})
+    return bool(resp.get("written", False))

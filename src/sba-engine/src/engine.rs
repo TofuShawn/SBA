@@ -1300,6 +1300,33 @@ fn handle_request_inner(req: &str) -> Result<Value, String> {
         "opening_book" => handle_opening_book(&v),
         "tables" => handle_tables(&v),
         "tablebase_value" => handle_tablebase_value(&v),
+        "config_load" => {
+            let (cfg, path) = crate::config::AppConfig::load();
+            Ok(json!({
+                "ok": true,
+                "path": path.display().to_string(),
+                "config": cfg,
+            }))
+        }
+        "i18n_tr" => {
+            let lang_s = v.get("lang").and_then(Value::as_str).unwrap_or("zh-Hant");
+            let key = v.get("key").and_then(Value::as_str).unwrap_or("");
+            let lang = crate::i18n::Lang::from_str_lossy(lang_s);
+            Ok(json!({ "ok": true, "text": crate::i18n::tr(lang, key) }))
+        }
+        "eventlog_append" => {
+            let enabled = field_bool(&v, "enabled", true);
+            let Some(path) = crate::eventlog_sink::resolve_log_path(enabled) else {
+                return Ok(json!({ "ok": true, "written": false }));
+            };
+            let rec = v
+                .get("record")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or_else(|| String::from("missing 'record' object"))?;
+            crate::eventlog_sink::append_record(&path, rec)?;
+            Ok(json!({ "ok": true, "written": true }))
+        }
         other => Err(format!("unknown op '{other}'")),
     }
 }

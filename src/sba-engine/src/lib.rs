@@ -13,8 +13,11 @@
 pub mod analysis;
 pub mod books;
 pub mod capi;
+pub mod config;
 pub mod engine;
+pub mod eventlog_sink;
 pub mod game;
+pub mod i18n;
 pub mod normal;
 pub mod tablebase;
 
