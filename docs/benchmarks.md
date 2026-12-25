@@ -36,16 +36,23 @@ All numbers below are measured directly on real hardware. Deep technical methodo
 
 ---
 
-## 2. Native C11 Engine & Rust State Layer
+## 2. Native C11 Engine (`SbaBB` Bitboard) & Rust State Layer
 
-Measured on local workstation (`bin/sba_engine.dll` + `bin/sba_game.dll`):
+Re-measured `2026-12-25` on local workstation (`bin/sba_engine.dll` + `bin/sba_game.dll`, canonical default config: `rollout_heuristic = true`, `c_rollout_pattern = false`, `micro_tablebase = true`, `symmetry = true`, fresh Ultimate board, median of 10–15 runs):
 
-| Metric | Python | C (1 thread) | C (8 threads, D30) |
+| Engine / Operation | Python (legacy) | C11 `SbaBB` (1 thread) | C11 `SbaBB` (8 threads) |
 | --- | ---: | ---: | ---: |
-| MCTS rollout (per playout) | 0.51 ms | 0.029 ms (17.7×) | — |
-| MCTS 800 sims (full search, symmetry on) | ~530 ms | 12.9 ms (41×) | **3.4 ms** (3.6× wall) |
-| MCTS 3200 sims | — | 51.2 ms | **9.2 ms** (5.8× wall) |
-| Heuristic rollout (AZ leaf value) | 0.47 ms | 0.028 ms (16.9×) | — |
+| Rollout (avg / 500 playouts) | 0.51 ms | **0.0142 ms** (35.9×) | — |
+| MCTS 800 sims | ~530 ms | **0.634 ms** (~835×) | **0.522 ms** |
+| MCTS 3200 sims | — | **2.631 ms** | **0.758 ms** (3.5× wall) |
+| MCTS+GRAVE 800 sims | — | **0.882 ms** | **0.775 ms** |
+| MCTS+RAVE 800 sims | — | **0.900 ms** | **0.781 ms** |
+| MCTS+Hybrid 800 sims | — | **0.958 ms** | — |
+| MCTS+MCPS 800 sims | — | **0.983 ms** | — |
+| UBFM 800 sims | — | **0.712 ms** | — |
+| Descent 800 sims | — | **0.389 ms** | — |
+| Minimax (depth 4) | — | **0.083 ms** | — |
+| Minimax Pro (depth 4, D101 PVS + 40B TT) | — | **0.238 ms** | — |
 
 | Rust state layer (`sba-game`, D52) | vs Python game |
 | --- | ---: |
@@ -65,51 +72,57 @@ Full training details in [`docs/AlphaZero_UTTT_Technical_Report.html`](AlphaZero
 
 ---
 
-## 4. Classical Engine Benchmarks
+## 4. Classical Engine Strength Benchmarks
 
-`n = 20` games per pairing (95% CI ≈ ±22%, for ranking only; measured on C engines, D51).
+Re-measured `2026-12-25` on the `SbaBB` C11 engines (`D98`–`D104`, canonical default config, `seed = 12345`, alternating first player; `n = 20` 95% CI ≈ ±22%, for ranking only).
 
-### All Engines vs Basic (Ultimate · 20 games · MCTS @ 1600)
+### All Engines vs Basic (Ultimate · 20 games · 1600 sims / depth 4)
 
 | Engine | W / D / L | Score |
 | --- | ---: | ---: |
-| Solver\* @ 1600 | 20 / 0 / 0 | **100%** |
-| MCTS+GRAVE @ 1600 | 20 / 0 / 0 | **100%** |
-| MCTS @ 1600 | 20 / 0 / 0 | **100%** |
-| Minimax (depth 4) | 19 / 1 / 0 | **97.5%** |
+| MCTS @ 1600 | 20 / 0 / 0 | **100.0%** |
+| MCTS+GRAVE @ 1600 | 20 / 0 / 0 | **100.0%** |
+| MCTS+Hybrid @ 1600 | 20 / 0 / 0 | **100.0%** |
+| MCTS+MCPS @ 1600 | 20 / 0 / 0 | **100.0%** |
+| UBFM @ 1600 | 20 / 0 / 0 | **100.0%** |
+| Descent @ 1600 | 20 / 0 / 0 | **100.0%** |
+| Minimax Pro (depth 4) | 20 / 0 / 0 | **100.0%** |
 | MCTS+RAVE @ 1600 | 19 / 1 / 0 | **97.5%** |
-| Flat MCTS @ 1600 | 18 / 2 / 0 | **95.0%** |
-| Minimax Pro (depth 4) | 17 / 3 / 0 | 92.5% |
-| Random | 1 / 2 / 17 | 10.0% |
+| Minimax (depth 4) | 19 / 1 / 0 | **97.5%** |
+| Flat MCTS @ 1600 | 16 / 2 / 2 | 85.0% |
+| Random | 0 / 3 / 17 | 7.5% |
 
-\* `Solver` on Ultimate falls back to MCTS (exact solving is Normal 3×3 only).
-
-### All Engines vs Basic (Normal 3×3 · 20 games · MCTS @ 1600)
+### All Engines vs Basic (Normal 3×3 · 20 games · 1600 sims / depth 4)
 
 | Engine | W / D / L | Score |
 | --- | ---: | ---: |
-| Flat MCTS @ 1600 | 8 / 10 / 2 | 65.0% |
-| Minimax (depth 4) | 2 / 18 / 0 | 55.0% |
-| Solver (exact) | 2 / 18 / 0 | 55.0% |
+| Solver (exact tablebase) | 2 / 18 / 0 | **55.0%** |
+| Minimax (depth 4) | 1 / 19 / 0 | 52.5% |
 | Minimax Pro (depth 4) | 0 / 20 / 0 | 50.0% |
 | MCTS @ 1600 | 0 / 20 / 0 | 50.0% |
-| MCTS+GRAVE @ 1600 | 0 / 20 / 0 | 50.0% |
-| MCTS+RAVE @ 1600 | 0 / 20 / 0 | 50.0% |
-| Random | 0 / 1 / 19 | 2.5% |
-
-### MCTS Budget Scaling vs Minimax Depth 4 (Ultimate · 30 games)
-
-| Matchup | Score |
-| --- | ---: |
-| Minimax vs MCTS @ 800 | **48.3%** (Minimax) |
-| Minimax vs MCTS @ 2000 | **23.3%** (MCTS **76.7%**) |
+| Random | 0 / 2 / 18 | 5.0% |
 
 ### MCTS Family Round-Robin (Ultimate · 20 games/pair · 1600 sims)
 
-Shared rollout policy (`c_rollout_pattern = false`):
-
 | A vs B | W / D / L | A Score |
 | --- | ---: | ---: |
-| MCTS vs MCTS+RAVE | 13 / 3 / 4 | **72.5%** |
-| MCTS vs MCTS+GRAVE | 17 / 1 / 2 | **87.5%** |
-| MCTS+RAVE vs MCTS+GRAVE | 3 / 8 / 9 | 35.0% |
+| MCTS vs MCTS+RAVE | 11 / 6 / 3 | **70.0%** |
+| MCTS vs MCTS+GRAVE | 4 / 6 / 10 | 35.0% (GRAVE **65.0%**) |
+| MCTS+RAVE vs MCTS+GRAVE | 4 / 5 / 11 | 32.5% (GRAVE **67.5%**) |
+
+### Research Engines & Minimax Pro vs MCTS @ 1600 (Ultimate · 20 games/pair)
+
+| Challenger vs MCTS @ 1600 | W / D / L | Challenger Score |
+| --- | ---: | ---: |
+| MCTS+MCPS @ 1600 | 13 / 3 / 4 | **72.5%** |
+| UBFM @ 1600 | 13 / 3 / 4 | **72.5%** |
+| MCTS+Hybrid @ 1600 | 12 / 4 / 4 | **70.0%** |
+| Descent @ 1600 | 11 / 2 / 7 | **60.0%** |
+| Minimax Pro (depth 4) | 6 / 3 / 11 | 37.5% |
+
+### MCTS Budget Scaling vs Minimax Depth 4 (Ultimate · 30 games)
+
+| Matchup | W / D / L | Minimax Score |
+| --- | ---: | ---: |
+| Minimax (depth 4, D101 eval) vs MCTS @ 800 | 14 / 4 / 12 | 53.3% |
+| Minimax (depth 4, D101 eval) vs MCTS @ 2000 | 13 / 6 / 11 | 53.3% |
