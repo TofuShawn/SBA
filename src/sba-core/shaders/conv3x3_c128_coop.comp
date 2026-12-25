@@ -26,6 +26,7 @@
 // p2 = total_m, p3 = flags (bit0 relu, bit1 residual), p4..p7 unused.
 #version 460
 #extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
@@ -52,7 +53,7 @@ layout(std430, set = 0, binding = 3) readonly buffer W {
     vec4 w4[];
 };
 layout(std430, set = 0, binding = 4) readonly buffer W16 {
-    float16_t w16[];
+    f16vec4 w16_4[];
 };
 
 layout(push_constant) uniform Params {
@@ -121,21 +122,28 @@ void main() {
     int a_x = int(a_rem - uint(a_y) * 9u);
     uint a_n81 = a_n * 81u;
 
-    // B loader: flat coalesced copy, 16 f16 per thread (stride 128).
-    uint b_base = pc.p0 + tid;
+    // B loader: coalesced f16vec4 copy (4 f16vec4 = 16 f16 per thread, 4 rows apart).
+    uint b_row0 = tid >> 5;
+    uint b_col4 = tid & 31u;
+    uint b_base4 = (pc.p0 >> 2) + b_row0 * 32u + b_col4;
+    uint sb_base = b_row0 * N_CH + (b_col4 << 2);
 
     vec4 ra0 = vec4(0.0), ra1 = vec4(0.0);
-    float16_t rb[16];
+    f16vec4 rb[4];
 
     LOAD_A(0u, ra0, ra1);
 #pragma unroll
-    for (uint i = 0u; i < 16u; ++i) {
-        rb[i] = w16[b_base + i * N_CH];
+    for (uint i = 0u; i < 4u; ++i) {
+        rb[i] = w16_4[b_base4 + i * 128u];
     }
     STORE_A(0u, a_row, a_half, ra0, ra1);
 #pragma unroll
-    for (uint i = 0u; i < 16u; ++i) {
-        sB[0][i * N_CH + tid] = rb[i];
+    for (uint i = 0u; i < 4u; ++i) {
+        uint so = sb_base + i * (4u * N_CH);
+        sB[0][so + 0u] = rb[i].x;
+        sB[0][so + 1u] = rb[i].y;
+        sB[0][so + 2u] = rb[i].z;
+        sB[0][so + 3u] = rb[i].w;
     }
     barrier();
 
@@ -164,10 +172,10 @@ void main() {
         // Prefetch the next k block while the WMMAs run.
         if (kb + 1u < K_STEPS) {
             LOAD_A(kb + 1u, ra0, ra1);
-            uint nbase = b_base + (kb + 1u) * 16u * N_CH;
+            uint nbase4 = b_base4 + (kb + 1u) * (16u * 32u);
 #pragma unroll
-            for (uint i = 0u; i < 16u; ++i) {
-                rb[i] = w16[nbase + i * N_CH];
+            for (uint i = 0u; i < 4u; ++i) {
+                rb[i] = w16_4[nbase4 + i * 128u];
             }
         }
 
@@ -191,10 +199,13 @@ void main() {
         if (kb + 1u < K_STEPS) {
             uint nbuf = buf ^ 1u;
             STORE_A(nbuf, a_row, a_half, ra0, ra1);
-            uint nbase = b_base + (kb + 1u) * 16u * N_CH;
 #pragma unroll
-            for (uint i = 0u; i < 16u; ++i) {
-                sB[nbuf][i * N_CH + tid] = rb[i];
+            for (uint i = 0u; i < 4u; ++i) {
+                uint so = sb_base + i * (4u * N_CH);
+                sB[nbuf][so + 0u] = rb[i].x;
+                sB[nbuf][so + 1u] = rb[i].y;
+                sB[nbuf][so + 2u] = rb[i].z;
+                sB[nbuf][so + 3u] = rb[i].w;
             }
         }
         barrier();
@@ -209,7 +220,8 @@ void main() {
 #define EPI(ACC, ROWB, COLB)                                                    \
     {                                                                           \
         coopMatStore(ACC, sC[sg], 0u, 16, gl_CooperativeMatrixLayoutRowMajor);  \
-        barrier();                                                              \
+        subgroupMemoryBarrierShared();                                          \
+        subgroupBarrier();                                                      \
         uint e_mg = wg_m + sg * 32u + (ROWB) * 16u + e_row;                     \
         uint e_cv = (COLB) * 4u + e_colv;                                       \
         if (e_mg < pc.p2) {                                                     \
@@ -222,7 +234,8 @@ void main() {
             if ((flags & 1u) != 0u) v = max(v, vec4(0.0));                      \
             dst4[gidx] = v;                                                     \
         }                                                                       \
-        barrier();                                                              \
+        subgroupMemoryBarrierShared();                                          \
+        subgroupBarrier();                                                      \
     }
     EPI(c00, 0u, 0u) EPI(c01, 0u, 1u) EPI(c02, 0u, 2u) EPI(c03, 0u, 3u)
     EPI(c04, 0u, 4u) EPI(c05, 0u, 5u) EPI(c06, 0u, 6u) EPI(c07, 0u, 7u)

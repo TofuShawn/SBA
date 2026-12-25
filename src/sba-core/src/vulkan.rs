@@ -3,7 +3,7 @@
 
 //! Native Vulkan compute inference for `AzNet` (opt-in `vulkan` feature).
 //!
-//! Design (docs/PROPOSAL.md):
+//! Design (docs/Vulkan_Technical_Report.html):
 //! - weights come from [`crate::weights::load_folded`] (all 13 BatchNorm layers
 //!   folded at load time), packed once into one device-local buffer;
 //! - the whole forward is recorded into a SINGLE command buffer with compute
@@ -796,7 +796,7 @@ impl VulkanNet {
         // Check device shared-memory limit before building high-shmem kernels
         // (Vulkan 1.1 only guarantees 16 KiB; fall back to smaller/generic kernels).
         const CONV_FAST_LARGE_SHMEM: u32 = 17_408;
-        const HEAD_C128_SHMEM: u32 = 45_568;
+        const HEAD_C128_SHMEM: u32 = 12_288;
         let max_shmem = device_props.limits.max_compute_shared_memory_size;
         let (fast_large, fast_small) = if fast {
             let large = if max_shmem >= CONV_FAST_LARGE_SHMEM {
@@ -1116,7 +1116,7 @@ impl VulkanNet {
                 }
                 OpKind::Head { .. } => {
                     if self.pipelines.head_c128.is_some() {
-                        self.check_dispatch(n_u32, 1, 1)?;
+                        self.check_dispatch(ceil_div(total_m, 16), 1, 1)?;
                     } else {
                         let elems = total_m
                             .checked_mul(8)
@@ -1379,7 +1379,7 @@ impl VulkanNet {
                         if let Some(hp) = self.pipelines.head_c128 {
                             (
                                 hp,
-                                n as u32,
+                                ceil_div(total_m, 16),
                                 1,
                                 [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
                             )
