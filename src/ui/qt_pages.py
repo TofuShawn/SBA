@@ -507,10 +507,10 @@ class SettingsPage(EndfieldPage):
         self.rewind_combo = qtui._deck_combo()
         self.rewind_combo.activated.connect(self._on_rewind_chosen)
         rows = (
-            (t("Language", "介面語言"), self.lang_combo),
-            (t("Theme", "佈景主題"), self.theme_combo),
-            (t("Chart slope", "曲線方向配色"), self.chart_dir_combo),
-            (t("After rewind", "回退後續行"), self.rewind_combo),
+            ("Language — 介面語言", self.lang_combo),
+            ("Theme — 佈景主題", self.theme_combo),
+            ("Chart slope — 曲線方向配色", self.chart_dir_combo),
+            ("After rewind — 回退後續行", self.rewind_combo),
         )
         for label, combo in rows:
             row = QHBoxLayout()
@@ -547,7 +547,7 @@ class SettingsPage(EndfieldPage):
         lay.setSpacing(6)
         head = QHBoxLayout()
         head.addWidget(qtui.deck_label("INFERENCE"))
-        sub = QLabel(t("Inference engine", "推理引擎"))
+        sub = QLabel("Inference engine — 推理引擎")
         sub.setObjectName("muted")
         head.addSpacing(8)
         head.addWidget(sub)
@@ -812,7 +812,7 @@ class SettingsPage(EndfieldPage):
         spin.setRange(lo, hi)
         spin.setSingleStep(step)
         spin.setValue(value)
-        spin.setFixedWidth(110)
+        spin.setFixedWidth(132)
         row.addWidget(spin)
         row.addStretch(1)
         setattr(self, attr, spin)
