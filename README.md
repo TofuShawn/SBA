@@ -81,10 +81,14 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 ### Run
 
 ```bash
+# Zero-Python native Rust TUI (no Python / .venv required)
+start-tui.bat                  # Windows (launches bin/sba_tui.exe directly)
+./start-tui.sh                 # Linux / macOS (launches bin/sba_tui directly)
+cargo run --release -p sba-tui # Direct zero-Python TUI launch from source
+
+# Desktop app & CLI tools (Python 3.12)
 python sba.py                  # PySide6 desktop app (default)
 python sba.py --tui            # Native Rust TUI (bin/sba_tui[.exe])
-cargo run --release -p sba-tui # Direct zero-Python TUI launch
-
 python sba.py --bench          # Live-progress Rich CLI engine benchmark
 python sba.py --train-az --games 400 --sims 80
 python sba.py --eval-az  --games 30  --sims 200

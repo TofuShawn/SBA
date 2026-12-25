@@ -66,7 +66,9 @@ Common training options:
 ## Native Rust TUI (`--tui`)
 
 ```bash
-python sba.py --tui                 # Launches bin/sba_tui[.exe]
+start-tui.bat                       # Windows zero-Python launcher (bin/sba_tui.exe)
+./start-tui.sh                      # Linux / macOS zero-Python launcher (bin/sba_tui)
+python sba.py --tui                 # Launches bin/sba_tui[.exe] via sba.py
 cargo run --release -p sba-tui      # Direct zero-Python launch from source
 ```
 

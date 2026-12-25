@@ -81,10 +81,14 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 ### 啟動與指令
 
 ```bash
-python sba.py                  # PySide6 桌面版（預設）
-python sba.py --tui            # 原生 Rust TUI（bin/sba_tui[.exe]）
+# 零 Python 原生 Rust TUI（完全不需 Python / .venv）
+start-tui.bat                  # Windows（直接啟動 bin/sba_tui.exe）
+./start-tui.sh                 # Linux / macOS（直接啟動 bin/sba_tui）
 cargo run --release -p sba-tui # 直接從原始碼啟動（零 Python）
 
+# 桌面版與 CLI 工具（Python 3.12）
+python sba.py                  # PySide6 桌面版（預設）
+python sba.py --tui            # 原生 Rust TUI（bin/sba_tui[.exe]）
 python sba.py --bench          # 附 Rich 即時進度條的 CLI 引擎對戰測試
 python sba.py --train-az --games 400 --sims 80
 python sba.py --eval-az  --games 30  --sims 200

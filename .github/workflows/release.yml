@@ -3,9 +3,9 @@ name: Release
 # Publish release packages: the tracked source tree (git archive; docs/ is
 # export-ignored via .gitattributes — the notes live on the release page,
 # the paper trail stays in the repo) plus the natively built engines
-# (sba_engine/sba_game/sba_debug) and a venv-bootstrapping launcher (start.bat
-# on Windows x64, start.sh on Linux x64) — users only need Python, not a
-# compiler or a Rust toolchain.
+# (sba_engine/sba_game/sba_debug/sba_tui), a zero-Python TUI launcher
+# (start-tui.bat / start-tui.sh, tracked in the repo), and a venv-bootstrapping
+# QtUI launcher (start.bat on Windows x64, start.sh on Linux x64).
 #
 # Triggers: push a v* tag, or run manually from the Actions tab. The manual
 # run publishes only when the `tag` input is filled (e.g. v0.1.0 — the tag
@@ -80,6 +80,8 @@ jobs:
             echo "sba_game.dll missing — Ultimate cannot run"; exit 1; }
           test -f bin/sba_debug.exe || {
             echo "sba_debug.exe missing — AlphaZero cannot run torch-free"; exit 1; }
+          test -f bin/sba_tui.exe || {
+            echo "sba_tui.exe missing — zero-Python TUI cannot run"; exit 1; }
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.dll'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.dll'); print('game layer ok')"
           ./bin/sba_debug.exe --help > /dev/null
@@ -272,7 +274,9 @@ jobs:
             echo "sba_game.so missing — Ultimate cannot run"; exit 1; }
           test -f bin/sba_debug || {
             echo "sba_debug missing — AlphaZero cannot run torch-free"; exit 1; }
-          ldd -r bin/sba_engine.so bin/sba_game.so bin/sba_debug
+          test -f bin/sba_tui || {
+            echo "sba_tui missing — zero-Python TUI cannot run"; exit 1; }
+          ldd -r bin/sba_engine.so bin/sba_game.so bin/sba_debug bin/sba_tui
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.so'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.so'); print('game layer ok')"
           ./bin/sba_debug --help > /dev/null
