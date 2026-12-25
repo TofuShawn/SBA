@@ -13,9 +13,8 @@
 
 use clap::{Parser, Subcommand};
 use rand::{Rng, SeedableRng};
-use sba_core::net::infer_arch;
 #[cfg(not(feature = "vulkan"))]
-use sba_core::net::AzNet;
+use sba_core::net::{infer_arch, AzNet};
 use sba_core::search;
 use sba_core::search::Evaluator as _;
 #[cfg(not(feature = "vulkan"))]
@@ -97,9 +96,9 @@ struct RuntimeInfo {
 fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeInfo), LoadError> {
     let bytes = std::fs::read(weights)
         .map_err(|e| weights_failure(format!("cannot read weights {}: {e}", weights.display())))?;
-    let (channels, blocks) = infer_arch(&bytes).map_err(weights_failure)?;
     #[cfg(not(feature = "vulkan"))]
-    let (eval, info) = {
+    let (eval, channels, blocks, info) = {
+        let (channels, blocks) = infer_arch(&bytes).map_err(weights_failure)?;
         let device = default_device();
         let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
         model
@@ -114,11 +113,18 @@ fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeIn
             device: format!("{device:?}"),
             coopmat: false,
         };
-        (worker::DirectEvaluator::new(model, device), info)
+        (
+            worker::DirectEvaluator::new(model, device),
+            channels,
+            blocks,
+            info,
+        )
     };
     #[cfg(feature = "vulkan")]
-    let (eval, info) = {
+    let (eval, channels, blocks, info) = {
         let folded = sba_core::weights::load_folded(&bytes).map_err(weights_failure)?;
+        let channels = folded.channels;
+        let blocks = folded.res_blocks.len();
         let eval =
             sba_core::vulkan::VulkanEvaluator::from_weights(&folded).map_err(|e| LoadError {
                 code: 4,
@@ -129,7 +135,7 @@ fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeIn
             device: eval.device_name().to_string(),
             coopmat: eval.cooperative_matrix(),
         };
-        (eval, info)
+        (eval, channels, blocks, info)
     };
     Ok((eval, channels, blocks, info))
 }

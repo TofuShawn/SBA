@@ -33,21 +33,21 @@ path = "src/sba_train.rs"
 required-features = ["train"]
 
 [features]
-default = ["wgpu", "vulkan"]
-wgpu = ["burn/wgpu"]
-cpu = ["burn/candle"]
+default = ["vulkan"]
+wgpu = ["dep:burn", "burn/wgpu"]
+cpu = ["dep:burn", "burn/candle"]
 # Native Vulkan compute backend (ash + embedded SPIR-V, no build-time shader
-# compiler). Enabled by default alongside wgpu; --no-default-features --features
-# cpu stays completely free of ash / Vulkan (and --no-default-features
-# --features wgpu stays burn/wgpu-only).
+# compiler and zero burn/wgpu dependency). Enabled by default; pass
+# `--no-default-features --features cpu` on GPU-less hosts or CI, or
+# `--features wgpu` / `--features "wgpu,train"` for burn/wgpu and training.
 vulkan = ["dep:ash"]
 # Native Vulkan/WGPU AlphaZero training via burn-autodiff (`sba_train` binary).
-# Opt-in so default self-play builds skip autodiff compilation overhead.
-train = ["burn/autodiff"]
+# Requires a burn backend feature (`wgpu` or `cpu`).
+train = ["dep:burn", "burn/autodiff"]
 
 [dependencies]
 ash = { version = "0.38", optional = true }
-burn = { version = "0.16", default-features = false }
+burn = { version = "0.16", default-features = false, optional = true }
 safetensors = "0.8"
 bytemuck = "1"
 # search.rs: StdRng seeding + uniform move sampling (rand), root-prior

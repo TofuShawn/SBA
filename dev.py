@@ -219,7 +219,7 @@ TASKS = {
         ),
     ),
     "clippy-core": (
-        "cargo clippy -D warnings on sba-core (CI Linux gate, default wgpu+vulkan)",
+        "cargo clippy -D warnings on sba-core (CI Linux gate, default vulkan)",
         lambda a: crate_task("sba-core", ["clippy", "--release", "--", "-D", "warnings"]),
     ),
     "clippy-tui": (

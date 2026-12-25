@@ -12,10 +12,14 @@
 //! Pooling and the bucket schedule live here so every backend gets the same
 //! cross-game batching; the backend itself decides whether to pad rows.
 
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 use crate::net::AzNet;
 use crate::search;
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 use crate::shape;
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 use burn::tensor::backend::Backend;
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 use burn::tensor::{Tensor, TensorData};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -70,17 +74,20 @@ pub trait BatchNet: Send + 'static {
 
 /// burn-backed model (wgpu / cpu): pads `planes` to the next inference bucket
 /// before the forward, matching the original worker's fixed-shape batching.
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 pub struct BurnNet<B: Backend> {
     model: AzNet<B>,
     device: B::Device,
 }
 
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 impl<B: Backend> BurnNet<B> {
     pub fn new(model: AzNet<B>, device: B::Device) -> Self {
         Self { model, device }
     }
 }
 
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 impl<B: Backend> BatchNet for BurnNet<B>
 where
     AzNet<B>: Send,
@@ -145,6 +152,7 @@ impl search::Evaluator for WorkerHandle {
 /// Spawn the worker thread owning a burn `model`. Returns a cloneable handle
 /// for the game threads plus the shared batch counters. Dropping every handle
 /// shuts the worker down cleanly.
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 pub fn spawn<B: Backend>(model: AzNet<B>, device: B::Device) -> (WorkerHandle, Arc<WorkerStats>)
 where
     AzNet<B>: Send,
@@ -172,17 +180,20 @@ pub fn spawn_net<N: BatchNet>(net: N) -> (WorkerHandle, Arc<WorkerStats>) {
 /// Single-caller direct Evaluator: owns `model` and `device` on the calling
 /// thread and runs exact `planes.len()` forward passes with zero 2 ms timer
 /// wait and zero 1->16 bucket padding. Used by single-stream `sba_debug`.
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 pub struct DirectEvaluator<B: Backend> {
     model: AzNet<B>,
     device: B::Device,
 }
 
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 impl<B: Backend> DirectEvaluator<B> {
     pub fn new(model: AzNet<B>, device: B::Device) -> Self {
         Self { model, device }
     }
 }
 
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 impl<B: Backend> search::Evaluator for DirectEvaluator<B> {
     fn evaluate(&mut self, planes: [f32; 324]) -> Result<([f32; 81], f32), String> {
         let mut rows = forward_rows(&self.model, &self.device, &[planes], 1)?;
@@ -203,6 +214,7 @@ impl<B: Backend> search::Evaluator for DirectEvaluator<B> {
 
 /// Pack `planes` (zero-padded to `batch_rows >= planes.len()`), run one forward,
 /// and return raw `(logits[81], value)` pairs for `planes.len()` real rows.
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 fn forward_rows<B: Backend>(
     model: &AzNet<B>,
     device: &B::Device,
@@ -505,165 +517,170 @@ fn run_batch<N: BatchNet>(net: &mut N, pending: &mut Vec<Request>, stats: &Worke
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::AzNet;
-    use crate::{default_device, DefaultBackend};
+    #[cfg(any(feature = "wgpu", feature = "cpu"))]
+    mod burn_tests {
+        use super::*;
+        use crate::net::AzNet;
+        use crate::{default_device, DefaultBackend};
 
-    #[test]
-    fn replies_match_direct_forward() {
-        type B = DefaultBackend;
-        let device = default_device();
-        let model = AzNet::<B>::new(&device, 8, 1); // small random net
-        let (mut handle, _stats) = spawn(model.clone(), device.clone());
-        // Direct single-row forward for comparison. RAW LOGITS on both sides:
-        // the worker replies with the network's raw logit row (no softmax) —
-        // search applies softmax81 to the evaluator's return itself.
-        let direct = |planes: [f32; 324]| -> (Vec<f32>, f32) {
-            let x = Tensor::<B, 4>::from_data(
-                TensorData::new(planes.to_vec(), shape(&[1, 4, 9, 9])),
-                &device,
-            );
-            let (p, v) = model.forward(x);
-            (
-                p.into_data().to_vec::<f32>().unwrap(),
-                v.into_data().to_vec::<f32>().unwrap()[0],
-            )
-        };
-        let mut planes = [0.0f32; 324];
-        planes[0] = 1.0;
-        planes[100] = 0.7;
-        planes[323] = 0.2;
-        let (wp, wv) = search::Evaluator::evaluate(&mut handle, planes).unwrap();
-        let (dp, dv) = direct(planes);
-        let err = wp
-            .iter()
-            .zip(&dp)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
-        assert!(err < 1e-5, "policy err {err}");
-        assert!((wv - dv).abs() < 1e-5);
-    }
+        #[test]
+        fn replies_match_direct_forward() {
+            type B = DefaultBackend;
+            let device = default_device();
+            let model = AzNet::<B>::new(&device, 8, 1); // small random net
+            let (mut handle, _stats) = spawn(model.clone(), device.clone());
+            // Direct single-row forward for comparison. RAW LOGITS on both sides:
+            // the worker replies with the network's raw logit row (no softmax) —
+            // search applies softmax81 to the evaluator's return itself.
+            let direct = |planes: [f32; 324]| -> (Vec<f32>, f32) {
+                let x = Tensor::<B, 4>::from_data(
+                    TensorData::new(planes.to_vec(), shape(&[1, 4, 9, 9])),
+                    &device,
+                );
+                let (p, v) = model.forward(x);
+                (
+                    p.into_data().to_vec::<f32>().unwrap(),
+                    v.into_data().to_vec::<f32>().unwrap()[0],
+                )
+            };
+            let mut planes = [0.0f32; 324];
+            planes[0] = 1.0;
+            planes[100] = 0.7;
+            planes[323] = 0.2;
+            let (wp, wv) = search::Evaluator::evaluate(&mut handle, planes).unwrap();
+            let (dp, dv) = direct(planes);
+            let err = wp
+                .iter()
+                .zip(&dp)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(err < 1e-5, "policy err {err}");
+            assert!((wv - dv).abs() < 1e-5);
+        }
 
-    #[test]
-    fn concurrent_requests_all_answered() {
-        type B = DefaultBackend;
-        let device = default_device();
-        let model = AzNet::<B>::new(&device, 8, 1);
-        let (handle, stats) = spawn(model, device);
-        std::thread::scope(|s| {
-            for t in 0..4u64 {
-                let mut h = handle.clone();
-                s.spawn(move || {
-                    for i in 0..75u64 {
-                        let seed = t * 1000 + i;
-                        let planes =
-                            std::array::from_fn(|j| ((seed * 31 + j as u64) % 97) as f32 / 97.0);
-                        let (p, v) = search::Evaluator::evaluate(&mut h, planes).unwrap();
-                        assert_eq!(p.len(), 81);
-                        assert!((-1.0..=1.0).contains(&v));
-                    }
-                });
+        #[test]
+        fn concurrent_requests_all_answered() {
+            type B = DefaultBackend;
+            let device = default_device();
+            let model = AzNet::<B>::new(&device, 8, 1);
+            let (handle, stats) = spawn(model, device);
+            std::thread::scope(|s| {
+                for t in 0..4u64 {
+                    let mut h = handle.clone();
+                    s.spawn(move || {
+                        for i in 0..75u64 {
+                            let seed = t * 1000 + i;
+                            let planes = std::array::from_fn(|j| {
+                                ((seed * 31 + j as u64) % 97) as f32 / 97.0
+                            });
+                            let (p, v) = search::Evaluator::evaluate(&mut h, planes).unwrap();
+                            assert_eq!(p.len(), 81);
+                            assert!((-1.0..=1.0).contains(&v));
+                        }
+                    });
+                }
+            });
+            assert!(stats.real_rows.load(Ordering::Acquire) >= 300);
+            assert!(stats.batches.load(Ordering::Acquire) >= 2);
+        }
+
+        #[test]
+        fn bulk_wave_is_one_message_one_forward() {
+            // The wave search's submit shape: a full-bucket bulk (256 rows) rides
+            // ONE channel message and runs ONE padded forward — no bucket
+            // splitting, no deadline wait — and the replies align per row with
+            // the direct single-row forwards (RAW LOGITS on both sides).
+            type B = DefaultBackend;
+            let device = default_device();
+            let model = AzNet::<B>::new(&device, 8, 1);
+            let (mut handle, stats) = spawn(model.clone(), device.clone());
+            let planes: Vec<[f32; 324]> = (0..256u32)
+                .map(|i| std::array::from_fn(|j| ((i * 31 + j as u32) % 97) as f32 / 97.0))
+                .collect();
+            let rows = search::Evaluator::evaluate_batch(&mut handle, planes.clone()).unwrap();
+            assert_eq!(rows.len(), 256);
+            assert_eq!(stats.batches.load(Ordering::Acquire), 1);
+            assert_eq!(stats.real_rows.load(Ordering::Acquire), 256);
+            for i in [0usize, 1, 127, 255] {
+                let x = Tensor::<B, 4>::from_data(
+                    TensorData::new(planes[i].to_vec(), shape(&[1, 4, 9, 9])),
+                    &device,
+                );
+                let (p, v) = model.forward(x);
+                let (dp, dv) = (
+                    p.into_data().to_vec::<f32>().unwrap(),
+                    v.into_data().to_vec::<f32>().unwrap()[0],
+                );
+                let err = rows[i]
+                    .0
+                    .iter()
+                    .zip(&dp)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(err < 1e-5, "row {i} policy err {err}");
+                assert!((rows[i].1 - dv).abs() < 1e-5);
             }
-        });
-        assert!(stats.real_rows.load(Ordering::Acquire) >= 300);
-        assert!(stats.batches.load(Ordering::Acquire) >= 2);
-    }
+        }
 
-    #[test]
-    fn bulk_wave_is_one_message_one_forward() {
-        // The wave search's submit shape: a full-bucket bulk (256 rows) rides
-        // ONE channel message and runs ONE padded forward — no bucket
-        // splitting, no deadline wait — and the replies align per row with
-        // the direct single-row forwards (RAW LOGITS on both sides).
-        type B = DefaultBackend;
-        let device = default_device();
-        let model = AzNet::<B>::new(&device, 8, 1);
-        let (mut handle, stats) = spawn(model.clone(), device.clone());
-        let planes: Vec<[f32; 324]> = (0..256u32)
-            .map(|i| std::array::from_fn(|j| ((i * 31 + j as u32) % 97) as f32 / 97.0))
-            .collect();
-        let rows = search::Evaluator::evaluate_batch(&mut handle, planes.clone()).unwrap();
-        assert_eq!(rows.len(), 256);
-        assert_eq!(stats.batches.load(Ordering::Acquire), 1);
-        assert_eq!(stats.real_rows.load(Ordering::Acquire), 256);
-        for i in [0usize, 1, 127, 255] {
-            let x = Tensor::<B, 4>::from_data(
-                TensorData::new(planes[i].to_vec(), shape(&[1, 4, 9, 9])),
-                &device,
-            );
-            let (p, v) = model.forward(x);
-            let (dp, dv) = (
-                p.into_data().to_vec::<f32>().unwrap(),
-                v.into_data().to_vec::<f32>().unwrap()[0],
-            );
-            let err = rows[i]
-                .0
+        #[test]
+        fn bulk_subbucket_stays_one_forward() {
+            // A partial wave (100 rows < the 256 bucket) still rides ONE message
+            // and lands in exactly ONE padded forward after the deadline — the
+            // bucket logic counts ROWS now, not requests.
+            type B = DefaultBackend;
+            let device = default_device();
+            let model = AzNet::<B>::new(&device, 8, 1);
+            let (mut handle, stats) = spawn(model, device);
+            let planes: Vec<[f32; 324]> = (0..100u32)
+                .map(|i| std::array::from_fn(|j| ((i * 17 + j as u32) % 89) as f32 / 89.0))
+                .collect();
+            let rows = search::Evaluator::evaluate_batch(&mut handle, planes).unwrap();
+            assert_eq!(rows.len(), 100);
+            assert_eq!(stats.batches.load(Ordering::Acquire), 1);
+            assert_eq!(stats.real_rows.load(Ordering::Acquire), 100);
+        }
+
+        #[test]
+        fn direct_evaluator_matches_forward_single_and_batch() {
+            type B = DefaultBackend;
+            let device = default_device();
+            let model = AzNet::<B>::new(&device, 8, 1);
+            let mut direct = DirectEvaluator::new(model.clone(), device.clone());
+            let planes: Vec<[f32; 324]> = (0..5u32)
+                .map(|i| std::array::from_fn(|j| ((i * 29 + j as u32) % 83) as f32 / 83.0))
+                .collect();
+
+            let (sp, sv) = search::Evaluator::evaluate(&mut direct, planes[0]).unwrap();
+            let batch = search::Evaluator::evaluate_batch(&mut direct, planes.clone()).unwrap();
+            assert_eq!(batch.len(), 5);
+            for (i, row) in batch.iter().enumerate() {
+                let x = Tensor::<B, 4>::from_data(
+                    TensorData::new(planes[i].to_vec(), shape(&[1, 4, 9, 9])),
+                    &device,
+                );
+                let (p, v) = model.forward(x);
+                let (dp, dv) = (
+                    p.into_data().to_vec::<f32>().unwrap(),
+                    v.into_data().to_vec::<f32>().unwrap()[0],
+                );
+                let err = row
+                    .0
+                    .iter()
+                    .zip(&dp)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(err < 1e-5, "row {i} err {err}");
+                assert!((row.1 - dv).abs() < 1e-5);
+            }
+            // single-row evaluate() vs exact 1-row forward matches to 1e-5
+            let err_single = sp
                 .iter()
-                .zip(&dp)
+                .zip(&batch[0].0)
                 .map(|(a, b)| (a - b).abs())
                 .fold(0.0f32, f32::max);
-            assert!(err < 1e-5, "row {i} policy err {err}");
-            assert!((rows[i].1 - dv).abs() < 1e-5);
+            assert!(err_single < 1e-5, "single vs batch[0] err {err_single}");
+            assert!((sv - batch[0].1).abs() < 1e-5);
         }
-    }
-
-    #[test]
-    fn bulk_subbucket_stays_one_forward() {
-        // A partial wave (100 rows < the 256 bucket) still rides ONE message
-        // and lands in exactly ONE padded forward after the deadline — the
-        // bucket logic counts ROWS now, not requests.
-        type B = DefaultBackend;
-        let device = default_device();
-        let model = AzNet::<B>::new(&device, 8, 1);
-        let (mut handle, stats) = spawn(model, device);
-        let planes: Vec<[f32; 324]> = (0..100u32)
-            .map(|i| std::array::from_fn(|j| ((i * 17 + j as u32) % 89) as f32 / 89.0))
-            .collect();
-        let rows = search::Evaluator::evaluate_batch(&mut handle, planes).unwrap();
-        assert_eq!(rows.len(), 100);
-        assert_eq!(stats.batches.load(Ordering::Acquire), 1);
-        assert_eq!(stats.real_rows.load(Ordering::Acquire), 100);
-    }
-
-    #[test]
-    fn direct_evaluator_matches_forward_single_and_batch() {
-        type B = DefaultBackend;
-        let device = default_device();
-        let model = AzNet::<B>::new(&device, 8, 1);
-        let mut direct = DirectEvaluator::new(model.clone(), device.clone());
-        let planes: Vec<[f32; 324]> = (0..5u32)
-            .map(|i| std::array::from_fn(|j| ((i * 29 + j as u32) % 83) as f32 / 83.0))
-            .collect();
-
-        let (sp, sv) = search::Evaluator::evaluate(&mut direct, planes[0]).unwrap();
-        let batch = search::Evaluator::evaluate_batch(&mut direct, planes.clone()).unwrap();
-        assert_eq!(batch.len(), 5);
-        for (i, row) in batch.iter().enumerate() {
-            let x = Tensor::<B, 4>::from_data(
-                TensorData::new(planes[i].to_vec(), shape(&[1, 4, 9, 9])),
-                &device,
-            );
-            let (p, v) = model.forward(x);
-            let (dp, dv) = (
-                p.into_data().to_vec::<f32>().unwrap(),
-                v.into_data().to_vec::<f32>().unwrap()[0],
-            );
-            let err = row
-                .0
-                .iter()
-                .zip(&dp)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max);
-            assert!(err < 1e-5, "row {i} err {err}");
-            assert!((row.1 - dv).abs() < 1e-5);
-        }
-        // single-row evaluate() vs exact 1-row forward matches to 1e-5
-        let err_single = sp
-            .iter()
-            .zip(&batch[0].0)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
-        assert!(err_single < 1e-5, "single vs batch[0] err {err_single}");
-        assert!((sv - batch[0].1).abs() < 1e-5);
     }
 
     /// Scripted backend that echoes its input rows: the logits are the first
