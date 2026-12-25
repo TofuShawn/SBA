@@ -195,7 +195,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
     let fields = visible_fields(app);
     let cursor = app.menu_cursor.min(fields.len().saturating_sub(1));
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(fields.len() + 2);
-    let form_block = pal.panel_block(" // 遊戲設定 (點擊或方向鍵調整) ", false);
+    let form_block = pal.panel_block(tr(app.lang, "menu.settings_title"), false);
     let form_inner = form_block.inner(outer[1]);
     let mut hitboxes = MenuHitboxes::default();
 
@@ -237,13 +237,13 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 } else {
                     Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
                 };
-                let start_lbl = "  [ ▸ 開始遊戲  Enter ]";
-                let save_lbl = "   [ 儲存設定 Shift+S ]";
+                let start_lbl = format!("  [ ▸ {}  Enter ]", tr(app.lang, "menu.start"));
+                let save_lbl = format!("   [ {} Shift+S ]", tr(app.lang, "menu.save"));
+                let sw = display_width(&start_lbl);
+                let svw = display_width(&save_lbl);
                 row.push(Span::styled(start_lbl, btn_st));
                 row.push(Span::styled(save_lbl, Style::default().fg(pal.muted)));
                 if btn_y < form_inner.y + form_inner.height {
-                    let sw = display_width(start_lbl);
-                    let svw = display_width(save_lbl);
                     hitboxes.actions.push((
                         Rect::new(form_inner.x, btn_y, sw, 1),
                         field,
@@ -257,16 +257,21 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 }
             }
             MenuField::BoardKind => {
-                row.push(Span::styled(pad_label(ptr, "遊戲類型", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.board_kind"), 14),
+                    label_st,
+                ));
                 row.push(Span::raw("  "));
+                let b_norm = tr(app.lang, "menu.board_normal");
+                let b_ult = tr(app.lang, "menu.board_ultimate");
                 let opts = [
-                    ("Normal 3x3", app.board_kind == BoardKind::Normal),
-                    ("Ultimate 9x9", app.board_kind == BoardKind::Ultimate),
+                    (b_norm, app.board_kind == BoardKind::Normal),
+                    (b_ult, app.board_kind == BoardKind::Ultimate),
                 ];
                 row.extend(radio_line(&opts, pal));
                 if row_visible {
-                    let w0 = display_width("● Normal 3x3") + 2;
-                    let w1 = display_width("● Ultimate 9x9") + 2;
+                    let w0 = display_width(b_norm) + 4;
+                    let w1 = display_width(b_ult) + 4;
                     hitboxes.actions.push((
                         Rect::new(val_x, row_y, w0, 1),
                         field,
@@ -280,12 +285,24 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 }
             }
             MenuField::PlayMode => {
-                row.push(Span::styled(pad_label(ptr, "模式", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.play_mode"), 14),
+                    label_st,
+                ));
                 row.push(Span::raw("  "));
                 let opts = [
-                    ("PvP", app.play_mode == PlayMode::PvP),
-                    ("PvC", app.play_mode == PlayMode::PvC),
-                    ("CvC", app.play_mode == PlayMode::CvC),
+                    (
+                        tr(app.lang, "menu.mode_pvp"),
+                        app.play_mode == PlayMode::PvP,
+                    ),
+                    (
+                        tr(app.lang, "menu.mode_pvc"),
+                        app.play_mode == PlayMode::PvC,
+                    ),
+                    (
+                        tr(app.lang, "menu.mode_cvc"),
+                        app.play_mode == PlayMode::CvC,
+                    ),
                 ];
                 row.extend(radio_line(&opts, pal));
                 if row_visible {
@@ -303,16 +320,18 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 }
             }
             MenuField::HumanSide => {
-                row.push(Span::styled(pad_label(ptr, "先手", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.human_side"), 14),
+                    label_st,
+                ));
                 row.push(Span::raw("  "));
-                let opts = [
-                    ("你先手 - X", app.human_is_x),
-                    ("電腦先手 - O", !app.human_is_x),
-                ];
+                let h_x = tr(app.lang, "menu.human_x");
+                let c_x = tr(app.lang, "menu.computer_x");
+                let opts = [(h_x, app.human_is_x), (c_x, !app.human_is_x)];
                 row.extend(radio_line(&opts, pal));
                 if row_visible {
-                    let w0 = display_width("● 你先手 - X") + 2;
-                    let w1 = display_width("● 電腦先手 - O") + 2;
+                    let w0 = display_width(h_x) + 4;
+                    let w1 = display_width(c_x) + 4;
                     hitboxes.actions.push((
                         Rect::new(val_x, row_y, w0, 1),
                         field,
@@ -326,13 +345,12 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 }
             }
             MenuField::OpponentEngine => {
-                let (lbl, side) = if app.human_is_x {
-                    ("電腦 (O) 引擎", 1u8)
-                } else {
-                    ("電腦 (X) 引擎", 0u8)
-                };
+                let side = if app.human_is_x { 1u8 } else { 0u8 };
                 let eng = app.engine_name_for_side(side);
-                row.push(Span::styled(pad_label(ptr, lbl, 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.opponent"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!("  < {eng} >"),
                     Style::default().fg(pal.ink),
@@ -353,7 +371,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             }
             MenuField::XEngine => {
                 let eng = app.engine_name_for_side(0);
-                row.push(Span::styled(pad_label(ptr, "玩家 X 引擎", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.engine_x"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!("  < {eng} >"),
                     Style::default()
@@ -376,7 +397,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             }
             MenuField::OEngine => {
                 let eng = app.engine_name_for_side(1);
-                row.push(Span::styled(pad_label(ptr, "玩家 O 引擎", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.engine_o"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!("  < {eng} >"),
                     Style::default()
@@ -399,7 +423,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             }
             MenuField::MctsBudget => {
                 let frac = (app.cfg.session.mcts_budget as f64 - 100.0) / 6300.0;
-                row.push(Span::styled(pad_label(ptr, "MCTS 強度", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.mcts_budget"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!(
                         "  [{}] {:>4}",
@@ -420,7 +447,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             }
             MenuField::MinimaxDepth => {
                 let frac = (app.cfg.session.minimax_depth as f64 - 1.0) / 7.0;
-                row.push(Span::styled(pad_label(ptr, "Minimax 深度", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.minimax_depth"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!(
                         "  [{}] d={}",
@@ -442,7 +472,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             MenuField::CvcSpeed => {
                 let ms = app.cvc_delay_ms.clamp(100, 1000);
                 let frac = (ms as f64 - 100.0) / 900.0;
-                row.push(Span::styled(pad_label(ptr, "電腦對戰速度", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.cvc_speed"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!("  [{}] {:.1}s", slider_bar(frac, 18), ms as f64 / 1000.0),
                     Style::default().fg(pal.ink),
@@ -458,7 +491,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 }
             }
             MenuField::CvcAuto => {
-                row.push(Span::styled(pad_label(ptr, "自動進行", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.cvc_auto"), 14),
+                    label_st,
+                ));
                 let st = if app.cvc_auto {
                     Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
                 } else {
@@ -476,18 +512,24 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             MenuField::Workers => {
                 let txt = if app.cfg.engine.multithreaded {
                     if app.cfg.engine.workers <= 0 {
-                        String::from("  開啟 (自動)")
+                        format!("  {}", tr(app.lang, "menu.workers_auto"))
                     } else {
-                        format!("  開啟 ({} 核)", app.cfg.engine.workers)
+                        format!("  ON ({}T)", app.cfg.engine.workers)
                     }
                 } else {
-                    String::from("  關閉 (單執行緒)")
+                    format!("  {}", tr(app.lang, "menu.workers_off"))
                 };
-                row.push(Span::styled(pad_label(ptr, "C 樹根並行", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.workers"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(txt, Style::default().fg(pal.ink)));
             }
             MenuField::Assistant => {
-                row.push(Span::styled(pad_label(ptr, "AI 助手", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.assistant"), 14),
+                    label_st,
+                ));
                 let st = if app.assistant_enabled {
                     Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
                 } else {
@@ -501,7 +543,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 row.push(Span::styled(val, st));
             }
             MenuField::RewindMode => {
-                row.push(Span::styled(pad_label(ptr, "回退續行", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.rewind_mode"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!("  {}", app.rewind_mode.as_str()),
                     Style::default().fg(pal.ink),

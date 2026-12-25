@@ -39,21 +39,37 @@ pub struct SidebarHitboxes {
     pub cvc_auto_toggle: Option<Rect>,
 }
 
+fn display_width(s: &str) -> u16 {
+    s.chars()
+        .map(|c| if (c as u32) >= 0x1100 { 2 } else { 1 })
+        .sum()
+}
+
 pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) -> TopbarHitboxes {
     let block = pal.plain_block(false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
     let show_again = app.current_snapshot().is_over();
+    let lbl_new = format!(" [{}] ", tr(app.lang, "game.btn_new"));
+    let lbl_again = format!(" [{}] ", tr(app.lang, "game.btn_again"));
+    let lbl_theme = format!(" [{}] ", tr(app.lang, "game.btn_theme"));
+    let lbl_help = String::from(" [?] ");
+    let lbl_menu = format!(" [{}] ", tr(app.lang, "game.btn_menu"));
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Min(14),
-            Constraint::Length(10),
-            Constraint::Length(if show_again { 12 } else { 0 }),
-            Constraint::Length(8),
-            Constraint::Length(5),
-            Constraint::Length(8),
+            Constraint::Length(display_width(&lbl_new)),
+            Constraint::Length(if show_again {
+                display_width(&lbl_again)
+            } else {
+                0
+            }),
+            Constraint::Length(display_width(&lbl_theme)),
+            Constraint::Length(display_width(&lbl_help)),
+            Constraint::Length(display_width(&lbl_menu)),
         ])
         .split(inner);
 
@@ -78,40 +94,16 @@ pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
         .bg(pal.accent)
         .add_modifier(Modifier::BOLD);
 
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" [{}] ", tr(app.lang, "game.btn_new")),
-            btn_style,
-        )),
-        cols[1],
-    );
+    frame.render_widget(Paragraph::new(Span::styled(lbl_new, btn_style)), cols[1]);
     let btn_again = if show_again {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!(" [{}] ", tr(app.lang, "game.btn_again")),
-                btn_accent,
-            )),
-            cols[2],
-        );
+        frame.render_widget(Paragraph::new(Span::styled(lbl_again, btn_accent)), cols[2]);
         Some(cols[2])
     } else {
         None
     };
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" [{}] ", tr(app.lang, "game.btn_theme")),
-            btn_style,
-        )),
-        cols[3],
-    );
-    frame.render_widget(Paragraph::new(Span::styled(" [?] ", btn_style)), cols[4]);
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" [{}] ", tr(app.lang, "game.btn_menu")),
-            btn_style,
-        )),
-        cols[5],
-    );
+    frame.render_widget(Paragraph::new(Span::styled(lbl_theme, btn_style)), cols[3]);
+    frame.render_widget(Paragraph::new(Span::styled(lbl_help, btn_style)), cols[4]);
+    frame.render_widget(Paragraph::new(Span::styled(lbl_menu, btn_style)), cols[5]);
 
     TopbarHitboxes {
         btn_new: cols[1],
@@ -130,51 +122,46 @@ pub fn draw_ctrlbar(
 ) -> CtrlbarHitboxes {
     let show_pause =
         app.play_mode == PlayMode::CvC || (app.play_mode == PlayMode::PvC && app.history_paused);
-    let pause_w = if show_pause { 9 } else { 0 };
+    let paused = app.cvc_paused || app.history_paused;
+    let lbl_revert = format!("[{}]", tr(app.lang, "game.btn_revert"));
+    let lbl_pause = if paused {
+        format!("[{}]", tr(app.lang, "game.btn_resume"))
+    } else {
+        format!("[{}]", tr(app.lang, "game.btn_pause"))
+    };
+    let lbl_forward = format!("[{}]", tr(app.lang, "game.btn_forward"));
+
+    let pause_w = if show_pause {
+        display_width(&lbl_pause) + 2
+    } else {
+        0
+    };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Length(8),
+            Constraint::Length(display_width(&lbl_revert) + 2),
             Constraint::Length(pause_w),
-            Constraint::Length(8),
+            Constraint::Length(display_width(&lbl_forward) + 2),
             Constraint::Min(10),
         ])
         .split(area);
 
     let btn_st = Style::default().fg(pal.ink).add_modifier(Modifier::BOLD);
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!("[{}]", tr(app.lang, "game.btn_revert")),
-            btn_st,
-        )),
-        cols[0],
-    );
+    frame.render_widget(Paragraph::new(Span::styled(lbl_revert, btn_st)), cols[0]);
 
     let btn_pause = if show_pause {
-        let paused = app.cvc_paused || app.history_paused;
-        let lbl = if paused {
-            format!("[{}]", tr(app.lang, "game.btn_resume"))
-        } else {
-            format!("[{}]", tr(app.lang, "game.btn_pause"))
-        };
         let st = if paused {
             Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
         } else {
             btn_st
         };
-        frame.render_widget(Paragraph::new(Span::styled(lbl, st)), cols[1]);
+        frame.render_widget(Paragraph::new(Span::styled(lbl_pause, st)), cols[1]);
         Some(cols[1])
     } else {
         None
     };
 
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!("[{}]", tr(app.lang, "game.btn_forward")),
-            btn_st,
-        )),
-        cols[2],
-    );
+    frame.render_widget(Paragraph::new(Span::styled(lbl_forward, btn_st)), cols[2]);
 
     let step_txt = format!(
         " {} / {}",

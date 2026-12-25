@@ -105,7 +105,7 @@ class MenuPage(EndfieldPage):
         root.addWidget(qtui.make_stripe())
         # endfield pairing — wide-cap eyebrow on top, bold CN title below
         root.addWidget(qtui.deck_label("// ULTIMATE TIC TAC TOE", size=11))
-        title = QLabel("終極井字棋")
+        title = QLabel(t("Ultimate Tic Tac Toe", "終極井字棋"))
         title.setObjectName("title")
         root.addWidget(title)
         # real numbers only (endfield-ui rule): engines from AI_OPTIONS, and
@@ -125,7 +125,7 @@ class MenuPage(EndfieldPage):
         # is used, and Normal mode only fails on the first move.
         self.native_banner = NativeBanner()
         root.addWidget(self.native_banner)
-        root.addWidget(qtui.deck_label("// GAME SETUP — 遊戲設定", size=11, accent=True))
+        root.addWidget(qtui.deck_label(f"// {t('GAME SETUP', '遊戲設定')}", size=11, accent=True))
         root.addWidget(self._build_setup_card())
         root.addStretch(1)
         self._update_visibility()
@@ -161,15 +161,15 @@ class MenuPage(EndfieldPage):
         card_lay.setSpacing(8)
 
         self.game_type = qtui._deck_combo()
-        self.game_type.addItem("Normal Tic Tac Toe (普通井字棋)", "normal")
-        self.game_type.addItem("Ultimate Tic Tac Toe (終極井字棋)", "ultimate")
+        self.game_type.addItem(t("Normal Tic Tac Toe", "普通井字棋"), "normal")
+        self.game_type.addItem(t("Ultimate Tic Tac Toe", "終極井字棋"), "ultimate")
         self.game_type.currentIndexChanged.connect(lambda _: self._update_visibility())
         card_lay.addWidget(self._field_row(t("Game Type", "遊戲類型"), self.game_type)[0])
 
         self.mode = qtui._deck_combo()
-        self.mode.addItem("PvP (玩家對玩家)", "pvp")
-        self.mode.addItem("Player vs Computer (玩家對電腦)", "pvc")
-        self.mode.addItem("Computer vs Computer (電腦對戰)", "cvc")
+        self.mode.addItem(t("Player vs Player (PvP)", "玩家對玩家 (PvP)"), "pvp")
+        self.mode.addItem(t("Player vs Computer (PvC)", "玩家對電腦 (PvC)"), "pvc")
+        self.mode.addItem(t("Computer vs Computer (CvC)", "電腦對戰 (CvC)"), "cvc")
         self.mode.currentIndexChanged.connect(lambda _: self._update_visibility())
         card_lay.addWidget(self._field_row(t("Mode", "模式"), self.mode)[0])
 

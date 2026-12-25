@@ -588,9 +588,9 @@ impl AppState {
             );
             if after.is_over() {
                 self.status_line = match after.result_code() {
-                    1 => String::from("對局結束：X 獲勝！按 N 開新局，[ / ] 回看棋譜"),
-                    2 => String::from("對局結束：O 獲勝！按 N 開新局，[ / ] 回看棋譜"),
-                    _ => String::from("對局結束：和局！按 N 開新局，[ / ] 回看棋譜"),
+                    1 => String::from(crate::i18n::tr(self.lang, "game.over_x")),
+                    2 => String::from(crate::i18n::tr(self.lang, "game.over_o")),
+                    _ => String::from(crate::i18n::tr(self.lang, "game.over_draw")),
                 };
             } else {
                 self.status_line = format!("回放第 {} 手：{}", self.step_idx, mv.label());
@@ -652,9 +652,9 @@ impl AppState {
                 &after,
             );
             self.status_line = match after.result_code() {
-                1 => String::from("對局結束：X 獲勝！按 N 開新局，[ / ] 回看棋譜"),
-                2 => String::from("對局結束：O 獲勝！按 N 開新局，[ / ] 回看棋譜"),
-                _ => String::from("對局結束：和局！按 N 開新局，[ / ] 回看棋譜"),
+                1 => String::from(crate::i18n::tr(self.lang, "game.over_x")),
+                2 => String::from(crate::i18n::tr(self.lang, "game.over_o")),
+                _ => String::from(crate::i18n::tr(self.lang, "game.over_draw")),
             };
         } else {
             self.status_line = format!(

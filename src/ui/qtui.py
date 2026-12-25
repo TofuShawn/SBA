@@ -846,7 +846,7 @@ _ORPHAN_WORKERS = []
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Ultimate Tic Tac Toe — 終極井字棋")
+        self.setWindowTitle(t("Ultimate Tic Tac Toe", "終極井字棋"))
         load_app_font()
         # the window's own sheet outranks the application's — set_theme
         # moves this one too
