@@ -411,9 +411,7 @@ impl AppState {
             game_started: None,
             show_help: false,
             show_native_info: false,
-            status_line: String::from(
-                "方向鍵 / WASD 移動，Enter 開始對局，Shift+S 儲存 config.toml",
-            ),
+            status_line: String::from(crate::i18n::tr(lang, "menu.status_init")),
             status_is_error: false,
             last_move_note: String::new(),
         }
@@ -449,7 +447,7 @@ impl AppState {
 
     pub fn side_label_for(&self, side: u8) -> String {
         if self.is_side_human(side) {
-            String::from("玩家 (Human)")
+            String::from(crate::i18n::tr(self.lang, "game.side_human"))
         } else {
             self.engine_name_for_side(side).to_string()
         }
@@ -508,7 +506,8 @@ impl AppState {
         self.last_move_note.clear();
         self.status_is_error = false;
         self.status_line = format!(
-            "新對局開始 | {} | {}",
+            "{} | {} | {}",
+            crate::i18n::tr(self.lang, "game.new_started"),
             self.board_kind.label(),
             self.play_mode.label()
         );
@@ -593,7 +592,12 @@ impl AppState {
                     _ => String::from(crate::i18n::tr(self.lang, "game.over_draw")),
                 };
             } else {
-                self.status_line = format!("回放第 {} 手：{}", self.step_idx, mv.label());
+                self.status_line = format!(
+                    "{} {}: {}",
+                    crate::i18n::tr(self.lang, "game.replayed"),
+                    self.step_idx,
+                    mv.label()
+                );
             }
             return Ok(());
         }
@@ -658,9 +662,11 @@ impl AppState {
             };
         } else {
             self.status_line = format!(
-                "第 {} 手 {} -> 輪到 {}",
+                "{} {} {} -> {} {}",
+                crate::i18n::tr(self.lang, "game.move_applied"),
                 self.step_idx,
                 mv.label(),
+                crate::i18n::tr(self.lang, "game.turn_of"),
                 after.current_char()
             );
         }
@@ -689,7 +695,8 @@ impl AppState {
         }
         self.status_is_error = false;
         self.status_line = format!(
-            "歷史瀏覽：第 {} / {} 手（模式：{}）",
+            "{}: {} / {} ({})",
+            crate::i18n::tr(self.lang, "game.history_view"),
             self.step_idx,
             self.history.len() - 1,
             self.rewind_mode.as_str()

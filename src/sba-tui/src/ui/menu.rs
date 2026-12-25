@@ -538,7 +538,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 let val = if app.assistant_enabled {
                     format!("  [ ON ] ({} sims)", app.cfg.engine.assistant_sims)
                 } else {
-                    String::from("  [ OFF ] (對局時可點擊開啟)")
+                    format!("  {}", tr(app.lang, "menu.assistant_off_hint"))
                 };
                 row.push(Span::styled(val, st));
             }
@@ -632,47 +632,62 @@ pub fn draw_native_info_modal(frame: &mut Frame, area: Rect, app: &AppState, pal
 
     let lines = vec![
         Line::from(vec![
-            Span::styled("  狀態層 (sba-game)   : ", Style::default().fg(pal.muted)),
             Span::styled(
-                "已內建 (in-process bitboard)",
+                format!("  {:<24}: ", tr(app.lang, "native.state_layer")),
+                Style::default().fg(pal.muted),
+            ),
+            Span::styled(
+                tr(app.lang, "native.state_val"),
                 Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(vec![
-            Span::styled("  搜尋引擎 (sba-engine): ", Style::default().fg(pal.muted)),
             Span::styled(
-                "已內建 (C11 MCTS/GRAVE/Minimax + 殘局表)",
+                format!("  {:<24}: ", tr(app.lang, "native.search_engine")),
+                Style::default().fg(pal.muted),
+            ),
+            Span::styled(
+                tr(app.lang, "native.search_val"),
                 Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(vec![
-            Span::styled("  AlphaZero 推論      : ", Style::default().fg(pal.muted)),
+            Span::styled(
+                format!("  {:<24}: ", tr(app.lang, "native.az_infer")),
+                Style::default().fg(pal.muted),
+            ),
             Span::styled(
                 az_status,
                 Style::default().fg(az_col).add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(vec![
-            Span::styled("  C 樹根並行          : ", Style::default().fg(pal.muted)),
+            Span::styled(
+                format!("  {:<24}: ", tr(app.lang, "native.workers")),
+                Style::default().fg(pal.muted),
+            ),
             Span::styled(workers, Style::default().fg(pal.ink)),
         ]),
         Line::from(vec![
-            Span::styled("  設定檔              : ", Style::default().fg(pal.muted)),
+            Span::styled(
+                format!("  {:<24}: ", tr(app.lang, "native.config_path")),
+                Style::default().fg(pal.muted),
+            ),
             Span::styled(
                 app.cfg_path.display().to_string(),
                 Style::default().fg(pal.ink),
             ),
         ]),
         Line::from(vec![
-            Span::styled("  事件日誌            : ", Style::default().fg(pal.muted)),
             Span::styled(
-                "logs/sba.jsonl (與 QtUI 共用)",
-                Style::default().fg(pal.ink),
+                format!("  {:<24}: ", tr(app.lang, "native.log_path")),
+                Style::default().fg(pal.muted),
             ),
+            Span::styled(tr(app.lang, "native.log_val"), Style::default().fg(pal.ink)),
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "  按 N / Esc / Enter 或點擊任意處關閉",
+            format!("  {}", tr(app.lang, "native.close_hint")),
             Style::default().fg(pal.muted),
         )),
     ];

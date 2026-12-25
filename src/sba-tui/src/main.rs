@@ -334,11 +334,15 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
         KeyCode::Char('S') => match app.cfg.save_to(&app.cfg_path) {
             Ok(()) => {
                 app.status_is_error = false;
-                app.status_line = format!("已儲存設定至 {}", app.cfg_path.display());
+                app.status_line = format!(
+                    "{} {}",
+                    crate::i18n::tr(app.lang, "menu.saved_ok"),
+                    app.cfg_path.display()
+                );
             }
             Err(e) => {
                 app.status_is_error = true;
-                app.status_line = format!("儲存失敗：{e}");
+                app.status_line = format!("{} {e}", crate::i18n::tr(app.lang, "menu.saved_err"));
             }
         },
         _ => {}
@@ -454,6 +458,7 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
                 app.lang.prev()
             };
             app.cfg.session.language = String::from(app.lang.as_code());
+            app.status_line = String::from(crate::i18n::tr(app.lang, "menu.status_init"));
         }
         MenuField::StartGame => {}
     }
@@ -479,8 +484,7 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
             app.ai_thinking = false;
             app.gen = app.gen.wrapping_add(1);
             app.status_is_error = false;
-            app.status_line =
-                String::from("已返回主選單 | Enter 開始新對局 | Shift+S 儲存 config.toml");
+            app.status_line = String::from(crate::i18n::tr(app.lang, "menu.status_back"));
         }
         KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('W') => app.move_cursor(-1, 0),
         KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('S') => app.move_cursor(1, 0),
@@ -647,11 +651,16 @@ fn handle_menu_mouse(
                 MenuHitAction::SaveConfig => match app.cfg.save_to(&app.cfg_path) {
                     Ok(()) => {
                         app.status_is_error = false;
-                        app.status_line = format!("已儲存設定至 {}", app.cfg_path.display());
+                        app.status_line = format!(
+                            "{} {}",
+                            crate::i18n::tr(app.lang, "menu.saved_ok"),
+                            app.cfg_path.display()
+                        );
                     }
                     Err(e) => {
                         app.status_is_error = true;
-                        app.status_line = format!("儲存失敗：{e}");
+                        app.status_line =
+                            format!("{} {e}", crate::i18n::tr(app.lang, "menu.saved_err"));
                     }
                 },
             }
@@ -743,8 +752,7 @@ fn handle_mouse(
             app.ai_thinking = false;
             app.gen = app.gen.wrapping_add(1);
             app.status_is_error = false;
-            app.status_line =
-                String::from("已返回主選單 | Enter 開始新對局 | Shift+S 儲存 config.toml");
+            app.status_line = String::from(crate::i18n::tr(app.lang, "menu.status_back"));
             return;
         }
         if rect_hit(hb.btn_revert, x, y) {
