@@ -499,6 +499,34 @@ def search_move(game, weights_path, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=
     return get_client(weights_path).search(game, sims=sims, c_puct=c_puct, batch_size=batch_size)
 
 
+def analyze(
+    game, weights_path, sims=800, top_k=9, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE
+):
+    """Run Rust wave-MCTS analysis returning ``(items, rates)`` matching ``native.analyze``."""
+    client = get_client(weights_path)
+    payload = _board_payload(game)
+    payload.update(
+        {
+            "op": "analyze",
+            "sims": int(sims),
+            "top_k": int(top_k),
+            "c_puct": float(c_puct),
+            "batch_size": int(batch_size),
+        }
+    )
+    resp = client.request(payload)
+    raw_rates = resp.get("rates") or [0.5, 0.0, 0.5]
+    rates = (float(raw_rates[0]), float(raw_rates[1]), float(raw_rates[2]))
+    items = []
+    for it in resp.get("items") or []:
+        mv = it.get("move")
+        if isinstance(mv, list) and len(mv) == 2:
+            items.append(
+                ((int(mv[0]), int(mv[1])), float(it.get("pct", 0.0)), str(it.get("reason", "")))
+            )
+    return items, rates
+
+
 def policy_priors(game, weights_path):
     """Query raw policy priors for ``game`` using cached persistent inference worker."""
     return get_client(weights_path).policy_priors(game)

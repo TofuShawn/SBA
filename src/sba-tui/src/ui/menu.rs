@@ -536,7 +536,17 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                     Style::default().fg(pal.muted)
                 };
                 let val = if app.assistant_enabled {
-                    format!("  [ ON ] ({} sims)", app.cfg.engine.assistant_sims)
+                    let eng = if app
+                        .cfg
+                        .engine
+                        .assistant_engine
+                        .eq_ignore_ascii_case("AlphaZero")
+                    {
+                        "AlphaZero"
+                    } else {
+                        "MCTS"
+                    };
+                    format!("  [ {eng} ] ({} sims)", app.cfg.engine.assistant_sims)
                 } else {
                     format!("  {}", tr(app.lang, "menu.assistant_off_hint"))
                 };

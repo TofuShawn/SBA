@@ -30,6 +30,7 @@ pub struct EngineConfig {
     pub tt_max: i64,
     pub workers: i64,
     pub assistant_sims: u32,
+    pub assistant_engine: String,
 }
 
 impl Default for EngineConfig {
@@ -54,6 +55,7 @@ impl Default for EngineConfig {
             tt_max: 300_000,
             workers: 8,
             assistant_sims: 2000,
+            assistant_engine: String::from("MCTS"),
         }
     }
 }
@@ -204,6 +206,10 @@ impl AppConfig {
             t.insert(
                 String::from("assistant_sims"),
                 toml::Value::Integer(self.engine.assistant_sims as i64),
+            );
+            t.insert(
+                String::from("assistant_engine"),
+                toml::Value::String(self.engine.assistant_engine.clone()),
             );
             t.insert(
                 String::from("experimental_engines"),

@@ -437,7 +437,29 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
             app.cvc_auto = !app.cvc_auto;
         }
         MenuField::Assistant => {
-            app.assistant_enabled = !app.assistant_enabled;
+            // Cycle: OFF -> MCTS -> AlphaZero -> OFF
+            let is_az = app
+                .cfg
+                .engine
+                .assistant_engine
+                .eq_ignore_ascii_case("AlphaZero");
+            if delta >= 0 {
+                if !app.assistant_enabled {
+                    app.assistant_enabled = true;
+                    app.cfg.engine.assistant_engine = String::from("MCTS");
+                } else if !is_az {
+                    app.cfg.engine.assistant_engine = String::from("AlphaZero");
+                } else {
+                    app.assistant_enabled = false;
+                }
+            } else if !app.assistant_enabled {
+                app.assistant_enabled = true;
+                app.cfg.engine.assistant_engine = String::from("AlphaZero");
+            } else if is_az {
+                app.cfg.engine.assistant_engine = String::from("MCTS");
+            } else {
+                app.assistant_enabled = false;
+            }
         }
         MenuField::RewindMode => {
             app.rewind_mode = app.rewind_mode.toggle();

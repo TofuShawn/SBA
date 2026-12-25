@@ -184,8 +184,19 @@ def analyze_position(game, mcts_budget):
 
     ``items`` is the top-moves list used by the assistant panel and ``rates``
     is the (X win, draw, O win) triplet used by the win-rate chart. Both are
-    derived from the same search (tablebase on Normal, one MCTS root on
-    Ultimate)."""
+    derived from the same search (tablebase on Normal, AlphaZero wave-MCTS when
+    ``assistant_engine == "AlphaZero"`` on Ultimate, or C MCTS otherwise)."""
+    if (
+        str(cfg_engine("assistant_engine", "MCTS")).strip().lower() == "alphazero"
+        and hasattr(game, "macro")
+        and not game.is_over()
+    ):
+        weights = rustinfer.safetensors_path("ultimate")
+        if rustinfer.available() and os.path.isfile(weights):
+            try:
+                return rustinfer.analyze(game, weights, sims=mcts_budget)
+            except Exception as exc:  # noqa: BLE001 - fall back cleanly to C MCTS
+                eventlog.log_error("ai", category="az_assistant", message=str(exc))
     return native.analyze(
         game,
         mcts_budget,

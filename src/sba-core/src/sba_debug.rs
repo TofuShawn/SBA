@@ -467,6 +467,107 @@ fn handle_serve_request(
                 "counts": counts,
             }))
         }
+        "analyze" => {
+            let game = game_from_json(req)?;
+            if game.is_over() {
+                let rates = match game.result() {
+                    1 => [1.0, 0.0, 0.0],
+                    2 => [0.0, 0.0, 1.0],
+                    3 => [0.0, 1.0, 0.0],
+                    _ => [0.5, 0.0, 0.5],
+                };
+                return Ok(serde_json::json!({
+                    "ok": true,
+                    "rates": rates,
+                    "items": [],
+                }));
+            }
+            let sims = req
+                .get("sims")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(800)
+                .max(1);
+            let c_puct = req
+                .get("c_puct")
+                .and_then(|x| x.as_f64())
+                .map(|v| v as f32)
+                .unwrap_or(1.5);
+            if !c_puct.is_finite() || c_puct < 0.0 {
+                return Err(format!("invalid c_puct: {c_puct}"));
+            }
+            let batch_size = req
+                .get("batch_size")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(search::DEFAULT_BATCH_SIZE);
+            if batch_size == 0 || batch_size > 4096 {
+                return Err(format!(
+                    "invalid batch_size: {batch_size} (expected 1..=4096)"
+                ));
+            }
+            let top_k = req
+                .get("top_k")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(9)
+                .clamp(1, 81);
+            let current = game.current();
+            let limits = search::SearchLimits {
+                sims,
+                c_puct,
+                dirichlet_eps: 0.0,
+                batch_size,
+                fpu_reduction: search::default_fpu_reduction(),
+            };
+            let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+            let (mut stats, value) = search::search_position_full(game, eval, &limits, &mut rng)?;
+            let win_p = ((f64::from(value) + 1.0) * 0.5).clamp(0.0, 1.0);
+            let rates = if current == 0 {
+                [win_p, 0.0, 1.0 - win_p]
+            } else {
+                [1.0 - win_p, 0.0, win_p]
+            };
+            stats.sort_by(|a, b| {
+                let qa = if a.visits > 0.0 {
+                    -a.wins / a.visits
+                } else {
+                    -1.0
+                };
+                let qb = if b.visits > 0.0 {
+                    -b.wins / b.visits
+                } else {
+                    -1.0
+                };
+                b.visits
+                    .partial_cmp(&a.visits)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| qb.partial_cmp(&qa).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            let items = stats
+                .into_iter()
+                .filter(|c| c.visits > 0.0)
+                .take(top_k)
+                .map(|c| {
+                    let q = (-c.wins / c.visits).clamp(-1.0, 1.0);
+                    let pct = ((f64::from(q) + 1.0) * 0.5).clamp(0.0, 1.0);
+                    let m = c.move_code / 9;
+                    let i = c.move_code % 9;
+                    let v = c.visits.round() as u32;
+                    serde_json::json!({
+                        "move": [m, i],
+                        "pct": pct,
+                        "visits": v,
+                        "reason": format!("AZ {v}v"),
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::json!({
+                "ok": true,
+                "rates": rates,
+                "items": items,
+            }))
+        }
         other => Err(format!("unknown op '{other}'")),
     }
 }

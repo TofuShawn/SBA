@@ -169,7 +169,7 @@ pub fn spawn_worker() -> (
                     snapshot,
                     cfg,
                 } => {
-                    if let Some((items, rates)) = run_analysis(&snapshot, &cfg) {
+                    if let Some((items, rates)) = run_analysis(&snapshot, &cfg, &mut az) {
                         let _ = tx_resp.send(WorkerResp::Analyze {
                             gen,
                             step_idx,
@@ -344,7 +344,28 @@ fn run_engine_move(
 fn run_analysis(
     snapshot: &GameSnapshot,
     cfg: &AppConfig,
+    az: &mut Option<AzServer>,
 ) -> Option<(Vec<AssistItem>, (f64, f64, f64))> {
+    if cfg
+        .engine
+        .assistant_engine
+        .eq_ignore_ascii_case("AlphaZero")
+    {
+        if let GameSnapshot::Ultimate(u) = snapshot {
+            if !u.is_over() {
+                if az.is_none() {
+                    if let Ok(srv) = AzServer::spawn_default() {
+                        *az = Some(srv);
+                    }
+                }
+                if let Some(srv) = az.as_mut() {
+                    if let Ok(res) = srv.analyze(u, cfg.engine.assistant_sims, 9) {
+                        return Some(res);
+                    }
+                }
+            }
+        }
+    }
     let req = json!({
         "op": "analyze",
         "game": snapshot.to_engine_json(),

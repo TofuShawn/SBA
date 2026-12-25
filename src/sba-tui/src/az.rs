@@ -66,6 +66,8 @@ impl AzRuntimeInfo {
     }
 }
 
+pub type AnalysisOutput = (Vec<crate::state::AssistItem>, (f64, f64, f64));
+
 pub struct AzServer {
     child: Child,
     stdin: ChildStdin,
@@ -305,6 +307,62 @@ impl AzServer {
         let mv = resp.get("move").and_then(Value::as_i64).map(|x| x as i32);
         let val = resp.get("value").and_then(Value::as_f64).unwrap_or(0.0);
         Ok((mv, val))
+    }
+
+    /// Run an AlphaZero root analysis on `game`, returning `(items, rates)` in 0..100 percentages.
+    pub fn analyze(
+        &mut self,
+        game: &SbaGame,
+        sims: u32,
+        top_k: usize,
+    ) -> Result<AnalysisOutput, String> {
+        let (px, po, mx, mo, current, active) = ultimate_bit_parts(game);
+        let req = json!({
+            "op": "analyze",
+            "px": px,
+            "po": po,
+            "mx": mx,
+            "mo": mo,
+            "current": current,
+            "active": active,
+            "sims": sims,
+            "c_puct": 1.5,
+            "top_k": top_k,
+        });
+        let resp = self.request(&req)?;
+        let rates_arr = resp
+            .get("rates")
+            .and_then(Value::as_array)
+            .ok_or_else(|| String::from("sba_debug analyze missing rates"))?;
+        if rates_arr.len() != 3 {
+            return Err(String::from("sba_debug analyze bad rates length"));
+        }
+        let rates = (
+            rates_arr[0].as_f64().unwrap_or(0.0) * 100.0,
+            rates_arr[1].as_f64().unwrap_or(0.0) * 100.0,
+            rates_arr[2].as_f64().unwrap_or(0.0) * 100.0,
+        );
+        let mut items = Vec::new();
+        if let Some(arr) = resp.get("items").and_then(Value::as_array) {
+            for it in arr.iter().take(top_k) {
+                if let Some(mv_arr) = it.get("move").and_then(Value::as_array) {
+                    if mv_arr.len() == 2 {
+                        if let (Some(m), Some(i)) = (mv_arr[0].as_u64(), mv_arr[1].as_u64()) {
+                            items.push(crate::state::AssistItem {
+                                mv: crate::state::MovePos::Ultimate(m as usize, i as usize),
+                                pct: it.get("pct").and_then(Value::as_f64).unwrap_or(0.0) * 100.0,
+                                reason: it
+                                    .get("reason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok((items, rates))
     }
 }
 

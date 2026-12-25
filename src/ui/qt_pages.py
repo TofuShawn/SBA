@@ -784,6 +784,24 @@ class SettingsPage(EndfieldPage):
             cb.setChecked(bool(cfg_engine(key, False)))
             lay.addWidget(cb)
             self._checks[key] = cb
+        if deck == "AI ASSISTANT":
+            eng_row = QHBoxLayout()
+            eng_row.setSpacing(12)
+            eng_lbl = QLabel(t("Assistant engine", "助手引擎") + "  [assistant_engine]")
+            eng_lbl.setObjectName("muted")
+            eng_lbl.setFixedWidth(520)
+            eng_row.addWidget(eng_lbl)
+            combo = qtui._deck_combo()
+            combo.addItem("MCTS", "MCTS")
+            combo.addItem("AlphaZero (Ultimate)", "AlphaZero")
+            combo.setFixedWidth(200)
+            cur = str(cfg_engine("assistant_engine", "MCTS"))
+            idx = combo.findData(cur)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            eng_row.addWidget(combo)
+            eng_row.addStretch(1)
+            self.assistant_engine_combo = combo
+            lay.addLayout(eng_row)
         for spin_key in self.GROUP_SPINS.get(deck, ()):
             en, zh_label, attr, lo, hi, step = self.SPIN_ROWS[spin_key]
             lay.addLayout(
@@ -847,6 +865,8 @@ class SettingsPage(EndfieldPage):
         for key, cb in self._checks.items():
             cb.setChecked(bool(cfg_engine(key, False)))
         self.workers_spin.setValue(self._safe_int(cfg_engine("workers", 8), 8))
+        idx = self.assistant_engine_combo.findData(str(cfg_engine("assistant_engine", "MCTS")))
+        self.assistant_engine_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.assistant_sims_spin.setValue(self._safe_int(cfg_engine("assistant_sims", 2000), 2000))
         self.pro_time_spin.setValue(self._safe_int(cfg_engine("pro_time_ms", 8000), 8000))
         self.sync_inference_card()
@@ -865,6 +885,7 @@ class SettingsPage(EndfieldPage):
     def _collect(self):
         eng = {key: cb.isChecked() for key, cb in self._checks.items()}
         eng["workers"] = self.workers_spin.value()
+        eng["assistant_engine"] = str(self.assistant_engine_combo.currentData() or "MCTS")
         eng["assistant_sims"] = self.assistant_sims_spin.value()
         eng["pro_time_ms"] = self.pro_time_spin.value()
         return eng

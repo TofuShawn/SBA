@@ -86,6 +86,7 @@ _CFG_DEFAULTS = {
         "tt_max": 300000,
         "workers": 8,
         "assistant_sims": 2000,  # AI assistant (Best Moves) search budget
+        "assistant_engine": "MCTS",  # "MCTS" or "AlphaZero" (Ultimate only; falls back to MCTS)
     },
     "session": {
         "mcts_budget": 800,
