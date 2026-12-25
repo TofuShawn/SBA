@@ -82,10 +82,9 @@ pip install -r requirements-train.txt
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
-已訓練的 AlphaZero 網路會在 GitHub Releases 發佈。AMD 顯卡 GPU 訓練
-（Windows 原生 TheRock wheel 或 WSL2）見
-[`docs/rocm-wsl2.md`](docs/rocm-wsl2.md)。訓練方法與效能分析見
-[`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html)。
+已訓練的 AlphaZero 網路會在 GitHub Releases 發佈。訓練方法與效能分析見
+[`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html)
+與 [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html)。
 
 可以依下方「架構地圖」作爲參考（1 → 5）；從零教學見
 [`docs/tutorial-zh.md`](docs/tutorial-zh.md)（簡體）／
@@ -434,7 +433,7 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 - MathJax 3（Apache-2.0，建置期 SVG）
 
 **工程記錄**——`docs/decisions.md`（決策記錄）、`docs/development.md`、
-`docs/PROPOSAL.md`、`CONTRIBUTING.md`、`docs/releases/*.md` 與 `docs/rocm-wsl2.md`——
+`CONTRIBUTING.md` 與 `docs/releases/*.md`——
 是專案的技術記錄，隨程式碼以 **GPL-3.0-or-later** 授權。
 
 **訓練出的模型權重**——`.pt` 與 `.safetensors` 格式的權重檔，發佈

@@ -82,7 +82,7 @@ This repository uses a split license recorded in [`NOTICE`](NOTICE):
 
 - **Code and engineering records** (`src/`, `tests/`, C and Rust crates, root
   build/CI scripts, `docs/decisions.md`, `docs/development.md`, `CONTRIBUTING.md`,
-  `docs/releases/*.md`, `docs/rocm-wsl2.md`): **GPL-3.0-or-later**
+  `docs/releases/*.md`): **GPL-3.0-or-later**
   ([`LICENSE`](LICENSE)).
 - **Authored documents and artwork** (`docs/AlphaZero_UTTT_Technical_Report.html`,
   `docs/tutorial-zh*.md`, `static/backgrounds/*.svg`): **CC BY-NC 4.0**
