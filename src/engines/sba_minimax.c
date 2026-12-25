@@ -793,13 +793,15 @@ static double pro_negamax_bb(const SbaBB *bb, int32_t player, int32_t active,
     int32_t tt_move = entry ? (int32_t)entry->move : -1;
     int32_t is_pv = (beta - alpha > 1.0);
 
-    /* Reverse Futility Pruning (static null move) at shallow non-PV nodes */
+    /* Reverse Futility Pruning (static null move) at shallow non-PV nodes.
+     * Margins exceed eval_ultt_bb's max tempo/micro swing (~500) so tactical
+     * threats are not pruned away. */
     double static_eval = 0.0;
     int32_t have_static = 0;
     if (!is_pv && depth <= 2 && fabs(beta) < 90000.0 && fabs(alpha) < 90000.0) {
         static_eval = eval_ultt_bb(bb, player, player, active, use_tb);
         have_static = 1;
-        double rfp_margin = (depth == 1) ? 450.0 : 850.0;
+        double rfp_margin = (depth == 1) ? 650.0 : 1100.0;
         if (static_eval - rfp_margin >= beta) {
             return static_eval;
         }
@@ -818,7 +820,7 @@ static double pro_negamax_bb(const SbaBB *bb, int32_t player, int32_t active,
         int32_t is_tactical = (scores[i] >= 400000.0);
         /* Frontier futility pruning: skip quiet moves that cannot raise alpha */
         if (!is_pv && depth == 1 && i >= 1 && !is_tactical
-            && have_static && static_eval + 450.0 <= alpha) {
+            && have_static && static_eval + 650.0 <= alpha) {
             continue;
         }
         SbaBB child = *bb;
@@ -830,8 +832,11 @@ static double pro_negamax_bb(const SbaBB *bb, int32_t player, int32_t active,
                                   -beta, -alpha, ps, o, use_tb);
         } else {
             int32_t r = 0;
-            if (o->use_lmr && depth >= 3 && i >= 3 && !is_tactical) {
-                r = (depth >= 6 && i >= 7) ? 2 : 1;
+            /* Only apply LMR at depth >= 5 on non-PV quiet moves, using an even
+             * reduction (r = 2) so eval_ultt_bb's ±100..220 tempo bonus never
+             * flips turn parity at the leaf horizon. */
+            if (o->use_lmr && !is_pv && depth >= 5 && i >= 4 && !is_tactical) {
+                r = 2;
             }
             /* PVS null-window probe (with optional LMR depth reduction).
              * Scale epsilon with |alpha| so float TT rounding (ULP >= 1.2e-4
@@ -980,6 +985,7 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
             if (ps.timed_out) break;
             if (val > bv) { bv = val; bm = moves[i]; }
             if (val > root_alpha) root_alpha = val;
+            if (root_alpha >= beta) break;
             if (time_limit_ms > 0 && pro_elapsed_ms(t0) > time_limit_ms) {
                 ps.timed_out = 1;
                 break;

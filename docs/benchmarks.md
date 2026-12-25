@@ -11,21 +11,23 @@ All numbers below are measured directly on real hardware. Deep technical methodo
 
 `sba-core` compiles with `default = ["vulkan"]` (zero `burn` / `wgpu` / `torch` / CUDA / ROCm dependencies; cold Windows release cross-compile takes **~19 s**). It uses `ash 0.38` + embedded SPIR-V shaders with automatic cross-vendor `VK_KHR_cooperative_matrix` dispatch (`wave64` on AMD RDNA3, `wave32` on NVIDIA / Intel / Apple).
 
-### AMD Radeon RX 7900 XTX (`wave64`, `AZNet(9, 128, 5)`)
+### AMD Radeon RX 7900 XTX (`wave64`, `AZNet(9, 128, 5)`, `61.48 GFLOPs` / batch-256)
 
-| Backend / Stage | Batch 256 | Throughput | 16g × 800 sims Self-Play | Speedup vs `burn/wgpu` |
-| --- | ---: | ---: | ---: | ---: |
-| `burn/wgpu` (D57 baseline) | 34.0 ms | ~0.7 TFLOP/s | 106.31 s (6.1 pos/s) | 1.0× |
-| PyTorch ROCm (FP32) | 3.76 ms | ~19.4 TFLOP/s | — | 9.0× (infer) |
-| Native Vulkan Step 1 (FP32) | 4.72 ms | ~15.5 TFLOP/s | 14.62 s (44.2 pos/s) | 7.3× |
-| Native Vulkan Step 2 (FP16 CoopMat, D79) | 2.05 ms | ~35.6 TFLOP/s | 8.52 s (75.8 pos/s) | 12.5× |
-| **Native Vulkan + Kernel Fusion (Phase A)** | **1.66 ms** | **~44.0 TFLOP/s** | **4.67 s (139.0 pos/s)** | **22.7×** |
+| Backend / Stage | Batch 256 | Achieved TFLOP/s | Infer Speedup | 16g × 800 sims Self-Play | Self-Play Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `burn/wgpu` (D57 baseline) | 35.38 ms | 1.74 TFLOP/s | 1.0× | 106.31 s (6.1 pos/s) | 1.0× |
+| PyTorch ROCm (FP32) | 3.76 ms | 16.4 TFLOP/s | 9.4× | — | — |
+| Native Vulkan Step 1 (FP32) | 4.72 ms | 13.0 TFLOP/s | 7.5× | 14.62 s (44.2 pos/s) | 7.3× |
+| Native Vulkan Step 2 (FP16 CoopMat, D79) | 2.05 ms | 30.0 TFLOP/s | 17.3× | 8.52 s (75.8 pos/s) | 12.5× |
+| **Native Vulkan + Kernel Fusion (Phase A)** | **1.63 ms** (`1.51 ms` min) | **37.7 TFLOP/s** (`40.7` peak) | **21.7×** | **4.67 s** (`139.0 pos/s` · `155.3 pos/s` @ 64g×16t) | **22.8×** |
+
+> Analytic FLOPs for `AZNet(9, 128, 5)` are `240,145,040 FLOPs/pos` (`61.48 GFLOPs` at `N = 256`, pinned in `D86` / `test_qt_lab.py`).
 
 ### NVIDIA L4 (`wave32`, Google Colab, `AZNet(9, 128, 5)`)
 
 | Metric | Native Vulkan (`wave32` CoopMat) | PyTorch CUDA (FP16) | Speedup |
 | --- | ---: | ---: | ---: |
-| Single-position latency (`N = 1`) | **0.182 ms** | 2.42 ms | **13.3×** |
+| Single-position latency (`N = 1`) | **0.182 ms** | 2.412 ms | **13.3×** |
 | Batch-256 latency (`N = 256`) | **1.72 ms min / 2.03 ms avg** | 2.64 ms | **1.30×** |
 | Wave search (`sims = 800`) | **7.26 ms** | — | — |
 | Self-play (`16 games × 8 threads`) | **4.94 s** | — | — |
@@ -51,8 +53,10 @@ Re-measured `2026-12-25` on local workstation (`bin/sba_engine.dll` + `bin/sba_g
 | MCTS+MCPS 800 sims | — | **0.983 ms** | — |
 | UBFM 800 sims | — | **0.712 ms** | — |
 | Descent 800 sims | — | **0.389 ms** | — |
-| Minimax (depth 4) | — | **0.083 ms** | — |
-| Minimax Pro (depth 4, D101 PVS + 40B TT) | — | **0.238 ms** | — |
+| Minimax (depth 4 / depth 5) | — | **0.083 ms** / **0.427 ms** | — |
+| Minimax Pro (depth 4 / depth 5, D101 PVS + 40B TT) | — | **0.254 ms** / **1.345 ms** | — |
+
+> Note: `Minimax Pro` allocates a per-move TT (`calloc`) and runs iterative deepening (`d = 1..depth`), so at shallow `depth = 4` its fixed overhead exceeds plain alpha-beta (`0.254 ms` vs `0.083 ms`); it is designed for time-bounded anytime search (`pro_time_ms`) and deeper mid-game positions. Minor latency differences (~0.003–0.03 ms) between Section 2 and Section 5 reflect normal CPU turbo-boost variance across separate runs.
 
 | Rust state layer (`sba-game`, D52) | vs Python game |
 | --- | ---: |
@@ -76,21 +80,24 @@ Full training details in [`docs/AlphaZero_UTTT_Technical_Report.html`](AlphaZero
 
 Re-measured `2026-12-25` on the `SbaBB` C11 engines (`D98`–`D104`, canonical default config, `seed = 12345`, alternating first player; `n = 20` 95% CI ≈ ±22%, for ranking only).
 
-### All Engines vs Basic (Ultimate · 20 games · 1600 sims / depth 4)
+### All Engines vs Plain MCTS @ 800 (Ultimate · 40 games · 1600 sims / depth 5)
 
-| Engine | W / D / L | Score |
+Baseline is **Plain MCTS @ 800** (`rollout_heuristic = false`, `c_rollout_pattern = false`, `opening_book = false`, `tree_reuse = false`); challengers use canonical default `Heuristic` rollout (`1600 sims`) or `depth 5` (`Minimax` / `Minimax Pro`), `n = 40` games/pair (95% CI ≈ ±15%).
+
+| Engine | W / D / L | Score vs Plain MCTS @ 800 |
 | --- | ---: | ---: |
-| MCTS @ 1600 | 20 / 0 / 0 | **100.0%** |
-| MCTS+GRAVE @ 1600 | 20 / 0 / 0 | **100.0%** |
-| MCTS+Hybrid @ 1600 | 20 / 0 / 0 | **100.0%** |
-| MCTS+MCPS @ 1600 | 20 / 0 / 0 | **100.0%** |
-| UBFM @ 1600 | 20 / 0 / 0 | **100.0%** |
-| Descent @ 1600 | 20 / 0 / 0 | **100.0%** |
-| Minimax Pro (depth 4) | 20 / 0 / 0 | **100.0%** |
-| MCTS+RAVE @ 1600 | 19 / 1 / 0 | **97.5%** |
-| Minimax (depth 4) | 19 / 1 / 0 | **97.5%** |
-| Flat MCTS @ 1600 | 16 / 2 / 2 | 85.0% |
-| Random | 0 / 3 / 17 | 7.5% |
+| MCTS+MCPS @ 1600 | 31 / 5 / 4 | **83.8%** |
+| MCTS+GRAVE @ 1600 | 30 / 6 / 4 | **82.5%** |
+| Descent @ 1600 | 29 / 7 / 4 | **81.2%** |
+| Minimax (depth 5) | 27 / 9 / 4 | **78.8%** |
+| Minimax Pro (depth 5) | 27 / 7 / 6 | **76.2%** |
+| UBFM @ 1600 | 26 / 7 / 7 | **73.8%** |
+| MCTS (Heuristic) @ 1600 | 25 / 6 / 9 | **70.0%** |
+| MCTS+RAVE @ 1600 | 23 / 8 / 9 | **67.5%** |
+| Flat MCTS @ 1600 | 24 / 2 / 14 | 62.5% |
+| MCTS+Hybrid @ 1600 | 24 / 1 / 15 | 61.2% |
+| Basic | 0 / 1 / 39 | 1.2% |
+| Random | 0 / 0 / 40 | 0.0% |
 
 ### All Engines vs Basic (Normal 3×3 · 20 games · 1600 sims / depth 4)
 
@@ -118,7 +125,7 @@ Re-measured `2026-12-25` on the `SbaBB` C11 engines (`D98`–`D104`, canonical d
 | UBFM @ 1600 | 13 / 3 / 4 | **72.5%** |
 | MCTS+Hybrid @ 1600 | 12 / 4 / 4 | **70.0%** |
 | Descent @ 1600 | 11 / 2 / 7 | **60.0%** |
-| Minimax Pro (depth 4) | 6 / 3 / 11 | 37.5% |
+| Minimax Pro (depth 4, post-LMR fix) | 9 / 3 / 8 | **52.5%** |
 
 ### MCTS Budget Scaling vs Minimax Depth 4 (Ultimate · 30 games)
 

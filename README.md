@@ -46,7 +46,7 @@ a Rust bitboard state engine, and a **torch-free native Vulkan AlphaZero backend
 
 | Workload | Result | Comparison |
 | --- | --- | --- |
-| **Vulkan FP16 CoopMat** (`RX 7900 XTX`, `wave64`) | **1.66 ms** (batch-256, ~44.0 TFLOP/s) | **22.7×** faster self-play vs `burn/wgpu` (`4.67 s` vs `106.31 s`) |
+| **Vulkan FP16 CoopMat** (`RX 7900 XTX`, `wave64`) | **1.63 ms** avg / **1.51 ms** min (37.7 / 40.7 TFLOP/s) | **21.7×** infer · **22.8×** self-play vs `burn/wgpu` (`4.67 s` vs `106.31 s`) |
 | **Vulkan FP16 CoopMat** (`NVIDIA L4`, `wave32`) | **0.182 ms** (`N=1`) · **1.72 ms** min (`N=256`) | **13.3×** vs PyTorch CUDA FP16 at `N=1` (`156.1 pos/s` @ 64g×16t) |
 | **Native C11 `SbaBB` MCTS** (800 / 3200 sims) | **0.634 ms** (1T) · **0.758 ms** (3200 sims, 8T) | **~835×** faster than legacy Python (`530 ms`) |
 | **AlphaZero `s1v4`** (equal simulation budget) | **70.0%** @ 800v800 · **63.3%** @ 1600v1600 | vs Native C11 MCTS |

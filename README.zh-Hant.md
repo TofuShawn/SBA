@@ -46,7 +46,7 @@ AlphaZero 推論引擎**（`VK_KHR_cooperative_matrix`，跨 AMD `wave64` 與 NV
 
 | 項目 | 實測成績 | 對比 |
 | --- | --- | --- |
-| **原生 Vulkan FP16 CoopMat**（`RX 7900 XTX`, `wave64`） | **1.66 ms**（batch-256，~44.0 TFLOP/s） | 16 局自對弈 **22.7×** 快於 `burn/wgpu`（`4.67 s` vs `106.31 s`） |
+| **原生 Vulkan FP16 CoopMat**（`RX 7900 XTX`, `wave64`） | **1.63 ms** 均值 / **1.51 ms** 最佳（37.7 / 40.7 TFLOP/s） | 推論 **21.7×** · 自對弈 **22.8×** 快於 `burn/wgpu`（`4.67 s` vs `106.31 s`） |
 | **原生 Vulkan FP16 CoopMat**（`NVIDIA L4`, `wave32`） | **0.182 ms**（`N=1`）· **1.72 ms** min（`N=256`） | `N=1` **13.3×** 快於 PyTorch CUDA FP16（64 局×16t 達 `156.1 pos/s`） |
 | **原生 C11 `SbaBB` MCTS**（800 / 3200 sims） | **0.634 ms**（1T）· **0.758 ms**（3200 sims, 8T） | 比舊版 Python（`530 ms`）快 **~835×** |
 | **AlphaZero `s1v4`**（同模擬預算對戰） | 800v800 **70.0%** · 1600v1600 **63.3%** | 對戰原生 C11 MCTS |

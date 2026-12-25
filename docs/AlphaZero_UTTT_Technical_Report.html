@@ -648,7 +648,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-7">
-  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 941–1014 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 946–1020 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
   <pre><code class="language-c">
     for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
         double alpha = -1e300, beta = 1e300;
@@ -692,6 +692,7 @@ pub struct SbaState {
             if (ps.timed_out) break;
             if (val &gt; bv) { bv = val; bm = moves[i]; }
             if (val &gt; root_alpha) root_alpha = val;
+            if (root_alpha &gt;= beta) break;
             if (time_limit_ms &gt; 0 &amp;&amp; pro_elapsed_ms(t0) &gt; time_limit_ms) {
                 ps.timed_out = 1;
                 break;
