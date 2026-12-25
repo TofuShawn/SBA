@@ -125,6 +125,7 @@ jobs:
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
               z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
+              z.write('bin/sba_tui.exe', 'bin/sba_tui.exe')
           print('packed: tracked start.bat + engines')
           PY
           else
@@ -182,6 +183,7 @@ jobs:
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
               z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
+              z.write('bin/sba_tui.exe', 'bin/sba_tui.exe')
           print('packed: generated start.bat + engines')
           PY
           fi
@@ -364,6 +366,7 @@ jobs:
               add_exec(tf, 'bin/sba_engine.so', 'bin/sba_engine.so')
               add_exec(tf, 'bin/sba_game.so', 'bin/sba_game.so')
               add_exec(tf, 'bin/sba_debug', 'bin/sba_debug')
+              add_exec(tf, 'bin/sba_tui', 'bin/sba_tui')
           PY
           gzip -9 -n "$TAR"
 

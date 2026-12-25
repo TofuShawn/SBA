@@ -78,7 +78,9 @@ analysis panel, and three play modes.
   `numpy>=2.5.5` require `>=3.12`).
 - Runtime deps (`requirements.txt`): `pyside6-essentials>=6.12,<7` (desktop —
   no `pyside6-addons`/QtWebEngine; the win-rate chart is self-drawn),
-  `textual>=8.2.8,<9` (terminal), `rich>=15,<16`.
+  `rich>=15,<16` (CLI benchmark/training tables). The terminal UI (`--tui`) is
+  a standalone zero-Python native Rust binary (`sba_tui`, built with
+  `ratatui` + `crossterm`).
 - Training / evaluation extras (`requirements-train.txt`): `numpy>=2.5.5,<3`,
   `safetensors>=0.8.0,<2` (AlphaZero weights / self-play record format).
 
@@ -99,11 +101,13 @@ the native backend (since D65).
 
 **Optional — AlphaZero**: playing Ultimate AlphaZero and viewing UI policy
 priors run **without `torch`** via the Rust `sba_debug serve` worker (native
-Vulkan enabled by default, D76–D79) as long as
+Vulkan enabled by default with cross-vendor `VK_KHR_cooperative_matrix`
+supporting both AMD `wave64` and NVIDIA `wave32`, D76–D79) as long as
 `models/az_ultimate.safetensors` is present (training writes a single
 `.safetensors` file — D74). Prebuilt Windows/Linux release packages already
-bundle `bin/sba_debug[.exe]` (requires a Vulkan-capable driver); when building
-from source, run `cargo build --release -p sba-core --bin sba_debug` (add
+bundle `bin/sba_debug[.exe]` and `bin/sba_tui[.exe]` (requires a Vulkan-capable
+driver for AlphaZero); when building from source, run
+`cargo build --release -p sba-core --bin sba_debug` (add
 `--no-default-features --features cpu` on GPU-less hosts). `torch` is only
 needed to **train or evaluate** (`--train-az` / `--eval-az`) — runtime play and
 priors never import it (D94: the Python inference fallback retired); training
@@ -150,31 +154,35 @@ The desktop app uses the Endfield industrial console theme
 (`static/ikb.qss`); the menu page opens the Settings deck for the theme
 and the engine switches.
 
-### 2. Terminal UI (TUI)
+### 2. Terminal UI (Native Rust TUI)
 
 ```bash
-python sba.py --tui                 # Python Textual TUI
-cargo run --release -p sba-tui      # Native Rust TUI (src/sba-tui, in-process sba-engine)
+python sba.py --tui                 # Launches bin/sba_tui[.exe]
+cargo run --release -p sba-tui      # Direct zero-Python launch from source
 ```
 
-Both terminal front ends share `config.toml`, the same engines, and the same
-HUD/board layout (the native Rust TUI has zero Python overhead and auto-switches
-to ASCII borders on legacy Windows `conhost.exe`); good for SSH / headless boxes.
+The native Rust TUI (`src/sba-tui`, powered by `ratatui` + `crossterm`)
+replaces the retired Python Textual TUI. It links `sba-game` and `sba-engine`
+directly in-process, talks to `sba_debug serve` for Vulkan AlphaZero, shares
+`config.toml` and structured `logs/sba.jsonl` event logging (including
+`macro_win` / `macro_draw`, search latency, and inference telemetry) with the
+Qt desktop app, supports full keyboard + mouse controls (clickable menu, board,
+best-moves, and history), `B1`–`B9` sub-board badges, win-rate sparklines,
+`?` keybinding overlay, responsive narrow-terminal stacking, and automatic
+ASCII fallback on legacy Windows `conhost.exe`.
 
 CLI flags (identical for `python sba.py` and `python src/session/SBA.py`):
 
 | Flag | Description |
 | --- | --- |
 | `--qt` | Start the PySide6 desktop app (default) |
-| `--tui` | Start the Textual terminal app instead |
+| `--tui` | Launch the native Rust terminal app (`sba_tui`) |
 | `--debug` | Verbose backend logging |
 | `--self-test` | Run headless tests and exit |
 | `--bench [--ai-a A] [--ai-b B] [--games N] [--iters N] [--depth N] [--normal]` | Win-rate benchmark (default: MCTS family round-robin) |
 | `--build-tables` | Rebuild `data/tt_normal.bin` — the persisted perfect-play table for Normal mode (all 5,478 reachable positions) |
 | `--train-az` | Alias for `src/az/alphazero.py train` |
 | `--eval-az` | Alias for `src/az/alphazero.py eval` |
-| `--bench-tui` | Interactive benchmark dashboard (pick engines, live per-game scores) |
-| `--train-tui` | Interactive training dashboard (progress, loss/win-rate sparklines, milestone log) |
 
 ### 3. Self-test
 
@@ -243,20 +251,18 @@ temp directory** (the same path guard covers config saves).
 ## Architecture map
 
 ```
-      UI LAYER (pick one — three front ends, shared native backend)
-  +--------------------+  +--------------------+  +--------------------+
-  | src/ui/qtui.py [5a]|  | src/ui/tui.py [5b] |  | src/sba-tui/  [5c] |
-  | PySide6 desktop    |  | Textual terminal   |  | Native Rust TUI    |
-  +---------+----------+  +---------+----------+  +---------+----------+
-            |                       |
-            +-------------+---------+
-                          |
-      GLUE LAYER          v
-  +------------------------------------------------------+
-  | src/session/SBA.py  [4]                              |
-  | CLI entry · session state · bilingual strings        |
-  | --tui / --bench-tui / --train-tui / --train-az       |
-  +---------------------------+--------------------------+
+      UI LAYER (pick one — two front ends, shared native backend)
+  +------------------------+      +------------------------+
+  | src/ui/qtui.py   [5a]  |      | src/sba-tui/     [5b]  |
+  | PySide6 desktop app    |      | Native Rust TUI        |
+  +-----------+------------+      +-----------+------------+
+              |                               | (in-process Rust)
+      GLUE LAYER                              |
+  +-----------v-------------------------------+------------+
+  | src/session/SBA.py  [4]                                |
+  | CLI entry · session state · bilingual strings          |
+  | --qt / --tui / --bench / --train-az / --eval-az        |
+  +---------------------------+----------------------------+
                               |
       ENGINE LAYER            v
   +------------------------------------------------------+
@@ -447,7 +453,7 @@ All three share one playout policy: the plain win/block heuristic kernel
 ## Credits
 
 - [Qt for Python (PySide6)](https://github.com/qtproject/pyside-pyside-setup) — the desktop UI framework
-- [Textual](https://github.com/Textualize/textual) — the terminal UI framework
+- [Ratatui](https://github.com/ratatui/ratatui) + [Crossterm](https://github.com/crossterm-rs/crossterm) — the zero-Python native Rust terminal UI framework
 - [Rich](https://github.com/Textualize/rich) — CLI tables, progress bars and gauges
 - [PyTorch](https://github.com/pytorch/pytorch) — neural networks for the AlphaZero trainer
 - [NumPy](https://github.com/numpy/numpy) — tensor utilities in the AlphaZero trainer

@@ -34,13 +34,6 @@ impl BoardKind {
             Self::Normal => "Normal 3x3",
         }
     }
-
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Ultimate => Self::Normal,
-            Self::Normal => Self::Ultimate,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,8 +54,16 @@ impl PlayMode {
 
     pub fn next(self) -> Self {
         match self {
-            Self::PvC => Self::PvP,
+            Self::PvP => Self::PvC,
+            Self::PvC => Self::CvC,
+            Self::CvC => Self::PvP,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
             Self::PvP => Self::CvC,
+            Self::PvC => Self::PvP,
             Self::CvC => Self::PvC,
         }
     }
@@ -352,6 +353,7 @@ pub struct AppState {
     pub gen: u64,
     pub game_id: u64,
     pub game_started: Option<Instant>,
+    pub show_help: bool,
     pub status_line: String,
     pub status_is_error: bool,
     pub last_move_note: String,
@@ -399,7 +401,10 @@ impl AppState {
             gen: 1,
             game_id: 0,
             game_started: None,
-            status_line: String::from("方向鍵 / WASD 移動，Enter 開始對局，S 儲存 config.toml"),
+            show_help: false,
+            status_line: String::from(
+                "方向鍵 / WASD 移動，Enter 開始對局，Shift+S 儲存 config.toml",
+            ),
             status_is_error: false,
             last_move_note: String::new(),
         }

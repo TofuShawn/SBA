@@ -16,9 +16,9 @@ mod theme;
 mod ui;
 mod worker;
 
-use crate::state::{AppState, MovePos, PlayMode, RewindMode, Screen};
+use crate::state::{AppState, BoardKind, GameSnapshot, MovePos, PlayMode, RewindMode, Screen};
 use crate::ui::menu::{visible_fields, MenuField};
-use crate::ui::GameHitboxes;
+use crate::ui::{GameHitboxes, MenuHitAction, MenuHitboxes, UiHitboxes};
 use crate::worker::{WorkerReq, WorkerResp};
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -90,7 +90,7 @@ fn run_app(
     let (tx_req, rx_resp, worker_handle) = worker::spawn_worker();
     let _ = tx_req.send(WorkerReq::ProbeAz);
 
-    let mut last_hitboxes: Option<GameHitboxes> = None;
+    let mut last_hitboxes: Option<UiHitboxes> = None;
     let mut prev_screen = app.screen;
 
     loop {
@@ -108,7 +108,7 @@ fn run_app(
 
         // 3. Render current frame
         terminal.draw(|frame| {
-            last_hitboxes = ui::draw(frame, &app);
+            last_hitboxes = Some(ui::draw(frame, &app));
         })?;
 
         // 4. Poll terminal input (30 ms cadence keeps UI responsive while AI thinks)
@@ -119,9 +119,15 @@ fn run_app(
                         break;
                     }
                 }
-                Event::Mouse(me) if app.screen == Screen::Game => {
-                    handle_mouse(&mut app, &tx_req, me, last_hitboxes.clone());
-                }
+                Event::Mouse(me) => match last_hitboxes.clone() {
+                    Some(UiHitboxes::Menu(mh)) if app.screen == Screen::Menu => {
+                        handle_menu_mouse(&mut app, &tx_req, me, mh);
+                    }
+                    Some(UiHitboxes::Game(gh)) if app.screen == Screen::Game => {
+                        handle_mouse(&mut app, &tx_req, me, Some(gh));
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -333,22 +339,32 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
     let eng_len = app.engine_list().len();
     match field {
         MenuField::BoardKind => {
-            app.board_kind = app.board_kind.toggle();
-            let new_len = app.engine_list().len();
-            app.x_engine_idx %= new_len;
-            app.o_engine_idx %= new_len;
+            // Visual order: left = Normal 3x3, right = Ultimate 9x9
+            let next = if delta < 0 {
+                BoardKind::Normal
+            } else {
+                BoardKind::Ultimate
+            };
+            if app.board_kind != next {
+                app.board_kind = next;
+                let new_len = app.engine_list().len();
+                app.x_engine_idx %= new_len;
+                app.o_engine_idx %= new_len;
+            }
         }
         MenuField::PlayMode => {
+            // Visual order: PvP -> PvC -> CvC (Left moves left, Right moves right)
             app.play_mode = if delta >= 0 {
                 app.play_mode.next()
             } else {
-                app.play_mode.next().next()
+                app.play_mode.prev()
             };
             let new_count = visible_fields(app).len();
             app.menu_cursor = app.menu_cursor.min(new_count.saturating_sub(1));
         }
         MenuField::HumanSide => {
-            app.human_is_x = !app.human_is_x;
+            // Visual order: left = Human X (true), right = Computer X / Human O (false)
+            app.human_is_x = delta < 0;
         }
         MenuField::OpponentEngine => {
             let slot = if app.human_is_x {
@@ -425,7 +441,19 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
 }
 
 fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent) -> bool {
+    if app.show_help {
+        if matches!(
+            key.code,
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Char('Q')
+        ) {
+            app.show_help = false;
+        }
+        return false;
+    }
     match key.code {
+        KeyCode::Char('?') => {
+            app.show_help = !app.show_help;
+        }
         KeyCode::Char('q') | KeyCode::Char('Q') => return true,
         KeyCode::Esc => {
             app.screen = Screen::Menu;
@@ -522,18 +550,168 @@ fn rect_hit(r: ratatui::layout::Rect, x: u16, y: u16) -> bool {
     x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
 }
 
+fn handle_menu_mouse(
+    app: &mut AppState,
+    tx_req: &Sender<WorkerReq>,
+    me: MouseEvent,
+    mh: MenuHitboxes,
+) {
+    let fields = visible_fields(app);
+    let count = fields.len();
+    match me.kind {
+        MouseEventKind::ScrollUp => {
+            app.menu_cursor = (app.menu_cursor + count - 1) % count;
+            return;
+        }
+        MouseEventKind::ScrollDown => {
+            app.menu_cursor = (app.menu_cursor + 1) % count;
+            return;
+        }
+        MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Down(MouseButton::Right) => {}
+        _ => return,
+    }
+    let delta = if matches!(me.kind, MouseEventKind::Down(MouseButton::Right)) {
+        -1isize
+    } else {
+        1isize
+    };
+    let (x, y) = (me.column, me.row);
+
+    // 1. Check exact sub-control hitboxes (radio options, sliders, < / > arrows, Start / Save)
+    for (rect, field, action) in mh.actions {
+        if rect_hit(rect, x, y) {
+            if let Some(idx) = fields.iter().position(|&f| f == field) {
+                app.menu_cursor = idx;
+            }
+            match action {
+                MenuHitAction::SetBoardKind(k) => {
+                    if app.board_kind != k {
+                        app.board_kind = k;
+                        let new_len = app.engine_list().len();
+                        app.x_engine_idx %= new_len;
+                        app.o_engine_idx %= new_len;
+                    }
+                }
+                MenuHitAction::SetPlayMode(m) => {
+                    app.play_mode = m;
+                    let new_count = visible_fields(app).len();
+                    app.menu_cursor = app.menu_cursor.min(new_count.saturating_sub(1));
+                }
+                MenuHitAction::SetHumanSide(is_x) => {
+                    app.human_is_x = is_x;
+                }
+                MenuHitAction::AdjustField(f, d) => {
+                    adjust_menu_field(app, f, d);
+                }
+                MenuHitAction::SetSliderFrac(f, frac) => match f {
+                    MenuField::MctsBudget => {
+                        let idx = (frac.clamp(0.0, 1.0) * (BUDGET_PRESETS.len() - 1) as f64).round()
+                            as usize;
+                        app.cfg.session.mcts_budget = BUDGET_PRESETS[idx];
+                    }
+                    MenuField::MinimaxDepth => {
+                        app.cfg.session.minimax_depth =
+                            (1.0 + frac.clamp(0.0, 1.0) * 7.0).round() as i32;
+                    }
+                    MenuField::CvcSpeed => {
+                        let steps = (frac.clamp(0.0, 1.0) * 9.0).round() as u64;
+                        app.cvc_delay_ms = 100 + steps * 100;
+                    }
+                    _ => {}
+                },
+                MenuHitAction::StartGame => start_game(app, tx_req),
+                MenuHitAction::SaveConfig => match app.cfg.save_to(&app.cfg_path) {
+                    Ok(()) => {
+                        app.status_is_error = false;
+                        app.status_line = format!("已儲存設定至 {}", app.cfg_path.display());
+                    }
+                    Err(e) => {
+                        app.status_is_error = true;
+                        app.status_line = format!("儲存失敗：{e}");
+                    }
+                },
+            }
+            return;
+        }
+    }
+
+    // 2. Fallback: clicking anywhere else on a row selects & cycles it
+    for (rect, field) in mh.rows {
+        if rect_hit(rect, x, y) {
+            if let Some(idx) = fields.iter().position(|&f| f == field) {
+                app.menu_cursor = idx;
+            }
+            if field == MenuField::StartGame {
+                start_game(app, tx_req);
+            } else if matches!(field, MenuField::BoardKind | MenuField::HumanSide) {
+                let d = match field {
+                    MenuField::BoardKind => {
+                        if app.board_kind == BoardKind::Normal {
+                            1
+                        } else {
+                            -1
+                        }
+                    }
+                    MenuField::HumanSide => {
+                        if app.human_is_x {
+                            1
+                        } else {
+                            -1
+                        }
+                    }
+                    _ => delta,
+                };
+                adjust_menu_field(app, field, d);
+            } else {
+                adjust_menu_field(app, field, delta);
+            }
+            return;
+        }
+    }
+}
+
 fn handle_mouse(
     app: &mut AppState,
     tx_req: &Sender<WorkerReq>,
     me: MouseEvent,
     hitboxes: Option<GameHitboxes>,
 ) {
-    if let MouseEventKind::Down(MouseButton::Left) = me.kind {
-        let Some(hb) = hitboxes else { return };
-        let (x, y) = (me.column, me.row);
+    if app.show_help {
+        if matches!(me.kind, MouseEventKind::Down(_)) {
+            app.show_help = false;
+        }
+        return;
+    }
+    let Some(hb) = hitboxes else { return };
+    let (x, y) = (me.column, me.row);
 
+    // Mouse wheel over History sidebar steps backward/forward through history
+    if matches!(
+        me.kind,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+    ) && rect_hit(hb.history_area, x, y)
+    {
+        if matches!(me.kind, MouseEventKind::ScrollUp) {
+            app.step_history(app.step_idx.saturating_sub(1));
+        } else {
+            app.step_history(app.step_idx + 1);
+        }
+        trigger_analysis(app, tx_req);
+        return;
+    }
+
+    if let MouseEventKind::Down(MouseButton::Left) = me.kind {
         if rect_hit(hb.btn_new, x, y) || hb.btn_again.is_some_and(|r| rect_hit(r, x, y)) {
             start_game(app, tx_req);
+            return;
+        }
+        if rect_hit(hb.btn_theme, x, y) {
+            app.theme = app.theme.next();
+            app.cfg.session.theme = app.theme.as_str().to_string();
+            return;
+        }
+        if rect_hit(hb.btn_help, x, y) {
+            app.show_help = !app.show_help;
             return;
         }
         if rect_hit(hb.btn_menu, x, y) {
@@ -551,13 +729,19 @@ fn handle_mouse(
             return;
         }
         if hb.btn_pause.is_some_and(|r| rect_hit(r, x, y)) {
-            app.cvc_paused = !app.cvc_paused;
-            app.status_is_error = false;
-            app.status_line = if app.cvc_paused {
-                String::from("CvC 已暫停 (按 P 繼續)")
-            } else {
-                String::from("CvC 繼續對弈")
-            };
+            if app.play_mode == PlayMode::CvC {
+                app.cvc_paused = !app.cvc_paused;
+                app.status_is_error = false;
+                app.status_line = if app.cvc_paused {
+                    String::from("CvC 已暫停 (按 P 繼續)")
+                } else {
+                    String::from("CvC 繼續對弈")
+                };
+            } else if app.play_mode == PlayMode::PvC && app.history_paused {
+                app.history_paused = false;
+                app.status_is_error = false;
+                app.status_line = String::from("已恢復 AI 自動行棋");
+            }
             return;
         }
         if rect_hit(hb.btn_forward, x, y) {
@@ -576,6 +760,13 @@ fn handle_mouse(
                 return;
             }
         }
+        for (rect, step) in hb.history_rows {
+            if rect_hit(rect, x, y) {
+                app.step_history(step);
+                trigger_analysis(app, tx_req);
+                return;
+            }
+        }
         if hb.cvc_speed_minus.is_some_and(|r| rect_hit(r, x, y)) {
             app.cvc_delay_ms = app.cvc_delay_ms.saturating_sub(100).max(100);
             return;
@@ -587,6 +778,16 @@ fn handle_mouse(
         if hb.cvc_auto_toggle.is_some_and(|r| rect_hit(r, x, y)) {
             app.cvc_auto = !app.cvc_auto;
             return;
+        }
+        // Clicking a sealed (won/drawn) Ultimate micro-board toggles reveal (matches Textual/Qt)
+        if let Some(m) = hb.board.hit_macro(x, y) {
+            if let GameSnapshot::Ultimate(u) = app.current_snapshot() {
+                let (_, macros, _, _) = u.to_c_parts();
+                if macros[m] != 0 {
+                    app.revealed_macros[m] = !app.revealed_macros[m];
+                    return;
+                }
+            }
         }
         if let Some((r, c)) = hb.board.hit(x, y) {
             app.cursor_rc = (r, c);

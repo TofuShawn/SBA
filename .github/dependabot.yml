@@ -6,7 +6,7 @@ updates:
     schedule:
       interval: "weekly"
 
-  # runtime + train + dev manifests (requirements*.txt): PySide6, textual,
+  # runtime + train + dev manifests (requirements*.txt): PySide6, rich,
   # rich, numpy, safetensors, pytest, ruff. torch is not listed in them (CI
   # installs the CPU wheel from the PyTorch index) so dependabot cannot drag
   # the CUDA bundle in.

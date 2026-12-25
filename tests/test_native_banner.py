@@ -11,7 +11,6 @@ layer is whole, visible with the consequence when it is not) rather than the
 exact wording, so the message can be re-tuned without rewriting them.
 """
 
-import asyncio
 import contextlib
 import os
 
@@ -41,45 +40,6 @@ def broken_native(monkeypatch):
 def whole_native(monkeypatch):
     monkeypatch.setattr(rustbridge, "available", lambda: True)
     monkeypatch.setattr(native_lib, "available", lambda engine=False: True)
-
-
-def test_tui_banner_is_hidden_when_the_layer_is_whole(whole_native):
-    pytest.importorskip("textual")
-    from ui.tui import SBATUI
-
-    async def _run():
-        app = SBATUI()
-        async with app.run_test(size=(100, 40)) as pilot:
-            await pilot.pause()
-            banner = app.screen.query_one("#native-banner")
-            assert banner.display is False
-
-    asyncio.run(_run())
-
-
-def test_tui_banner_names_the_consequence_and_opens_the_full_text(broken_native):
-    """The strip is only useful if it says what stops working, and pressing
-    its key must reach the multi-line diagnosis (where the way out lives)."""
-    pytest.importorskip("textual")
-    from ui.tui import SBATUI
-
-    async def _run():
-        app = SBATUI()
-        async with app.run_test(size=(100, 40)) as pilot:
-            await pilot.pause()
-            banner = app.screen.query_one("#native-banner")
-            assert banner.display is True
-            text = str(banner.render())
-            assert "Ultimate mode" in text
-            assert "sba_game" in text
-
-            await pilot.press("n")
-            await pilot.pause()
-            notes = [str(n.message) for n in app._notifications]
-            # the notification carries the full diagnosis, not the summary
-            assert any("Looked for:" in n for n in notes), notes
-
-    asyncio.run(_run())
 
 
 def test_qt_banner_is_hidden_when_the_layer_is_whole(whole_native):
@@ -152,10 +112,9 @@ def native(monkeypatch):
 
 
 def _optional_ui_modules():
-    """Import UI modules that are installed in this environment (skipping Qt
-    when PySide6 is absent so TUI-only tests still run cleanly)."""
+    """Import UI modules that are installed in this environment."""
     mods = []
-    for name in ("ui.qtui", "ui.tui", "ui.tui_tools"):
+    for name in ("ui.qtui",):
         with contextlib.suppress(ImportError):
             mods.append(__import__(name, fromlist=["*"]))
     return mods
@@ -302,58 +261,3 @@ def test_qt_pvp_never_refuses_an_engine(az_missing, native, qt_probe):
 def test_qt_working_engine_reaches_the_board(az_ok, native, qt_probe):
     native(game=True, engine=True)
     assert qt_probe.run("ultimate", "pvc", "Minimax", "AlphaZero") == ["started"]
-
-
-# -- the same matrix in the terminal UI -------------------------------------
-
-
-def _tui_start(monkeypatch, game_type, mode, ai_o, first="human"):
-    """Drive MenuScreen._start_game and report what the app did."""
-    pytest.importorskip("textual")
-    from textual.widgets import RadioButton, RadioSet, Select
-
-    from ui.tui import SBATUI
-
-    async def _run():
-        app = SBATUI()
-        async with app.run_test(size=(110, 44)) as pilot:
-            await pilot.pause()
-            screen = app.screen
-            if game_type == "ultimate":
-                list(screen.query_one("#rs-type", RadioSet).query(RadioButton))[1].value = True
-                await pilot.pause()
-            if mode != "pvp":
-                idx = 1 if mode == "pvc" else 2
-                list(screen.query_one("#rs-mode", RadioSet).query(RadioButton))[idx].value = True
-                await pilot.pause()
-            if first == "computer":
-                list(screen.query_one("#rs-first", RadioSet).query(RadioButton))[1].value = True
-                await pilot.pause()
-            screen.query_one("#sel-ai-o", Select).value = ai_o
-            await pilot.pause()
-            screen._start_game()
-            await pilot.pause()
-            notes = [str(n.message) for n in app._notifications]
-            return app.screen.__class__.__name__, notes
-
-    return asyncio.run(_run())
-
-
-def test_tui_refuses_alphazero_and_stays_on_the_menu(az_missing, native):
-    native(game=True, engine=True)
-    screen, notes = _tui_start(None, "ultimate", "pvc", "AlphaZero")
-    assert screen == "MenuScreen"
-    assert any("AlphaZero" in n for n in notes), notes
-
-
-def test_tui_refuses_a_normal_engine_that_needs_the_c_core(native, az_ok):
-    native(game=True, engine=False)
-    screen, notes = _tui_start(None, "normal", "pvc", "Minimax")
-    assert screen == "MenuScreen"
-    assert any("sba_engine" in n for n in notes), notes
-
-
-def test_tui_still_starts_a_working_combination(az_ok, native):
-    native(game=True, engine=True)
-    screen, _ = _tui_start(None, "normal", "pvc", "Basic")
-    assert screen == "GameScreen"

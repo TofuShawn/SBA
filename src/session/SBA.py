@@ -23,6 +23,7 @@ Maintenance notes:
 import logging
 import os
 import random
+import subprocess
 import sys
 
 # direct `python src/session/SBA.py` invocation: put src/ (the package root)
@@ -972,21 +973,25 @@ def main(argv=None):
 
         sys.exit(alphazero.main(["eval"] + [a for a in args if a != "--eval-az"]))
     if "--tui" in args:
-        try:
-            from ui import tui
-        except ImportError as exc:
-            print(exc)
-            sys.exit(1)
+        from az import rustselfplay
 
-        sys.exit(tui.main())
-    if "--bench-tui" in args:
-        from ui import tui_tools
-
-        sys.exit(tui_tools.run_bench(args))
-    if "--train-tui" in args:
-        from ui import tui_tools
-
-        sys.exit(tui_tools.run_train(args))
+        exe = rustselfplay.find_exe(name="sba_tui", root=ROOT)
+        if exe is None:
+            print(
+                "Native Rust TUI (sba_tui) is not built.\n"
+                "Build it with: python dev.py build  (or: cargo build --release -p sba-tui)",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        forwarded = [a for a in args if a != "--tui"]
+        sys.exit(subprocess.run([exe, *forwarded], cwd=ROOT).returncode)
+    if "--bench-tui" in args or "--train-tui" in args:
+        replacement = "--bench" if "--bench-tui" in args else "--train-az"
+        print(
+            f"The Python Textual TUI dashboards have been retired; use `python sba.py {replacement}` instead.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if "--bench" in args:
         game_type = "normal" if "--normal" in args else "ultimate"
         # Ultimate needs both libraries before the first position exists. On

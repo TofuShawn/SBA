@@ -7,12 +7,35 @@
 //! and prominent `[ 開始遊戲 ]` button.
 
 use crate::state::{AppState, BoardKind, PlayMode};
-use crate::theme::Palette;
+use crate::theme::{use_unicode_box, Palette};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+
+#[derive(Clone, Debug)]
+pub enum MenuHitAction {
+    SetBoardKind(BoardKind),
+    SetPlayMode(PlayMode),
+    SetHumanSide(bool),
+    AdjustField(MenuField, isize),
+    SetSliderFrac(MenuField, f64),
+    StartGame,
+    SaveConfig,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MenuHitboxes {
+    pub rows: Vec<(Rect, MenuField)>,
+    pub actions: Vec<(Rect, MenuField, MenuHitAction)>,
+}
+
+fn display_width(s: &str) -> u16 {
+    s.chars()
+        .map(|c| if (c as u32) >= 0x1100 { 2 } else { 1 })
+        .sum()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuField {
@@ -71,6 +94,12 @@ fn pad_label(ptr: &str, label: &str, target_cols: usize) -> String {
 }
 
 fn radio_line(options: &[(&str, bool)], pal: Palette) -> Vec<Span<'static>> {
+    let unicode = use_unicode_box();
+    let (on_glyph, off_glyph) = if unicode {
+        ("●", "○")
+    } else {
+        ("(o)", "( )")
+    };
     let mut out = Vec::new();
     for (idx, &(lbl, active)) in options.iter().enumerate() {
         if idx > 0 {
@@ -78,12 +107,12 @@ fn radio_line(options: &[(&str, bool)], pal: Palette) -> Vec<Span<'static>> {
         }
         if active {
             out.push(Span::styled(
-                format!("(o) {lbl}"),
+                format!("{on_glyph} {lbl}"),
                 Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
             ));
         } else {
             out.push(Span::styled(
-                format!("( ) {lbl}"),
+                format!("{off_glyph} {lbl}"),
                 Style::default().fg(pal.muted),
             ));
         }
@@ -92,23 +121,29 @@ fn radio_line(options: &[(&str, bool)], pal: Palette) -> Vec<Span<'static>> {
 }
 
 fn slider_bar(frac: f64, width: usize) -> String {
+    let unicode = use_unicode_box();
+    let (fill, knob, empty) = if unicode {
+        ('━', '●', '─')
+    } else {
+        ('=', 'O', '-')
+    };
     let pos = (frac.clamp(0.0, 1.0) * (width.saturating_sub(1)) as f64).round() as usize;
-    let mut s = String::with_capacity(width);
+    let mut s = String::with_capacity(width * 3);
     for i in 0..width {
         if i == pos {
-            s.push('O');
+            s.push(knob);
         } else if i < pos {
-            s.push('=');
+            s.push(fill);
         } else {
-            s.push('-');
+            s.push(empty);
         }
     }
     s
 }
 
-pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
-    // Center a max-76-column column just like `tui.py` (`#menu-form { max-width: 72 }`)
-    let target_w = area.width.min(76);
+pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) -> MenuHitboxes {
+    // Center a max-78-column industrial card
+    let target_w = area.width.min(78);
     let pad_x = area.width.saturating_sub(target_w) / 2;
     let centered = Rect::new(area.x + pad_x, area.y, target_w, area.height);
 
@@ -124,28 +159,28 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
     // Header
     let nn_line = match (&app.az_info, &app.az_error) {
         (Some(info), _) => Line::from(vec![
-            Span::styled("AlphaZero 神經網路: ", Style::default().fg(pal.muted)),
+            Span::styled("// AlphaZero: ", Style::default().fg(pal.muted)),
             Span::styled(
                 info.short_label(),
                 Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
             ),
         ]),
         (None, Some(err)) => Line::from(Span::styled(
-            format!("AlphaZero 離線 ({err})"),
+            format!("// AlphaZero 離線 ({err})"),
             Style::default().fg(pal.muted),
         )),
         (None, None) => Line::from(Span::styled(
-            "正在探測 sba_debug Vulkan 推論...",
+            "// 正在探測 sba_debug Vulkan 推論...",
             Style::default().fg(pal.muted),
         )),
     };
     let hero = Paragraph::new(vec![
         Line::from(Span::styled(
-            "Ultimate Tic Tac Toe - Basically Awful (SBA)",
+            "// SBA · ULTIMATE TIC-TAC-TOE",
             Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            "終極井字棋 | 原生 Rust 終端介面",
+            "終極井字棋 · 原生 Rust 終端介面 (零 Python / 支援滑鼠與鍵盤)",
             Style::default().fg(pal.muted),
         )),
         nn_line,
@@ -157,10 +192,21 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
     let fields = visible_fields(app);
     let cursor = app.menu_cursor.min(fields.len().saturating_sub(1));
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(fields.len() + 2);
+    let form_block = pal.panel_block(" // 遊戲設定 (點擊或方向鍵調整) ", false);
+    let form_inner = form_block.inner(outer[1]);
+    let mut hitboxes = MenuHitboxes::default();
 
     for (idx, &field) in fields.iter().enumerate() {
         let selected = idx == cursor;
-        let ptr = if selected { "> " } else { "  " };
+        let ptr = if selected {
+            if use_unicode_box() {
+                "▸ "
+            } else {
+                "> "
+            }
+        } else {
+            "  "
+        };
         let label_st = if selected {
             Style::default()
                 .fg(pal.accent_ink)
@@ -171,9 +217,15 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
         };
         let mut row: Vec<Span<'static>> = Vec::new();
 
+        let row_y = form_inner.y + lines.len() as u16;
+        let row_visible = row_y < form_inner.y + form_inner.height;
+        // Value column starts after 2-col pointer + 14-col label + 2-col gap = 18 cols
+        let val_x = form_inner.x + 18;
+
         match field {
             MenuField::StartGame => {
                 lines.push(Line::raw(""));
+                let btn_y = form_inner.y + lines.len() as u16;
                 let btn_st = if selected {
                     Style::default()
                         .fg(pal.accent_ink)
@@ -182,41 +234,93 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 } else {
                     Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
                 };
-                row.push(Span::styled("  [ 開始遊戲  Enter ]", btn_st));
+                let start_lbl = "  [ ▸ 開始遊戲  Enter ]";
+                let save_lbl = "   [ 儲存設定 Shift+S ]";
+                row.push(Span::styled(start_lbl, btn_st));
+                row.push(Span::styled(save_lbl, Style::default().fg(pal.muted)));
+                if btn_y < form_inner.y + form_inner.height {
+                    let sw = display_width(start_lbl);
+                    let svw = display_width(save_lbl);
+                    hitboxes.actions.push((
+                        Rect::new(form_inner.x, btn_y, sw, 1),
+                        field,
+                        MenuHitAction::StartGame,
+                    ));
+                    hitboxes.actions.push((
+                        Rect::new(form_inner.x + sw, btn_y, svw, 1),
+                        field,
+                        MenuHitAction::SaveConfig,
+                    ));
+                }
             }
             MenuField::BoardKind => {
                 row.push(Span::styled(pad_label(ptr, "遊戲類型", 14), label_st));
                 row.push(Span::raw("  "));
-                row.extend(radio_line(
-                    &[
-                        ("Normal 3x3", app.board_kind == BoardKind::Normal),
-                        ("Ultimate 9x9", app.board_kind == BoardKind::Ultimate),
-                    ],
-                    pal,
-                ));
+                let opts = [
+                    ("Normal 3x3", app.board_kind == BoardKind::Normal),
+                    ("Ultimate 9x9", app.board_kind == BoardKind::Ultimate),
+                ];
+                row.extend(radio_line(&opts, pal));
+                if row_visible {
+                    let w0 = display_width("● Normal 3x3") + 2;
+                    let w1 = display_width("● Ultimate 9x9") + 2;
+                    hitboxes.actions.push((
+                        Rect::new(val_x, row_y, w0, 1),
+                        field,
+                        MenuHitAction::SetBoardKind(BoardKind::Normal),
+                    ));
+                    hitboxes.actions.push((
+                        Rect::new(val_x + w0 + 1, row_y, w1, 1),
+                        field,
+                        MenuHitAction::SetBoardKind(BoardKind::Ultimate),
+                    ));
+                }
             }
             MenuField::PlayMode => {
                 row.push(Span::styled(pad_label(ptr, "模式", 14), label_st));
                 row.push(Span::raw("  "));
-                row.extend(radio_line(
-                    &[
-                        ("PvP", app.play_mode == PlayMode::PvP),
-                        ("PvC", app.play_mode == PlayMode::PvC),
-                        ("CvC", app.play_mode == PlayMode::CvC),
-                    ],
-                    pal,
-                ));
+                let opts = [
+                    ("PvP", app.play_mode == PlayMode::PvP),
+                    ("PvC", app.play_mode == PlayMode::PvC),
+                    ("CvC", app.play_mode == PlayMode::CvC),
+                ];
+                row.extend(radio_line(&opts, pal));
+                if row_visible {
+                    let modes = [PlayMode::PvP, PlayMode::PvC, PlayMode::CvC];
+                    let mut x = val_x;
+                    for (i, &m) in modes.iter().enumerate() {
+                        let w = display_width(opts[i].0) + 3;
+                        hitboxes.actions.push((
+                            Rect::new(x, row_y, w, 1),
+                            field,
+                            MenuHitAction::SetPlayMode(m),
+                        ));
+                        x += w + 2;
+                    }
+                }
             }
             MenuField::HumanSide => {
                 row.push(Span::styled(pad_label(ptr, "先手", 14), label_st));
                 row.push(Span::raw("  "));
-                row.extend(radio_line(
-                    &[
-                        ("你先手 - X", app.human_is_x),
-                        ("電腦先手 - O", !app.human_is_x),
-                    ],
-                    pal,
-                ));
+                let opts = [
+                    ("你先手 - X", app.human_is_x),
+                    ("電腦先手 - O", !app.human_is_x),
+                ];
+                row.extend(radio_line(&opts, pal));
+                if row_visible {
+                    let w0 = display_width("● 你先手 - X") + 2;
+                    let w1 = display_width("● 電腦先手 - O") + 2;
+                    hitboxes.actions.push((
+                        Rect::new(val_x, row_y, w0, 1),
+                        field,
+                        MenuHitAction::SetHumanSide(true),
+                    ));
+                    hitboxes.actions.push((
+                        Rect::new(val_x + w0 + 1, row_y, w1, 1),
+                        field,
+                        MenuHitAction::SetHumanSide(false),
+                    ));
+                }
             }
             MenuField::OpponentEngine => {
                 let (lbl, side) = if app.human_is_x {
@@ -224,29 +328,71 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 } else {
                     ("電腦 (X) 引擎", 0u8)
                 };
+                let eng = app.engine_name_for_side(side);
                 row.push(Span::styled(pad_label(ptr, lbl, 14), label_st));
                 row.push(Span::styled(
-                    format!("  < {} >", app.engine_name_for_side(side)),
+                    format!("  < {eng} >"),
                     Style::default().fg(pal.ink),
                 ));
+                if row_visible {
+                    let ew = display_width(eng);
+                    hitboxes.actions.push((
+                        Rect::new(val_x, row_y, 3, 1),
+                        field,
+                        MenuHitAction::AdjustField(field, -1),
+                    ));
+                    hitboxes.actions.push((
+                        Rect::new(val_x + 3 + ew, row_y, 4, 1),
+                        field,
+                        MenuHitAction::AdjustField(field, 1),
+                    ));
+                }
             }
             MenuField::XEngine => {
+                let eng = app.engine_name_for_side(0);
                 row.push(Span::styled(pad_label(ptr, "玩家 X 引擎", 14), label_st));
                 row.push(Span::styled(
-                    format!("  < {} >", app.engine_name_for_side(0)),
+                    format!("  < {eng} >"),
                     Style::default()
                         .fg(pal.x_color)
                         .add_modifier(Modifier::BOLD),
                 ));
+                if row_visible {
+                    let ew = display_width(eng);
+                    hitboxes.actions.push((
+                        Rect::new(val_x, row_y, 3, 1),
+                        field,
+                        MenuHitAction::AdjustField(field, -1),
+                    ));
+                    hitboxes.actions.push((
+                        Rect::new(val_x + 3 + ew, row_y, 4, 1),
+                        field,
+                        MenuHitAction::AdjustField(field, 1),
+                    ));
+                }
             }
             MenuField::OEngine => {
+                let eng = app.engine_name_for_side(1);
                 row.push(Span::styled(pad_label(ptr, "玩家 O 引擎", 14), label_st));
                 row.push(Span::styled(
-                    format!("  < {} >", app.engine_name_for_side(1)),
+                    format!("  < {eng} >"),
                     Style::default()
                         .fg(pal.o_color)
                         .add_modifier(Modifier::BOLD),
                 ));
+                if row_visible {
+                    let ew = display_width(eng);
+                    hitboxes.actions.push((
+                        Rect::new(val_x, row_y, 3, 1),
+                        field,
+                        MenuHitAction::AdjustField(field, -1),
+                    ));
+                    hitboxes.actions.push((
+                        Rect::new(val_x + 3 + ew, row_y, 4, 1),
+                        field,
+                        MenuHitAction::AdjustField(field, 1),
+                    ));
+                }
             }
             MenuField::MctsBudget => {
                 let frac = (app.cfg.session.mcts_budget as f64 - 100.0) / 6300.0;
@@ -259,6 +405,15 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                     ),
                     Style::default().fg(pal.ink),
                 ));
+                if row_visible {
+                    for col in 0..18u16 {
+                        hitboxes.actions.push((
+                            Rect::new(val_x + 1 + col, row_y, 1, 1),
+                            field,
+                            MenuHitAction::SetSliderFrac(field, col as f64 / 17.0),
+                        ));
+                    }
+                }
             }
             MenuField::MinimaxDepth => {
                 let frac = (app.cfg.session.minimax_depth as f64 - 1.0) / 7.0;
@@ -271,6 +426,15 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                     ),
                     Style::default().fg(pal.ink),
                 ));
+                if row_visible {
+                    for col in 0..18u16 {
+                        hitboxes.actions.push((
+                            Rect::new(val_x + 1 + col, row_y, 1, 1),
+                            field,
+                            MenuHitAction::SetSliderFrac(field, col as f64 / 17.0),
+                        ));
+                    }
+                }
             }
             MenuField::CvcSpeed => {
                 let ms = app.cvc_delay_ms.clamp(100, 1000);
@@ -280,6 +444,15 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                     format!("  [{}] {:.1}s", slider_bar(frac, 18), ms as f64 / 1000.0),
                     Style::default().fg(pal.ink),
                 ));
+                if row_visible {
+                    for col in 0..18u16 {
+                        hitboxes.actions.push((
+                            Rect::new(val_x + 1 + col, row_y, 1, 1),
+                            field,
+                            MenuHitAction::SetSliderFrac(field, col as f64 / 17.0),
+                        ));
+                    }
+                }
             }
             MenuField::CvcAuto => {
                 row.push(Span::styled(pad_label(ptr, "自動進行", 14), label_st));
@@ -339,10 +512,16 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
                 ));
             }
         }
+        let row_y = form_inner.y + lines.len() as u16;
+        if row_y < form_inner.y + form_inner.height {
+            hitboxes
+                .rows
+                .push((Rect::new(form_inner.x, row_y, form_inner.width, 1), field));
+        }
         lines.push(Line::from(row));
     }
 
-    let form = Paragraph::new(lines).block(pal.panel_block(" 遊戲設定 ", false));
+    let form = Paragraph::new(lines).block(form_block);
     frame.render_widget(form, outer[1]);
 
     let status_st = if app.status_is_error {
@@ -353,10 +532,11 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
     let footer = Paragraph::new(vec![
         Line::from(Span::styled(&app.status_line, status_st)),
         Line::from(Span::styled(
-            "W/S 選擇 | A/D 調整 | Enter 開始 | Shift+S 儲存 config.toml | Q 離開",
+            "W/S 選擇 | A/D 或滑鼠點擊調整 | Enter 開始 | Shift+S 儲存 config.toml | Q 離開",
             Style::default().fg(pal.muted),
         )),
     ])
     .alignment(Alignment::Center);
     frame.render_widget(footer, outer[2]);
+    hitboxes
 }

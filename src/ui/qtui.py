@@ -1016,9 +1016,9 @@ def main(argv=None):
     )
     parser.add_argument("--train-az", action="store_true", help="alias for: alphazero.py train")
     parser.add_argument("--eval-az", action="store_true", help="alias for: alphazero.py eval")
-    parser.add_argument("--tui", action="store_true", help="start the Textual terminal app instead")
-    parser.add_argument("--bench-tui", action="store_true", help="interactive benchmark dashboard")
-    parser.add_argument("--train-tui", action="store_true", help="interactive training dashboard")
+    parser.add_argument(
+        "--tui", action="store_true", help="start the native Rust terminal app (sba_tui)"
+    )
     args = parser.parse_args(argv)
     if args.debug:
         log.setLevel(logging.DEBUG)

@@ -292,23 +292,23 @@ def test_bench_smoke_table(capsys):
 
 
 def test_main_routes_tui(monkeypatch):
-    """The unified entry forwards --tui to the terminal app without
-    touching the desktop stack (fake tui module, no QApplication)."""
+    """The unified entry forwards --tui to the native Rust sba_tui binary
+    without touching the desktop stack (no QApplication)."""
     import types
-    import sys as _sys
     import pytest
-    import ui
+    from az import rustselfplay
     from session import SBA
 
-    calls = []
-    stub = types.SimpleNamespace(main=lambda: calls.append("tui") or 0)
-    # the routing imports ui.tui (D61): stub both the module table and the
-    # package attribute so the fake wins whichever path the import takes
-    monkeypatch.setitem(_sys.modules, "ui.tui", stub)
-    monkeypatch.setattr(ui, "tui", stub, raising=False)
+    seen = []
+    monkeypatch.setattr(rustselfplay, "find_exe", lambda name="sba_tui", root=None: "/fake/sba_tui")
+    monkeypatch.setattr(
+        SBA.subprocess,
+        "run",
+        lambda cmd, cwd=None: seen.append((cmd, cwd)) or types.SimpleNamespace(returncode=0),
+    )
     with pytest.raises(SystemExit) as ei:
         SBA.main(["--tui"])
-    assert calls == ["tui"] and ei.value.code == 0
+    assert seen == [(["/fake/sba_tui"], SBA.ROOT)] and ei.value.code == 0
 
 
 def test_main_forwards_az_subcommands(monkeypatch):

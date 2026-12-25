@@ -36,6 +36,7 @@ CRATES = (
     ("sba_game", "sba_game"),
     ("sba-engine", "sba_engine"),
 )
+BINS = (("sba-tui", "sba_tui"),)
 
 
 def wsl_path(win_path):
@@ -57,7 +58,7 @@ def build_rust(fast=False):
     produced_dir = os.path.join(TARGET_DIR, profile_dir)
     if local_cargo:
         cmd = [local_cargo, "build", *profile_args, "--manifest-path", MANIFEST]
-        for pkg, _ in CRATES:
+        for pkg, _ in (*CRATES, *BINS):
             cmd += ["-p", pkg]
         print("building rust:", " ".join(cmd))
         r = subprocess.run(cmd, capture_output=True, text=True)
@@ -113,7 +114,7 @@ def build_rust(fast=False):
             "--manifest-path",
             wsl_path(MANIFEST),
         ]
-        for pkg, _ in CRATES:
+        for pkg, _ in (*CRATES, *BINS):
             cmd += ["-p", pkg]
         print("building rust:", cmd[1])
         r = subprocess.run(cmd, capture_output=True, text=True)
@@ -136,6 +137,17 @@ def build_rust(fast=False):
             print(f"cargo reported success but {produced} is missing", file=sys.stderr)
             return 1
         shutil.copyfile(produced, dest)
+        print(f"built: {dest} ({os.path.getsize(dest)} bytes)")
+    for _, stem in BINS:
+        suffix = ".exe" if target_windows else ""
+        produced = os.path.join(produced_dir, stem + suffix)
+        dest = os.path.join(BIN, stem + suffix)
+        if not os.path.isfile(produced):
+            print(f"cargo reported success but {produced} is missing", file=sys.stderr)
+            return 1
+        shutil.copyfile(produced, dest)
+        if not target_windows:
+            os.chmod(dest, 0o755)
         print(f"built: {dest} ({os.path.getsize(dest)} bytes)")
     return 0
 

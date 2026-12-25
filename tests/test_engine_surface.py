@@ -11,7 +11,6 @@ line, settings inference card + live measurement, post-move status line, TUI
 menu note).
 """
 
-import asyncio
 import json
 import os
 
@@ -346,55 +345,6 @@ def _whole_native(monkeypatch):
     monkeypatch.setattr(rustbridge, "available", lambda: True)
     monkeypatch.setattr(native, "available", lambda engine=False: True)
     monkeypatch.setattr(SBA, "alphazero_report", lambda gt: None)
-
-
-def test_tui_menu_names_the_native_nn_engine(monkeypatch):
-    pytest.importorskip("textual")
-    import ui.tui as tui_mod
-
-    _whole_native(monkeypatch)
-    monkeypatch.setattr(
-        tui_mod,
-        "alphazero_runtime",
-        lambda gt="ultimate": dict(_VULKAN_INFO),
-    )
-    monkeypatch.setattr(
-        tui_mod,
-        "alphazero_engine_label",
-        lambda gt="ultimate": _VULKAN_LABEL,
-    )
-    monkeypatch.setattr(
-        tui_mod, "alphazero_model_label", lambda gt="ultimate": "128ch×5 · b5289b4b"
-    )
-
-    async def _run():
-        app = tui_mod.SBATUI()
-        async with app.run_test(size=(110, 40)) as pilot:
-            await pilot.pause()
-            note = app.screen.query_one("#nn-engine")
-            assert note.display is True
-            text = str(note.render())
-            assert _VULKAN_LABEL in text
-            assert "128ch×5 · b5289b4b" in text
-
-    asyncio.run(_run())
-
-
-def test_tui_engine_note_hidden_without_native_worker(monkeypatch):
-    pytest.importorskip("textual")
-    import ui.tui as tui_mod
-
-    _whole_native(monkeypatch)
-    monkeypatch.setattr(tui_mod, "alphazero_runtime", lambda gt="ultimate": None)
-
-    async def _run():
-        app = tui_mod.SBATUI()
-        async with app.run_test(size=(110, 40)) as pilot:
-            await pilot.pause()
-            note = app.screen.query_one("#nn-engine")
-            assert note.display is False
-
-    asyncio.run(_run())
 
 
 # -- Engine Lab: analysis + profile op + page ----------------------------------

@@ -48,8 +48,9 @@
 - Python **3.12** —— CI 建置與測試使用的版本（訓練附加套件 `numpy>=2.5.5`
   需要 `>=3.12`）。
 - 執行期依賴（`requirements.txt`）：`pyside6-essentials>=6.12,<7`（桌面版；
-  不裝 `pyside6-addons`／QtWebEngine，勝率圖改為自繪）、`textual>=8.2.8,<9`
-  （終端機版）、`rich>=15,<16`。
+  不裝 `pyside6-addons`／QtWebEngine，勝率圖改為自繪）、`rich>=15,<16`
+  （CLI 對戰／訓練表格）。終端機版（`--tui`）改由零 Python 原生 Rust 執行檔
+  `sba_tui`（`ratatui` + `crossterm`）提供。
 - 訓練／評估附加套件（`requirements-train.txt`）：`numpy>=2.5.5,<3`、
   `safetensors>=0.8.0,<2`（AlphaZero 權重／自對弈記錄格式）。
 
@@ -68,10 +69,11 @@ pip install -r requirements-train.txt
 
 **選用 — AlphaZero**：只要備有 `models/az_ultimate.safetensors`（D74 起訓練僅輸出
 單一 `.safetensors` 權重），在終極模式對弈 AlphaZero 與顯示 UI 策略熱力圖皆可
-**免裝 `torch`** 直接透過 `sba_debug serve` 執行（預設啟用原生 Vulkan，
+**免裝 `torch`** 直接透過 `sba_debug serve` 執行（預設啟用原生 Vulkan，並透過
+`VK_KHR_cooperative_matrix` 同時支援 AMD `wave64` 與 NVIDIA `wave32`，
 D76–D79）。GitHub Releases 預建置的 Windows／Linux 發行包已內附
-`bin/sba_debug[.exe]`（執行需具備 Vulkan 驅動）；從原始碼建置請跑
-`cargo build --release -p sba-core --bin sba_debug`（無 GPU 環境請改加
+`bin/sba_debug[.exe]` 與 `bin/sba_tui[.exe]`（AlphaZero 執行需具備 Vulkan 驅動）；
+從原始碼建置請跑 `cargo build --release -p sba-core --bin sba_debug`（無 GPU 環境請改加
 `--no-default-features --features cpu`）。僅在需要**訓練／評估**
 （`--train-az`／`--eval-az`）時才需安裝 `torch`（D94 起 Python 推論後備已退役，
 對弈與熱力圖永不匯入 torch）；訓練同時需要 `requirements-train.txt` 的訓練附加套件
@@ -113,29 +115,32 @@ python src/session/SBA.py --qt
 桌面版使用 Endfield 工業 console 主題（`static/endfield.qss` + 原生繪製棋盤）或 IKB 皮膚
 （`static/ikb.qss`）；選單頁可進 Settings 切換佈景主題與調整引擎開關。
 
-### 2. 終端機版（TUI）
+### 2. 終端機版（原生 Rust TUI）
 
 ```bash
-python sba.py --tui                 # Python Textual 終端機版
-cargo run --release -p sba-tui      # 原生 Rust 終端機版（src/sba-tui，進程內直呼 sba-engine）
+python sba.py --tui                 # 啟動 bin/sba_tui[.exe]
+cargo run --release -p sba-tui      # 直接從原始碼啟動（零 Python）
 ```
 
-兩套終端機介面共用 `config.toml`、同一批引擎與對齊的 HUD／棋盤版面（原生 Rust TUI 免 Python 啟動開銷，並在傳統 Windows `conhost.exe` 自動切換 ASCII 框線）；適合 SSH／無 GUI 環境。
+原生 Rust 終端機介面（`src/sba-tui`，基於 `ratatui` + `crossterm`）正式取代已退役的
+Python Textual 終端版。進程內直接連結 `sba-game` 與 `sba-engine`、透過 `sba_debug serve`
+執行 Vulkan AlphaZero，並與 Qt 桌面版共用 `config.toml` 與結構化 `logs/sba.jsonl` 事件日誌
+（涵蓋 `macro_win`／`macro_draw` 小棋盤勝負、搜尋與推論耗時）。支援完整鍵盤＋滑鼠操作
+（選單／棋盤／最佳步／棋譜點擊）、`B1`–`B9` 小棋盤標號、勝率走勢 Sparkline、`?` 快捷鍵浮窗、
+窄終端自動上下排版，以及傳統 Windows `conhost.exe` 自動切換 ASCII 框線。
 
 CLI 參數（`python sba.py` 與 `python src/session/SBA.py` 同一組）：
 
 | 參數 | 說明 |
 | --- | --- |
 | `--qt` | 啟動 PySide6 桌面版（預設） |
-| `--tui` | 改啟動 Textual 終端機版 |
+| `--tui` | 啟動原生 Rust 終端機版（`sba_tui`） |
 | `--debug` | 後端詳細日誌 |
 | `--self-test` | 執行無頭測試後結束 |
 | `--bench [--ai-a A] [--ai-b B] [--games N] [--iters N] [--depth N] [--normal]` | 引擎勝率對戰測試（預設 MCTS 家族循環賽） |
 | `--build-tables` | 重建 `data/tt_normal.bin`——Normal 模式持久化完美解表（全部 5,478 個可達局面） |
 | `--train-az` | 等同執行 `src/az/alphazero.py train` |
 | `--eval-az` | 等同執行 `src/az/alphazero.py eval` |
-| `--bench-tui` | 互動對戰儀表板（選引擎、即時比分） |
-| `--train-tui` | 互動訓練儀表板（進度、loss／勝率曲線、里程碑日誌） |
 
 ### 3. 自測
 
@@ -198,20 +203,18 @@ LMR/killer/aspiration/eval 根排序、D4 對稱性、多執行緒 MCTS、UCT/RA
 ## 架構地圖
 
 ```
-      UI 層（三選一——三個前端、共用原生後端）
-  +--------------------+  +--------------------+  +--------------------+
-  | src/ui/qtui.py [5a]|  | src/ui/tui.py [5b] |  | src/sba-tui/  [5c] |
-  | PySide6 桌面版     |  | Textual 終端機版   |  | 原生 Rust 終端機版 |
-  +---------+----------+  +---------+----------+  +---------+----------+
-            |                       |
-            +-------------+---------+
-                          |
-      黏合層              v
-  +------------------------------------------------------+
-  | src/session/SBA.py  [4]                              |
-  | CLI 入口 · 會話狀態 · 雙語字串                       |
-  | --tui / --bench-tui / --train-tui / --train-az       |
-  +---------------------------+--------------------------+
+      UI 層（二選一——兩個前端、共用原生後端）
+  +------------------------+      +------------------------+
+  | src/ui/qtui.py   [5a]  |      | src/sba-tui/     [5b]  |
+  | PySide6 桌面版         |      | 原生 Rust 終端機版     |
+  +-----------+------------+      +-----------+------------+
+              |                               |（進程內直呼 Rust）
+      黏合層                                  |
+  +-----------v-------------------------------+------------+
+  | src/session/SBA.py  [4]                                |
+  | CLI 入口 · 會話狀態 · 雙語字串                         |
+  | --qt / --tui / --bench / --train-az / --eval-az        |
+  +---------------------------+----------------------------+
                               |
       引擎層                  v
   +------------------------------------------------------+
@@ -389,7 +392,7 @@ n = 20；95% 信賴區間約 ±22%——僅供排序參考。2026-11-15 於 C �
 ## 致謝
 
 - [Qt for Python (PySide6)](https://github.com/qtproject/pyside-pyside-setup) — 桌面版 UI 框架
-- [Textual](https://github.com/Textualize/textual) — 終端機版 UI 框架
+- [Ratatui](https://github.com/ratatui/ratatui) + [Crossterm](https://github.com/crossterm-rs/crossterm) — 零 Python 原生 Rust 終端機 UI 框架
 - [Rich](https://github.com/Textualize/rich) — CLI 表格、進度條與量測儀表
 - [PyTorch](https://github.com/pytorch/pytorch) — AlphaZero 的神經網路
 - [NumPy](https://github.com/numpy/numpy) — AlphaZero 訓練用的陣列工具

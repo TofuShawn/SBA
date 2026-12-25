@@ -22,18 +22,25 @@ pub const ASCII_BORDER: border::Set = border::Set {
     horizontal_bottom: "-",
 };
 
-/// Use Unicode box-drawing (`┌─┐│└┘`) on Unix and modern Windows terminals
-/// (`WT_SESSION` / `TERM_PROGRAM`), and fall back to pure ASCII (`+-|`) on
-/// legacy Windows `conhost.exe` where CJK locales treat box-drawing as double-width.
+/// Use Unicode box-drawing (`┌─┐│└┘`) by default on all modern terminals
+/// (including Windows Terminal launched directly or via Explorer, where
+/// `WT_SESSION` is not always inherited). Set `SBA_ASCII=1` (or `TERM=dumb`)
+/// to force pure ASCII (`+-|`) on legacy `conhost.exe`.
 pub fn use_unicode_box() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| {
-        if !cfg!(windows) {
-            return true;
+        if let Ok(v) = std::env::var("SBA_ASCII") {
+            let t = v.trim();
+            if t == "1" || t.eq_ignore_ascii_case("true") {
+                return false;
+            }
         }
-        std::env::var_os("WT_SESSION").is_some()
-            || std::env::var_os("TERM_PROGRAM").is_some()
-            || std::env::var_os("MSYSTEM").is_some()
+        if let Ok(term) = std::env::var("TERM") {
+            if term.eq_ignore_ascii_case("dumb") {
+                return false;
+            }
+        }
+        true
     })
 }
 

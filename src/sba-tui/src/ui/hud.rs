@@ -6,17 +6,19 @@
 //! Game Info, Best Moves (collapsed by default, click to toggle), History, and
 //! CvC Controls (only visible in CvC mode).
 
-use crate::state::{AppState, BoardKind, MovePos, PlayMode};
-use crate::theme::Palette;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use crate::state::{AppState, BoardKind, GameSnapshot, MovePos, PlayMode};
+use crate::theme::{use_unicode_box, Palette};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
 pub struct TopbarHitboxes {
     pub btn_new: Rect,
     pub btn_again: Option<Rect>,
+    pub btn_theme: Rect,
+    pub btn_help: Rect,
     pub btn_menu: Rect,
 }
 
@@ -29,6 +31,8 @@ pub struct CtrlbarHitboxes {
 pub struct SidebarHitboxes {
     pub assistant_toggle: Rect,
     pub assist_rows: Vec<(Rect, MovePos)>,
+    pub history_area: Rect,
+    pub history_rows: Vec<(Rect, usize)>,
     pub cvc_speed_minus: Option<Rect>,
     pub cvc_speed_plus: Option<Rect>,
     pub cvc_auto_toggle: Option<Rect>,
@@ -40,27 +44,17 @@ pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
     frame.render_widget(block, area);
 
     let show_again = app.current_snapshot().is_over();
-    let cols = if show_again {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Min(16),
-                Constraint::Length(10),
-                Constraint::Length(12),
-                Constraint::Length(8),
-            ])
-            .split(inner)
-    } else {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Min(16),
-                Constraint::Length(10),
-                Constraint::Length(0),
-                Constraint::Length(8),
-            ])
-            .split(inner)
-    };
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(14),
+            Constraint::Length(10),
+            Constraint::Length(if show_again { 12 } else { 0 }),
+            Constraint::Length(8),
+            Constraint::Length(5),
+            Constraint::Length(8),
+        ])
+        .split(inner);
 
     let title = match app.board_kind {
         BoardKind::Ultimate => "Ultimate Tic Tac Toe - 終極井字棋",
@@ -96,12 +90,16 @@ pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
     } else {
         None
     };
-    frame.render_widget(Paragraph::new(Span::styled(" [選單] ", btn_style)), cols[3]);
+    frame.render_widget(Paragraph::new(Span::styled(" [主題] ", btn_style)), cols[3]);
+    frame.render_widget(Paragraph::new(Span::styled(" [?] ", btn_style)), cols[4]);
+    frame.render_widget(Paragraph::new(Span::styled(" [選單] ", btn_style)), cols[5]);
 
     TopbarHitboxes {
         btn_new: cols[1],
         btn_again,
-        btn_menu: cols[3],
+        btn_theme: cols[3],
+        btn_help: cols[4],
+        btn_menu: cols[5],
     }
 }
 
@@ -111,8 +109,9 @@ pub fn draw_ctrlbar(
     app: &AppState,
     pal: Palette,
 ) -> CtrlbarHitboxes {
-    let is_cvc = app.play_mode == PlayMode::CvC;
-    let pause_w = if is_cvc { 9 } else { 0 };
+    let show_pause =
+        app.play_mode == PlayMode::CvC || (app.play_mode == PlayMode::PvC && app.history_paused);
+    let pause_w = if show_pause { 9 } else { 0 };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -126,13 +125,10 @@ pub fn draw_ctrlbar(
     let btn_st = Style::default().fg(pal.ink).add_modifier(Modifier::BOLD);
     frame.render_widget(Paragraph::new(Span::styled("[悔棋]", btn_st)), cols[0]);
 
-    let btn_pause = if is_cvc {
-        let lbl = if app.cvc_paused {
-            "[繼續]"
-        } else {
-            "[暫停]"
-        };
-        let st = if app.cvc_paused {
+    let btn_pause = if show_pause {
+        let paused = app.cvc_paused || app.history_paused;
+        let lbl = if paused { "[繼續]" } else { "[暫停]" };
+        let st = if paused {
             Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
         } else {
             btn_st
@@ -265,7 +261,35 @@ pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Pale
 
 fn bar_str(frac: f64, width: usize) -> (String, String) {
     let n = (frac.clamp(0.0, 1.0) * width as f64).round() as usize;
-    ("#".repeat(n), ".".repeat(width - n))
+    if use_unicode_box() {
+        ("█".repeat(n), "░".repeat(width - n))
+    } else {
+        ("#".repeat(n), ".".repeat(width - n))
+    }
+}
+
+fn winrate_sparkline(app: &AppState, max_pts: usize) -> Option<String> {
+    if !use_unicode_box() {
+        return None;
+    }
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let vals: Vec<f64> = app.history.iter().filter_map(|e| e.x_win_pct).collect();
+    if vals.len() < 2 {
+        return None;
+    }
+    let slice = if vals.len() > max_pts {
+        &vals[vals.len() - max_pts..]
+    } else {
+        &vals
+    };
+    let s: String = slice
+        .iter()
+        .map(|&pct| {
+            let idx = ((pct.clamp(0.0, 100.0) / 100.0) * 7.0).round() as usize;
+            BLOCKS[idx.min(7)]
+        })
+        .collect();
+    Some(s)
 }
 
 pub fn draw_sidebar(
@@ -275,13 +299,15 @@ pub fn draw_sidebar(
     pal: Palette,
 ) -> SidebarHitboxes {
     let is_cvc = app.play_mode == PlayMode::CvC;
-    let assist_h = if app.assistant_enabled { 10 } else { 3 };
+    let is_ult = matches!(app.current_snapshot(), GameSnapshot::Ultimate(_));
+    let info_h = if is_ult { 7 } else { 6 };
+    let assist_h = if app.assistant_enabled { 11 } else { 3 };
     let cvc_h = if is_cvc { 5 } else { 0 };
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(6),        // 0: Game Info card
+            Constraint::Length(info_h),   // 0: Game Info card
             Constraint::Length(assist_h), // 1: Best Moves card (collapsed when off)
             Constraint::Min(5),           // 2: History card
             Constraint::Length(cvc_h),    // 3: CvC Controls (only in CvC)
@@ -318,7 +344,7 @@ pub fn draw_sidebar(
     } else {
         Style::default().fg(pal.muted)
     };
-    let info_lines = vec![
+    let mut info_lines = vec![
         Line::from(Span::styled(meta, Style::default().fg(pal.muted))),
         Line::from(vec![
             Span::styled(
@@ -338,12 +364,41 @@ pub fn draw_sidebar(
             ),
             Span::styled(app.side_label_for(1), Style::default().fg(pal.ink)),
         ]),
-        Line::from(vec![
-            Span::styled("AI 助手  ", Style::default().fg(pal.muted)),
-            Span::styled(sw_lbl, sw_st),
-            Span::styled("  (點擊切換)", Style::default().fg(pal.muted)),
-        ]),
     ];
+    if let GameSnapshot::Ultimate(u) = app.current_snapshot() {
+        let (_, macros, _, _) = u.to_c_parts();
+        let (mut mx, mut mo, mut md) = (0u8, 0u8, 0u8);
+        for m in macros {
+            match m {
+                1 => mx += 1,
+                2 => mo += 1,
+                3 => md += 1,
+                _ => {}
+            }
+        }
+        info_lines.push(Line::from(vec![
+            Span::styled("大盤佔格  ", Style::default().fg(pal.muted)),
+            Span::styled(
+                format!("X:{mx}"),
+                Style::default()
+                    .fg(pal.x_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                format!("O:{mo}"),
+                Style::default()
+                    .fg(pal.o_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  D:{md}"), Style::default().fg(pal.muted)),
+        ]));
+    }
+    info_lines.push(Line::from(vec![
+        Span::styled("AI 助手  ", Style::default().fg(pal.muted)),
+        Span::styled(sw_lbl, sw_st),
+        Span::styled("  (點擊 / Tab)", Style::default().fg(pal.muted)),
+    ]));
     frame.render_widget(Paragraph::new(info_lines), info_inner);
     let assistant_toggle = Rect::new(
         info_inner.x,
@@ -420,7 +475,16 @@ pub fn draw_sidebar(
         }
         let mut lines = Vec::new();
         lines.push(Line::from(rate_spans));
-        lines.push(Line::raw(""));
+        let spark_offset: u16 = if let Some(sp) = winrate_sparkline(app, 28) {
+            lines.push(Line::from(vec![
+                Span::styled("X 走勢 ", Style::default().fg(pal.muted)),
+                Span::styled(sp, Style::default().fg(pal.x_color)),
+            ]));
+            2
+        } else {
+            lines.push(Line::raw(""));
+            2
+        };
 
         if app.analysis.items.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -439,7 +503,7 @@ pub fn draw_sidebar(
                 } else {
                     Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
                 };
-                let row_y = assist_inner.y + 2 + idx as u16;
+                let row_y = assist_inner.y + spark_offset + idx as u16;
                 if row_y < assist_inner.y + assist_inner.height {
                     assist_rows.push((
                         Rect::new(assist_inner.x, row_y, assist_inner.width, 1),
@@ -480,7 +544,12 @@ pub fn draw_sidebar(
         0
     };
     let mut hist_lines = Vec::new();
-    for i in start..total.min(start + avail) {
+    let mut history_rows: Vec<(Rect, usize)> = Vec::new();
+    for (row_idx, i) in (start..total.min(start + avail)).enumerate() {
+        let row_y = hist_inner.y + row_idx as u16;
+        if row_y < hist_inner.y + hist_inner.height {
+            history_rows.push((Rect::new(hist_inner.x, row_y, hist_inner.width, 1), i));
+        }
         let e = &app.history[i];
         let is_cur = i == app.step_idx;
         let mark = if is_cur { ">" } else { " " };
@@ -598,10 +667,58 @@ pub fn draw_sidebar(
     SidebarHitboxes {
         assistant_toggle,
         assist_rows,
+        history_area: chunks[2],
+        history_rows,
         cvc_speed_minus,
         cvc_speed_plus,
         cvc_auto_toggle,
     }
+}
+
+pub fn draw_help_modal(frame: &mut Frame, area: Rect, pal: Palette) {
+    let w = area.width.min(62);
+    let h = area.height.min(17);
+    let x = area.x + area.width.saturating_sub(w) / 2;
+    let y = area.y + area.height.saturating_sub(h) / 2;
+    let rect = Rect::new(x, y, w, h);
+    frame.render_widget(Clear, rect);
+
+    let rows = vec![
+        ("WASD / 方向鍵", "移動棋盤游標"),
+        ("Space / Enter / 滑鼠", "於游標或點擊位置落子"),
+        ("1 – 5 / 點擊推薦步", "高亮並移動至 AI 助手推薦步"),
+        ("Tab / Shift+A", "開啟或關閉 AI 助手分析"),
+        ("[ / ] / Home / End", "步進回看棋譜（或直接點擊右側棋譜）"),
+        ("B", "悔棋（退回上一回合）"),
+        ("P", "CvC 暫停／繼續（PvC 恢復自動行棋）"),
+        ("R", "切換顯示／隱藏已封存小棋盤內容"),
+        ("T", "切換主題（DARK / IKB / LIGHT）"),
+        ("N", "開新局"),
+        ("Esc", "返回主選單（或關閉此視窗）"),
+        ("? / Q", "顯示此快捷鍵說明 / 離開程式"),
+    ];
+    let mut lines: Vec<Line<'static>> = rows
+        .into_iter()
+        .map(|(k, v)| {
+            Line::from(vec![
+                Span::styled(
+                    format!("  {k:<22}"),
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(v, Style::default().fg(pal.ink)),
+            ])
+        })
+        .collect();
+    lines.push(Line::raw(""));
+    lines.push(
+        Line::from(Span::styled(
+            "按 ? 或 Esc 關閉",
+            Style::default().fg(pal.muted),
+        ))
+        .alignment(Alignment::Center),
+    );
+    let modal = Paragraph::new(lines).block(pal.panel_block(" // 快捷鍵說明 ", true));
+    frame.render_widget(modal, rect);
 }
 
 pub fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
@@ -619,7 +736,7 @@ pub fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
         Line::from(Span::styled(app.status_line.clone(), st_style)),
         Line::from(Span::styled(
             format!(
-                "B 悔棋{extra} | 1-5 最佳步 | [/] 歷史 | WASD/方向鍵 游標 | Space 落子 | Tab 助手 | R 遮罩 | Esc 選單 | Q 離開"
+                "B 悔棋{extra} | 1-5 最佳步 | [/] 棋譜 | Space 落子 | Tab 助手 | R 遮罩 | T 主題 | ? 說明 | Esc 選單 | Q 離開"
             ),
             Style::default().fg(pal.muted),
         )),

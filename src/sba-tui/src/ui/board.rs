@@ -98,6 +98,25 @@ impl BoardHitbox {
             }
         }
     }
+
+    /// Map terminal `(col, row)` click to an Ultimate micro-board index `0..9`
+    /// (including borders, so clicking anywhere on a sealed sub-board reveals it).
+    pub fn hit_macro(&self, x: u16, y: u16) -> Option<usize> {
+        if self.kind != BoardKind::Ultimate || x < self.origin_x || y < self.origin_y {
+            return None;
+        }
+        let dx = (x - self.origin_x) as usize;
+        let dy = (y - self.origin_y) as usize;
+        let mr = dy / 8;
+        let ry = dy % 8;
+        let mc = dx / 16;
+        let rx = dx % 16;
+        if mr < 3 && mc < 3 && ry < 7 && rx < 13 {
+            Some(mr * 3 + mc)
+        } else {
+            None
+        }
+    }
 }
 
 pub fn draw_board(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) -> BoardHitbox {
@@ -319,6 +338,29 @@ fn render_ultimate(u: &sba_game::SbaGame, app: &AppState, pal: Palette) -> Vec<L
             }
         }
 
+        // Layer 1b: subtle B1-B9 micro-board badge & seal indicator on top border
+        let tag = match ms {
+            1 => format!("B{}:X", m + 1),
+            2 => format!("B{}:O", m + 1),
+            3 => format!("B{}:D", m + 1),
+            _ => format!("B{}", m + 1),
+        };
+        let tag_style = match ms {
+            1 => Style::default()
+                .fg(pal.x_color)
+                .add_modifier(Modifier::BOLD),
+            2 => Style::default()
+                .fg(pal.o_color)
+                .add_modifier(Modifier::BOLD),
+            3 => Style::default().fg(pal.muted),
+            _ if is_active => Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
+            _ => Style::default().fg(pal.muted),
+        };
+        for (k, ch) in tag.chars().enumerate() {
+            canvas.set_char(x0 + 1 + k, y0, ch);
+            canvas.patch_style(x0 + 1 + k, y0, tag_style);
+        }
+
         // Layer 2..5: cells inside this 3x3 micro-board
         for ir in 0..3 {
             for ic in 0..3 {
@@ -354,17 +396,7 @@ fn style_cell(
     let is_hl = app.highlight_move == Some(mv);
     let legal = app.current_snapshot().is_legal(mv);
 
-    let rank_hint = if mark == 0 {
-        app.analysis
-            .items
-            .iter()
-            .position(|it| it.mv == mv)
-            .map(|p| p + 1)
-    } else {
-        None
-    };
-
-    // Piece or assistant rank hint
+    // Piece glyph (never clutter empty cells with 1..5 suggestions by default)
     match mark {
         1 => {
             canvas.set_char(x + 1, y, 'X');
@@ -386,18 +418,7 @@ fn style_cell(
                     .add_modifier(Modifier::BOLD),
             );
         }
-        _ => {
-            if let Some(rk) = rank_hint {
-                if let Some(ch) = char::from_digit(rk as u32, 10) {
-                    canvas.set_char(x + 1, y, ch);
-                    canvas.patch_style(
-                        x + 1,
-                        y,
-                        Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
-                    );
-                }
-            }
-        }
+        _ => {}
     }
 
     // Assistant selected move (1-9) -> teal background (`on #134E4A`)
