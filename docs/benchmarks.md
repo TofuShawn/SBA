@@ -82,22 +82,24 @@ Re-measured `2026-12-25` on the `SbaBB` C11 engines (`D98`–`D104`, canonical d
 
 ### All Engines vs Plain MCTS @ 800 (Ultimate · 40 games · 1600 sims / depth 5)
 
-Baseline is **Plain MCTS @ 800** (`rollout_heuristic = false`, `c_rollout_pattern = false`, `opening_book = false`, `tree_reuse = false`); challengers use canonical default `Heuristic` rollout (`1600 sims`) or `depth 5` (`Minimax` / `Minimax Pro`), `n = 40` games/pair (95% CI ≈ ±15%).
+Baseline is **Plain MCTS @ 800** (`rollout_heuristic = false`, `c_rollout_pattern = false`, `opening_book = false`, `tree_reuse = false`, 8 threads); `n = 40` games/pair (95% CI ≈ ±15%). Rollout-based engines are tested across all three rollout policies (**Plain** / **Heuristic** / **Pattern**); eval-based engines (`Descent`, `UBFM`, `Minimax`, `Minimax Pro`) do not use rollouts.
 
-| Engine | W / D / L | Score vs Plain MCTS @ 800 |
-| --- | ---: | ---: |
-| MCTS+MCPS @ 1600 | 31 / 5 / 4 | **83.8%** |
-| MCTS+GRAVE @ 1600 | 30 / 6 / 4 | **82.5%** |
-| Descent @ 1600 | 29 / 7 / 4 | **81.2%** |
-| Minimax (depth 5) | 27 / 9 / 4 | **78.8%** |
-| Minimax Pro (depth 5) | 27 / 7 / 6 | **76.2%** |
-| UBFM @ 1600 | 26 / 7 / 7 | **73.8%** |
-| MCTS (Heuristic) @ 1600 | 25 / 6 / 9 | **70.0%** |
-| MCTS+RAVE @ 1600 | 23 / 8 / 9 | **67.5%** |
-| Flat MCTS @ 1600 | 24 / 2 / 14 | 62.5% |
-| MCTS+Hybrid @ 1600 | 24 / 1 / 15 | 61.2% |
-| Basic | 0 / 1 / 39 | 1.2% |
-| Random | 0 / 0 / 40 | 0.0% |
+| Engine (`1600 sims` / `depth 5`) | Plain Rollout | Heuristic Rollout (default) | Pattern Rollout |
+| --- | ---: | ---: | ---: |
+| MCTS+GRAVE @ 1600 | **76.2%** (26/9/5) | **85.0%** (33/2/5) | 73.8% (27/5/8) |
+| Descent @ 1600 *(eval-based)* | — | **81.2%** (29/7/4) | — |
+| MCTS+RAVE @ 1600 | 57.5% (22/2/16) | **80.0%** (31/2/7) | 62.5% (21/8/11) |
+| Minimax (depth 5) *(eval-based)* | — | **78.8%** (27/9/4) | — |
+| MCTS+MCPS @ 1600 | 73.8% (25/9/6) | **77.5%** (28/6/6) | 72.5% (26/6/8) |
+| Minimax Pro (depth 5) *(eval-based)* | — | **76.2%** (27/7/6) | — |
+| MCTS @ 1600 | 55.0% (19/6/15) | 71.2% (26/5/9) | **75.0%** (27/6/7) |
+| UBFM @ 1600 *(eval-based)* | — | **73.8%** (26/7/7) | — |
+| Flat MCTS @ 1600 | 36.2% (11/7/22) | **68.8%** (25/5/10) | 58.8% (21/5/14) |
+| MCTS+Hybrid @ 1600 | 58.8% (22/3/15) | **61.2%** (22/5/13) | **61.2%** (23/3/14) |
+| Basic *(heuristic)* | — | 1.2% (0/1/39) | — |
+| Random | — | 0.0% (0/0/40) | — |
+
+> Takeaway: plain UCT `MCTS` benefits monotonically from heavier rollouts (`55.0% → 71.2% → 75.0%`), whereas AMAF-based variants (`GRAVE` / `RAVE` / `MCPS`) peak under **Heuristic** rollout (`85.0%` / `80.0%` / `77.5%`) because overly biased Pattern playouts reduce AMAF move diversity — confirming `rollout_heuristic = true, c_rollout_pattern = false` as the best default.
 
 ### All Engines vs Basic (Normal 3×3 · 20 games · 1600 sims / depth 4)
 
