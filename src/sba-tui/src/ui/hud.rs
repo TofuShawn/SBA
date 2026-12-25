@@ -142,11 +142,21 @@ pub fn draw_ctrlbar(
         .split(area);
 
     let btn_st = Style::default().fg(pal.ink).add_modifier(Modifier::BOLD);
-    frame.render_widget(Paragraph::new(Span::styled("[悔棋]", btn_st)), cols[0]);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!("[{}]", tr(app.lang, "game.btn_revert")),
+            btn_st,
+        )),
+        cols[0],
+    );
 
     let btn_pause = if show_pause {
         let paused = app.cvc_paused || app.history_paused;
-        let lbl = if paused { "[繼續]" } else { "[暫停]" };
+        let lbl = if paused {
+            format!("[{}]", tr(app.lang, "game.btn_resume"))
+        } else {
+            format!("[{}]", tr(app.lang, "game.btn_pause"))
+        };
         let st = if paused {
             Style::default().fg(pal.accent).add_modifier(Modifier::BOLD)
         } else {
@@ -158,7 +168,13 @@ pub fn draw_ctrlbar(
         None
     };
 
-    frame.render_widget(Paragraph::new(Span::styled("[前進]", btn_st)), cols[2]);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!("[{}]", tr(app.lang, "game.btn_forward")),
+            btn_st,
+        )),
+        cols[2],
+    );
 
     let step_txt = format!(
         " {} / {}",
@@ -190,7 +206,7 @@ pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Pale
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
-                " 玩家 X 獲勝！",
+                format!(" {}", tr(app.lang, "game.win_x")),
                 Style::default()
                     .fg(pal.x_color)
                     .add_modifier(Modifier::BOLD),
@@ -205,7 +221,7 @@ pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Pale
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
-                " 玩家 O 獲勝！",
+                format!(" {}", tr(app.lang, "game.win_o")),
                 Style::default()
                     .fg(pal.o_color)
                     .add_modifier(Modifier::BOLD),
@@ -213,7 +229,7 @@ pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Pale
         }
         3 => {
             spans.push(Span::styled(
-                " - 平局！",
+                format!(" - {}", tr(app.lang, "game.draw")),
                 Style::default().fg(pal.ink).add_modifier(Modifier::BOLD),
             ));
         }
@@ -229,7 +245,12 @@ pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Pale
             ));
             if app.is_human_turn() {
                 spans.push(Span::styled(
-                    format!(" 玩家 {} | 輪到你", snap.current_char()),
+                    format!(
+                        " {} {} | {}",
+                        tr(app.lang, "game.player"),
+                        snap.current_char(),
+                        tr(app.lang, "game.your_turn")
+                    ),
                     Style::default().fg(pal.ink).add_modifier(Modifier::BOLD),
                 ));
                 if !app.last_move_note.is_empty() {
@@ -241,18 +262,19 @@ pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Pale
             } else {
                 let kind = app.engine_name_for_side(side);
                 let think = if app.ai_thinking {
-                    "思考中..."
+                    tr(app.lang, "game.thinking")
                 } else {
-                    "AI 回合"
+                    tr(app.lang, "game.ai_turn")
                 };
                 spans.push(Span::styled(
-                    format!(" 電腦 ({kind}) | {think}"),
+                    format!(" {} ({kind}) | {think}", tr(app.lang, "game.computer")),
                     Style::default().fg(pal.ink).add_modifier(Modifier::BOLD),
                 ));
             }
             spans.push(Span::styled(
                 format!(
-                    " | 步 {}/{}",
+                    " | {} {}/{}",
+                    tr(app.lang, "game.step"),
                     app.step_idx,
                     app.history.len().saturating_sub(1)
                 ),
@@ -269,7 +291,7 @@ pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Pale
             }
             if app.play_mode == PlayMode::CvC && app.cvc_paused {
                 spans.push(Span::styled(
-                    " | 已暫停",
+                    format!(" | {}", tr(app.lang, "game.paused")),
                     Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
                 ));
             }
@@ -334,7 +356,7 @@ pub fn draw_sidebar(
         .split(area);
 
     // ---- Card 1: Game Info ----------------------------------------------
-    let info_block = pal.panel_block(" 遊戲資訊 ", false);
+    let info_block = pal.panel_block(tr(app.lang, "game.info_title"), false);
     let info_inner = info_block.inner(chunks[0]);
     frame.render_widget(info_block, chunks[0]);
 
@@ -347,9 +369,10 @@ pub fn draw_sidebar(
         format!("{} | {mode_tag}", app.board_kind.label())
     } else {
         format!(
-            "{} | {mode_tag} | MCTS {} | 深度 {}",
+            "{} | {mode_tag} | MCTS {} | {} {}",
             app.board_kind.label(),
             app.cfg.session.mcts_budget,
+            tr(app.lang, "game.depth"),
             app.cfg.session.minimax_depth
         )
     };
@@ -396,7 +419,10 @@ pub fn draw_sidebar(
             }
         }
         info_lines.push(Line::from(vec![
-            Span::styled("大盤佔格  ", Style::default().fg(pal.muted)),
+            Span::styled(
+                format!("{}  ", tr(app.lang, "game.macro_score")),
+                Style::default().fg(pal.muted),
+            ),
             Span::styled(
                 format!("X:{mx}"),
                 Style::default()
@@ -414,9 +440,15 @@ pub fn draw_sidebar(
         ]));
     }
     info_lines.push(Line::from(vec![
-        Span::styled("AI 助手  ", Style::default().fg(pal.muted)),
+        Span::styled(
+            format!("{}  ", tr(app.lang, "menu.assistant")),
+            Style::default().fg(pal.muted),
+        ),
         Span::styled(sw_lbl, sw_st),
-        Span::styled("  (點擊 / Tab)", Style::default().fg(pal.muted)),
+        Span::styled(
+            format!("  {}", tr(app.lang, "game.click_tab")),
+            Style::default().fg(pal.muted),
+        ),
     ]));
     frame.render_widget(Paragraph::new(info_lines), info_inner);
     let assistant_toggle = Rect::new(
@@ -429,9 +461,9 @@ pub fn draw_sidebar(
     // ---- Card 2: Best Moves (collapsed by default) ----------------------
     let mut assist_rows: Vec<(Rect, MovePos)> = Vec::new();
     let assist_title = if app.assistant_enabled {
-        " 最佳棋步 (點擊或按 1-5 高亮) "
+        tr(app.lang, "game.best_title")
     } else {
-        " 最佳棋步 (已隱藏) "
+        tr(app.lang, "game.best_hidden")
     };
     let assist_block = pal.panel_block(assist_title, false);
     let assist_inner = assist_block.inner(chunks[1]);
@@ -440,14 +472,17 @@ pub fn draw_sidebar(
     if !app.assistant_enabled {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                "點擊上方 AI 助手或按 Tab 開啟",
+                tr(app.lang, "game.best_hidden_hint"),
                 Style::default().fg(pal.muted),
             )),
             assist_inner,
         );
     } else if app.analysis.loading && app.analysis.items.is_empty() {
         frame.render_widget(
-            Paragraph::new(Span::styled("分析中...", Style::default().fg(pal.muted))),
+            Paragraph::new(Span::styled(
+                tr(app.lang, "game.analyzing"),
+                Style::default().fg(pal.muted),
+            )),
             assist_inner,
         );
     } else {
@@ -496,7 +531,10 @@ pub fn draw_sidebar(
         lines.push(Line::from(rate_spans));
         let spark_offset: u16 = if let Some(sp) = winrate_sparkline(app, 28) {
             lines.push(Line::from(vec![
-                Span::styled("X 走勢 ", Style::default().fg(pal.muted)),
+                Span::styled(
+                    format!("{} ", tr(app.lang, "game.trend")),
+                    Style::default().fg(pal.muted),
+                ),
                 Span::styled(sp, Style::default().fg(pal.x_color)),
             ]));
             2
@@ -507,7 +545,7 @@ pub fn draw_sidebar(
 
         if app.analysis.items.is_empty() {
             lines.push(Line::from(Span::styled(
-                "沒有可分析的棋步",
+                tr(app.lang, "game.no_moves"),
                 Style::default().fg(pal.muted),
             )));
         } else {
@@ -545,7 +583,8 @@ pub fn draw_sidebar(
 
     // ---- Card 3: History ------------------------------------------------
     let hist_title = format!(
-        " 棋譜 ({}/{} | {}) ",
+        " {} ({}/{} | {}) ",
+        tr(app.lang, "game.history_title").trim(),
         app.step_idx,
         app.history.len().saturating_sub(1),
         app.rewind_mode.as_str()
@@ -581,7 +620,10 @@ pub fn draw_sidebar(
             } else {
                 Style::default().fg(pal.muted)
             };
-            hist_lines.push(Line::from(Span::styled(format!(" 0{mark} - 開局"), st)));
+            hist_lines.push(Line::from(Span::styled(
+                format!(" 0{mark} - {}", tr(app.lang, "game.opening")),
+                st,
+            )));
         } else {
             let side_ch = if i % 2 == 1 { "X" } else { "O" };
             let side_col = if i % 2 == 1 { pal.x_color } else { pal.o_color };
@@ -613,7 +655,7 @@ pub fn draw_sidebar(
     // ---- Card 4: CvC Controls (only in CvC mode) ------------------------
     let (mut cvc_speed_minus, mut cvc_speed_plus, mut cvc_auto_toggle) = (None, None, None);
     if is_cvc && chunks[3].height >= 4 {
-        let cvc_block = pal.panel_block(" 電腦對戰控制 ", false);
+        let cvc_block = pal.panel_block(tr(app.lang, "game.cvc_title"), false);
         let cvc_inner = cvc_block.inner(chunks[3]);
         frame.render_widget(cvc_block, chunks[3]);
 
@@ -621,7 +663,7 @@ pub fn draw_sidebar(
         let speed_cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Length(7),
+                Constraint::Length(8),
                 Constraint::Length(4),
                 Constraint::Min(10),
                 Constraint::Length(4),
@@ -630,7 +672,10 @@ pub fn draw_sidebar(
             .split(speed_row);
 
         frame.render_widget(
-            Paragraph::new(Span::styled("速度  ", Style::default().fg(pal.muted))),
+            Paragraph::new(Span::styled(
+                format!("{} ", tr(app.lang, "game.speed")),
+                Style::default().fg(pal.muted),
+            )),
             speed_cols[0],
         );
         frame.render_widget(
@@ -675,7 +720,10 @@ pub fn draw_sidebar(
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("自動進行  ", Style::default().fg(pal.muted)),
+                Span::styled(
+                    format!("{}  ", tr(app.lang, "menu.cvc_auto")),
+                    Style::default().fg(pal.muted),
+                ),
                 Span::styled(auto_lbl, auto_st),
             ])),
             auto_row,
@@ -746,17 +794,10 @@ pub fn draw_footer(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
     } else {
         Style::default().fg(pal.ink)
     };
-    let extra = if app.play_mode == PlayMode::CvC {
-        " | P 暫停"
-    } else {
-        ""
-    };
     let lines = vec![
         Line::from(Span::styled(app.status_line.clone(), st_style)),
         Line::from(Span::styled(
-            format!(
-                "B 悔棋{extra} | 1-5 最佳步 | [/] 棋譜 | Space 落子 | Tab 助手 | R 遮罩 | T 主題 | ? 說明 | Esc 選單 | Q 離開"
-            ),
+            tr(app.lang, "game.footer"),
             Style::default().fg(pal.muted),
         )),
     ];
