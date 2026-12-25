@@ -149,28 +149,34 @@ def is_ai_turn(s):
 # Shared UI helpers (imported by tui.py)
 # ============================================================
 
-AI_OPTIONS = {
-    "AlphaZero": "AlphaZero — Neural MCTS（神經網路MCTS）",
-    "Random": "Random — 隨機",
-    "Basic": "Basic — 基礎",
-    "Minimax": "Minimax — 極小化極大",
-    "Minimax Pro": "Minimax Pro — 進階極小化極大（置換表加速）",
-    "Solver": "Solver — 完美解（3×3 殘局表）",
-    "MCTS": "MCTS — 蒙地卡羅",
-    "MCTS+GRAVE": "MCTS+GRAVE — 蒙地卡羅+GRAVE",
+_AI_OPTION_PAIRS = {
+    "AlphaZero": ("AlphaZero — Neural MCTS", "AlphaZero — 神經網路 MCTS"),
+    "Random": ("Random", "Random — 隨機"),
+    "Basic": ("Basic", "Basic — 基礎"),
+    "Minimax": ("Minimax", "Minimax — 極小化極大"),
+    "Minimax Pro": ("Minimax Pro (TT + ID)", "Minimax Pro — 進階極小化極大（置換表加速）"),
+    "Solver": ("Solver (3×3 tablebase)", "Solver — 完美解（3×3 殘局表）"),
+    "MCTS": ("MCTS", "MCTS — 蒙地卡羅"),
+    "MCTS+GRAVE": ("MCTS+GRAVE", "MCTS+GRAVE — 蒙地卡羅+GRAVE"),
 }
 
 # Research / experimental engines gated behind [engine].experimental_engines
 # (default False) so the standard menu stays focused while keeping them
 # one toggle away in Settings and always reachable via get_ai_move / bench.
-EXPERIMENTAL_AI_OPTIONS = {
-    "MCTS+Hybrid": "MCTS+Hybrid — 隱式極小化極大+GRAVE+Solver（實驗性）",
-    "MCTS+MCPS": "MCTS+MCPS — 蒙地卡羅+MCPS（實驗性置換搜尋）",
-    "UBFM": "UBFM — 最佳優先極小化極大（實驗性 Best-First Minimax）",
-    "Descent": "Descent — 深度下降極小化極大（實驗性 Descent Minimax）",
-    "MCTS+RAVE": "MCTS+RAVE — 蒙地卡羅+RAVE（實驗性）",
-    "Flat MCTS": "Flat MCTS — 扁平蒙地卡羅（實驗性基線）",
+_EXPERIMENTAL_AI_OPTION_PAIRS = {
+    "MCTS+Hybrid": (
+        "MCTS+Hybrid (experimental)",
+        "MCTS+Hybrid — 隱式極小化極大+GRAVE+Solver（實驗性）",
+    ),
+    "MCTS+MCPS": ("MCTS+MCPS (experimental)", "MCTS+MCPS — 蒙地卡羅+MCPS（實驗性置換搜尋）"),
+    "UBFM": ("UBFM (experimental)", "UBFM — 最佳優先極小化極大（實驗性）"),
+    "Descent": ("Descent (experimental)", "Descent — 深度下降極小化極大（實驗性）"),
+    "MCTS+RAVE": ("MCTS+RAVE (experimental)", "MCTS+RAVE — 蒙地卡羅+RAVE（實驗性）"),
+    "Flat MCTS": ("Flat MCTS (experimental baseline)", "Flat MCTS — 扁平蒙地卡羅（實驗性基線）"),
 }
+
+AI_OPTIONS = {k: v[0] for k, v in _AI_OPTION_PAIRS.items()}
+EXPERIMENTAL_AI_OPTIONS = {k: v[0] for k, v in _EXPERIMENTAL_AI_OPTION_PAIRS.items()}
 
 # the removal's capability matrix (D65): the MCTS family has no Normal
 # backend — the C kernels serialize Ultimate layouts only — and
@@ -197,11 +203,11 @@ def ai_options_for(game_type):
     except Solver (plus EXPERIMENTAL_AI_OPTIONS when [engine].experimental_engines
     is enabled); Normal offers Random/Basic/Minimax/Minimax Pro/Solver/MCTS."""
     if game_type == "ultimate":
-        opts = {k: v for k, v in AI_OPTIONS.items() if k not in _ULTIMATE_EXCLUDED}
+        opts = {k: t(*pair) for k, pair in _AI_OPTION_PAIRS.items() if k not in _ULTIMATE_EXCLUDED}
         if cfg_engine("experimental_engines"):
-            opts.update(EXPERIMENTAL_AI_OPTIONS)
+            opts.update({k: t(*pair) for k, pair in _EXPERIMENTAL_AI_OPTION_PAIRS.items()})
         return opts
-    return {k: v for k, v in AI_OPTIONS.items() if k not in _NORMAL_EXCLUDED}
+    return {k: t(*pair) for k, pair in _AI_OPTION_PAIRS.items() if k not in _NORMAL_EXCLUDED}
 
 
 def az_engines_in(session):
@@ -250,10 +256,7 @@ def ai_options_annotated(game_type):
         return opts
     key = "AlphaZero"
     if key in opts:
-        # Append a parenthesised tag rather than another t() pair: the label
-        # is already "EN — ZH", so t()'s em-dash join would read as a third
-        # language slot.
-        opts[key] = opts[key] + " (unavailable / 不可用)"
+        opts[key] = f"{opts[key]} ({t('unavailable', '不可用')})"
     return opts
 
 
@@ -693,7 +696,7 @@ def alphazero_telemetry(sims=800, batches=(1, 16, 64, 256), profile_batch=256):
 def side_label(kind):
     if kind == "Human":
         return t("Human (You)", "玩家 (你)")
-    return f"Computer ({kind}) — 電腦 ({kind})"
+    return t(f"Computer ({kind})", f"電腦 ({kind})")
 
 
 # Assistant move reasons: code -> bilingual label. Codes come from

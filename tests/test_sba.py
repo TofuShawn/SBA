@@ -540,8 +540,8 @@ def test_ai_options_annotated_marks_only_the_engine_this_install_cannot_run(monk
 
     monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: {"missing": ["sba_debug"]})
     marked = SBA.ai_options_annotated("ultimate")
-    assert "unavailable" in marked["AlphaZero"]
-    assert marked["Minimax"] == SBA.AI_OPTIONS["Minimax"]
+    assert SBA.t("unavailable", "不可用") in marked["AlphaZero"]
+    assert marked["Minimax"] == SBA.ai_options_for("ultimate")["Minimax"]
     assert list(marked) == list(SBA.ai_options_for("ultimate"))  # keys unchanged
 
     # Normal never offers AlphaZero at all, so nothing is marked there
