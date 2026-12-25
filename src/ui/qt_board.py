@@ -231,6 +231,7 @@ class BoardWidget(QWidget):
         anim = self._mask_anims.pop(m, None)
         if anim is not None:
             anim.stop()
+            anim.deleteLater()
         self._mask_blend[m] = 1.0
 
     def sealed_macros(self):
@@ -247,6 +248,7 @@ class BoardWidget(QWidget):
         """Mask every revealed chunk again (new game / fresh move)."""
         for anim in self._reveal_anims.values():
             anim.stop()
+            anim.deleteLater()
         self._reveal_anims.clear()
         self._reveal_mix.clear()
         self._revealed.clear()
@@ -267,7 +269,9 @@ class BoardWidget(QWidget):
             self.update()
 
     def _finish_reveal_anim(self, m):
-        self._reveal_anims.pop(m, None)
+        anim = self._reveal_anims.pop(m, None)
+        if anim is not None:
+            anim.deleteLater()
         self._reveal_mix.pop(m, None)
         r = self._macro_dirty_rect(m)
         if r is not None:
@@ -281,6 +285,7 @@ class BoardWidget(QWidget):
         old = self._reveal_anims.pop(m, None)
         if old is not None:
             old.stop()
+            old.deleteLater()
         if not qtui.anim_enabled() or abs(cur - target) < 1e-9:
             self._reveal_mix.pop(m, None)
             self.update()
@@ -828,6 +833,10 @@ class BoardWidget(QWidget):
             # accent-highlight the connected winning X/O marks — shown only
             # after clicking (reveal)
             self._paint_won_macro_inner_line(painter, m, cell, ox, oy, blend)
+            # solid owner-colored border on revealed sealed chunks so ownership
+            # stays unmistakable once the opaque mask is hidden
+            if blend > 0 and not connected:
+                self._paint_revealed_macro_border(painter, rect, state, cell, blend)
             # accent outline marks the chunks that make the macro win line
             if connected:
                 self._paint_won_macro_outline(painter, rect, cell, mb)
@@ -879,6 +888,21 @@ class BoardWidget(QWidget):
             col = mc * 3 + idx % 3
             crect = self._cell_rect(row, col, cell, ox, oy)
             self._paint_mark(painter, crect, cmark, conn)
+
+    def _paint_revealed_macro_border(self, painter, rect, state, cell, blend):
+        """Solid owner-colored border around a revealed sealed chunk (X / O / Draw)."""
+        if state == X:
+            color = QColor(qtui.PAL["x"])
+        elif state == O:
+            color = QColor(qtui.PAL["o"])
+        else:
+            color = QColor(qtui.PAL["win_fill_d"])
+        color.setAlpha(int(210 * blend))
+        pen = QPen(color, max(1.8, cell * 0.045), Qt.SolidLine)
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(rect.adjusted(1.0, 1.0, -1.0, -1.0))
 
     def _paint_won_macro_outline(self, painter, rect, cell, mb):
         """Accent outline on the chunks that make up the macro winning line."""

@@ -1,4 +1,5 @@
-# Runtime dependencies for playing SBA (desktop UI + terminal UI).
+# Runtime dependencies for playing SBA (PySide6 desktop UI + Rich CLI output).
+# The terminal UI (`--tui`) is the zero-Python native Rust binary `sba_tui`.
 #   pyside6-essentials, not the pyside6 metapackage: the desktop app only
 #   imports QtCore / QtGui / QtWidgets / QtSvg, and the win-rate chart is
 #   self-drawn with QPainter (D80). The addons package alone would add
@@ -11,5 +12,4 @@
 # Upper bounds are deliberate: all of these are at their declared lower
 # bound today, so the next major would break the project silently.
 pyside6-essentials>=6.12.1,<7
-textual>=8.2.8,<9
 rich>=15,<16

@@ -120,13 +120,15 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     if (out_tree) *out_tree = NULL;
     if (!cells || !macro || (player != 1 && player != 2)) return NULL;
-    if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return NULL;
+    if (iterations <= 0 || iterations > 10000000) return NULL;
     if (k < 0) k = 0;
 
     SbaBB target_bb;
     sba_bb_init(&target_bb, cells, macro);
 
-    RaveTree *tree = rave_tree_alloc(iterations * 2 + 64, grave);
+    int64_t cap64 = (int64_t)iterations * 2 + 64;
+    if (cap64 > 262144) cap64 = 262144;
+    RaveTree *tree = rave_tree_alloc((int32_t)cap64, grave);
     if (!tree) return NULL;
     RaveNode *arena = tree->arena;
     int32_t max_nodes = tree->cap;
@@ -179,7 +181,7 @@ static RaveTree *rave_search(const int32_t *cells, const int32_t *macro,
                 && par[cur].bb.macro_won[1] == target_bb.macro_won[1]
                 && par[cur].bb.macro_open == target_bb.macro_open) {
                 int32_t new_root = rave_copy_subtree(tree, prev, cur, -1);
-                if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
+                if (new_root >= 0 && tree->n < max_nodes) {
                     root = &arena[new_root];
                     root->parent = -1;
                     root->move = -1;

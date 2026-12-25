@@ -1,0 +1,77 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Fused pack_input + conv_in (4 -> 128, 3x3 same padding + ReLU) outputting
+// packed FP16 NHWC [N, 81, 128] directly into act[0] for the CoopMat tower.
+// One workgroup of 128 threads per sample: loads the entire 4x9x9 board
+// (1,296 bytes) into LDS once, holds each channel's 36 weights in registers
+// (coalesced load across oc=0..127), and writes coalesced FP16 outputs.
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Dst { float16_t dst_h[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Res { float res[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // weight float offset ([9*4][128], tap-major)
+    uint p1; // bias float offset ([128])
+    uint p2; // N batch
+    uint p3;
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+shared float sBoard[4u][81u]; // 1,296 bytes
+
+void main() {
+    uint n = gl_WorkGroupID.x;
+    if (n >= pc.p2) return;
+    uint oc = gl_LocalInvocationID.x;
+
+    // Load 4x9x9 = 324 floats into LDS (3 iterations).
+    uint sbase = n * 324u;
+    for (uint u = oc; u < 324u; u += 128u) {
+        uint c = u / 81u;
+        uint p = u - c * 81u;
+        sBoard[c][p] = src[sbase + u];
+    }
+
+    // Load this channel's 36 weights (9 taps x 4 ic) into registers (coalesced).
+    float wt[36];
+#pragma unroll
+    for (uint k = 0u; k < 36u; ++k) {
+        wt[k] = w[pc.p0 + k * 128u + oc];
+    }
+    float bias = w[pc.p1 + oc];
+    barrier();
+
+    uint dbase = n * 81u * 128u + oc;
+    for (uint p = 0u; p < 81u; ++p) {
+        int y = int(p / 9u);
+        int x = int(p - uint(y) * 9u);
+        float acc = bias;
+#pragma unroll
+        for (uint tap = 0u; tap < 9u; ++tap) {
+            int ky = int(tap / 3u) - 1;
+            int kx = int(tap - (tap / 3u) * 3u) - 1;
+            int iy = y + ky;
+            int ix = x + kx;
+            if (iy >= 0 && iy <= 8 && ix >= 0 && ix <= 8) {
+                uint ip = uint(iy * 9 + ix);
+                uint kb = tap * 4u;
+                acc = fma(sBoard[0u][ip], wt[kb + 0u], acc);
+                acc = fma(sBoard[1u][ip], wt[kb + 1u], acc);
+                acc = fma(sBoard[2u][ip], wt[kb + 2u], acc);
+                acc = fma(sBoard[3u][ip], wt[kb + 3u], acc);
+            }
+        }
+        dst_h[dbase + p * 128u] = float16_t(max(acc, 0.0));
+    }
+}

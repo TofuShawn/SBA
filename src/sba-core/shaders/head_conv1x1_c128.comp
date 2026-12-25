@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Specialized channels=128 1x1 conv head (pol_conv / val_conv).
-// One workgroup per sample: stages the NHWC activations transposed into LDS
-// ([ic][pixel]) with coalesced vec4 global loads, then computes all 8x81
-// outputs with conflict-free LDS reads. Writes NCHW [N,8,81] (torch flatten
-// order) with bias + ReLU fused.
+// One workgroup of 128 threads processes 16 output pixels (1 thread per
+// (pixel, oc) output): stages 16x128 NHWC activations (8 KiB) with coalesced
+// vec4 global loads and the 128x8 weights transposed as [8][32] vec4 (4 KiB),
+// totaling 12 KiB LDS (within Vulkan 1.0's 16 KiB guaranteed minimum so every
+// GPU uses this fast path instead of falling back to scalar head_conv1x1).
+// Writes NCHW [N,8,81] (torch flatten order) with bias + ReLU fused.
 #version 460
 
 layout(local_size_x = 128) in;
@@ -26,37 +28,48 @@ layout(push_constant) uniform Params {
     uint p7;
 } pc;
 
-shared float sIn[128u * 81u]; // [ic][pixel]
-shared float sW[128u * 8u];   // [ic][oc]
+shared vec4 sX[16u][32u]; // 16 pixels x 32 vec4 (128 ch) = 8,192 B
+shared vec4 sW[8u][32u];  // 8 oc x 32 vec4 (128 ch)      = 4,096 B
 
 void main() {
-    uint n = gl_WorkGroupID.x;
-    if (n >= pc.p2) return;
     uint tid = gl_LocalInvocationID.x;
-    // Global input is NHWC [pixel][128] = 2592 vec4 per sample.
-    for (uint u = tid; u < 2592u; u += 128u) {
-        uint p = u >> 5;
-        uint icg = u & 31u;
-        vec4 v = src4[n * 2592u + u];
-        uint base_ic = icg << 2;
-        sIn[(base_ic + 0u) * 81u + p] = v.x;
-        sIn[(base_ic + 1u) * 81u + p] = v.y;
-        sIn[(base_ic + 2u) * 81u + p] = v.z;
-        sIn[(base_ic + 3u) * 81u + p] = v.w;
+    uint total_m = pc.p2 * 81u;
+    uint mg0 = gl_WorkGroupID.x * 16u;
+
+    // Coalesced vec4 load of 16 pixels x 32 vec4 = 512 vec4 (4 per thread).
+    for (uint u = tid; u < 512u; u += 128u) {
+        uint pl = u >> 5;
+        uint kv = u & 31u;
+        uint mg = mg0 + pl;
+        sX[pl][kv] = (mg < total_m) ? src4[mg * 32u + kv] : vec4(0.0);
     }
-    // Weights [128][8] = 1024 floats at the aligned offset.
-    for (uint i = tid; i < 1024u; i += 128u) {
-        sW[i] = w[pc.p0 + i];
+    // Load weights [128][8] transposed into sW[oc][kv] (256 vec4, 2 per thread).
+    for (uint u = tid; u < 256u; u += 128u) {
+        uint oc = u & 7u;
+        uint kv = u >> 3;
+        uint ic0 = kv << 2;
+        uint base = pc.p0 + ic0 * 8u + oc;
+        sW[oc][kv] = vec4(
+            w[base + 0u],
+            w[base + 8u],
+            w[base + 16u],
+            w[base + 24u]
+        );
     }
     barrier();
-    uint base = n * 648u;
-    for (uint idx = tid; idx < 648u; idx += 128u) {
-        uint p = idx % 81u;
-        uint oc = idx / 81u;
-        float acc = w[pc.p1 + oc];
-        for (uint ic = 0u; ic < 128u; ++ic) {
-            acc = fma(sIn[ic * 81u + p], sW[ic * 8u + oc], acc);
-        }
-        dst[base + idx] = max(acc, 0.0);
+
+    uint pl = tid >> 3;
+    uint oc = tid & 7u;
+    uint mg = mg0 + pl;
+    if (mg >= total_m) return;
+
+    vec4 acc = vec4(0.0);
+#pragma unroll
+    for (uint k = 0u; k < 32u; ++k) {
+        acc = fma(sX[pl][k], sW[oc][k], acc);
     }
+    float v = acc.x + acc.y + acc.z + acc.w + w[pc.p1 + oc];
+    uint n = mg / 81u;
+    uint p = mg - n * 81u;
+    dst[n * 648u + oc * 81u + p] = max(v, 0.0);
 }

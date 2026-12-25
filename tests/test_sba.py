@@ -16,29 +16,62 @@ from engines.ai import cfg_session, set_engine_config, save_engine_config
 
 
 def test_ai_options_capability_matrix():
-    """D65: the engine menu follows the board size — the MCTS family has no
-    Normal backend, and AlphaZero-on-Normal has no trained model to serve."""
+    """The engine menu follows the board size: Normal includes MCTS + Solver,
+    while Ultimate hides Solver (no 9x9 tablebase) and adds AlphaZero/GRAVE."""
     assert set(ai_options_for("ultimate")) == {
         "AlphaZero",
         "Random",
         "Basic",
         "Minimax",
         "Minimax Pro",
-        "Solver",
         "MCTS",
         "MCTS+GRAVE",
     }
-    assert set(ai_options_for("normal")) == {"Random", "Basic", "Minimax", "Minimax Pro", "Solver"}
+    assert set(ai_options_for("normal")) == {
+        "Random",
+        "Basic",
+        "Minimax",
+        "Minimax Pro",
+        "Solver",
+        "MCTS",
+    }
+
+
+def test_ai_options_experimental_engines_toggle():
+    """[engine].experimental_engines exposes MCPS/RAVE/Flat MCTS on Ultimate
+    only while keeping Normal unaffected."""
+    set_engine_config({"engine": {"experimental_engines": True}})
+    try:
+        ult = ai_options_for("ultimate")
+        assert {
+            "MCTS+Hybrid",
+            "MCTS+MCPS",
+            "UBFM",
+            "Descent",
+            "MCTS+RAVE",
+            "Flat MCTS",
+        }.issubset(ult)
+        assert "Solver" not in ult
+        assert set(ai_options_for("normal")) == {
+            "Random",
+            "Basic",
+            "Minimax",
+            "Minimax Pro",
+            "Solver",
+            "MCTS",
+        }
+    finally:
+        set_engine_config()
 
 
 def test_bench_rejects_normal_mcts_family():
-    """bench on Normal with an MCTS-family engine must fail fast with the
-    capability message, not crash inside get_ai_move."""
+    """bench on Normal with an Ultimate-only MCTS variant must fail fast with
+    the capability message, not crash inside get_ai_move."""
     rc = bench(
         games=1,
         iterations=4,
         game_type="normal",
-        ai_a="MCTS",
+        ai_a="MCTS+GRAVE",
         ai_b="Random",
         quiet=True,
     )
@@ -259,23 +292,23 @@ def test_bench_smoke_table(capsys):
 
 
 def test_main_routes_tui(monkeypatch):
-    """The unified entry forwards --tui to the terminal app without
-    touching the desktop stack (fake tui module, no QApplication)."""
+    """The unified entry forwards --tui to the native Rust sba_tui binary
+    without touching the desktop stack (no QApplication)."""
     import types
-    import sys as _sys
     import pytest
-    import ui
+    from az import rustselfplay
     from session import SBA
 
-    calls = []
-    stub = types.SimpleNamespace(main=lambda: calls.append("tui") or 0)
-    # the routing imports ui.tui (D61): stub both the module table and the
-    # package attribute so the fake wins whichever path the import takes
-    monkeypatch.setitem(_sys.modules, "ui.tui", stub)
-    monkeypatch.setattr(ui, "tui", stub, raising=False)
+    seen = []
+    monkeypatch.setattr(rustselfplay, "find_exe", lambda name="sba_tui", root=None: "/fake/sba_tui")
+    monkeypatch.setattr(
+        SBA.subprocess,
+        "run",
+        lambda cmd, cwd=None: seen.append((cmd, cwd)) or types.SimpleNamespace(returncode=0),
+    )
     with pytest.raises(SystemExit) as ei:
         SBA.main(["--tui"])
-    assert calls == ["tui"] and ei.value.code == 0
+    assert seen == [(["/fake/sba_tui"], SBA.ROOT)] and ei.value.code == 0
 
 
 def test_main_forwards_az_subcommands(monkeypatch):
@@ -373,11 +406,13 @@ def test_native_report_names_the_missing_library_and_the_way_out(monkeypatch):
     not require a compiler. Before this, a missing sba_game surfaced as a
     RuntimeError inside a Qt slot: stderr only, menu left looking frozen."""
     from az import rustbridge
+    from engines import native
     from session import SBA
 
     monkeypatch.setattr(rustbridge, "_LIB_PATHS", ("Z:/nope/sba_game.dll",))
     monkeypatch.setattr(rustbridge, "_TRIED", False)
     monkeypatch.setattr(rustbridge, "_LIB", None)
+    monkeypatch.setattr(native, "available", lambda: True)
 
     # source checkout: point at dev.py
     monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
@@ -417,12 +452,14 @@ def test_native_report_is_none_when_both_libraries_load(monkeypatch):
 def test_bench_refuses_ultimate_without_the_native_layer(monkeypatch, capsys):
     """--bench defaults to Ultimate. Refuse with rc=2 and the diagnosis on
     stderr instead of dying on the first RustUltimateGame()."""
+    import pytest
     from az import rustbridge
     from session import SBA
 
     monkeypatch.setattr(rustbridge, "available", lambda: False)
-    rc = SBA.main(["--bench", "--games", "1", "--iters", "8"])
-    assert rc == 2
+    with pytest.raises(SystemExit) as ei:
+        SBA.main(["--bench", "--games", "1", "--iters", "8"])
+    assert ei.value.code == 2
     assert "sba_game" in capsys.readouterr().err
 
 
@@ -485,6 +522,7 @@ def test_alphazero_report_surfaces_rust_vulkan_failure(monkeypatch, tmp_path):
 
 
 def test_alphazero_report_is_none_with_rust_exe_and_safetensors(monkeypatch, tmp_path):
+    from az import rustinfer
     from session import SBA
 
     monkeypatch.setattr(SBA, "ROOT", str(tmp_path))
@@ -493,6 +531,7 @@ def test_alphazero_report_is_none_with_rust_exe_and_safetensors(monkeypatch, tmp
     exe = tmp_path / "target" / "release" / "sba_debug"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"")
+    monkeypatch.setattr(rustinfer, "probe_runtime", lambda path, exe=None, timeout=0: (True, None))
     assert SBA.alphazero_report("ultimate") is None
 
 
@@ -505,8 +544,8 @@ def test_ai_options_annotated_marks_only_the_engine_this_install_cannot_run(monk
 
     monkeypatch.setattr(SBA, "alphazero_report", lambda game_type: {"missing": ["sba_debug"]})
     marked = SBA.ai_options_annotated("ultimate")
-    assert "unavailable" in marked["AlphaZero"]
-    assert marked["Minimax"] == SBA.AI_OPTIONS["Minimax"]
+    assert SBA.t("unavailable", "不可用") in marked["AlphaZero"]
+    assert marked["Minimax"] == SBA.ai_options_for("ultimate")["Minimax"]
     assert list(marked) == list(SBA.ai_options_for("ultimate"))  # keys unchanged
 
     # Normal never offers AlphaZero at all, so nothing is marked there

@@ -51,7 +51,7 @@ jobs:
         run: mypy --check-untyped-defs src/engines/native.py src/az/rustbridge.py
 
       # Scoped C901 gate on src/ui/ (graduated after the H2 GamePage split —
-      # qtui.py 3,529 -> 804 lines, _paint_won_macros and tui._build cleared).
+      # qtui.py 3,529 -> 804 lines, _paint_won_macros cleared).
       # func_len.py remains warn-only across src/ until larger modules split.
       - name: Complexity (C901 gate on src/ui/)
         run: |
@@ -141,9 +141,21 @@ jobs:
         run: |
           for f in src/engines/sba_ultt.c src/engines/sba_rollout.c \
                    src/engines/sba_mcts.c src/engines/sba_rave.c \
-                   src/engines/sba_minimax.c; do
+                   src/engines/sba_mcps.c src/engines/sba_ubfm.c \
+                   src/engines/sba_hybrid.c src/engines/sba_minimax.c; do
             gcc -std=c11 -fsyntax-only -Wall -Wextra -Werror \
                 -D__stdcall= -Isrc/engines "$f"
+          done
+
+      # The same two validators the Release workflow runs before publishing
+      # (scores / citations / figure numbering and verbatim code quotes vs
+      # source). Stdlib only — a PR that drifts a quote or a table number
+      # turns red here instead of at tag time.
+      - name: Reports (scores, citations, verbatim code blocks)
+        run: |
+          for report in docs/*_Technical_Report.html; do
+            python docs/static-build/check-report.py "$report"
+            python docs/static-build/check-report-blocks.py "$report"
           done
 
   test:
@@ -171,6 +183,11 @@ jobs:
           pip install -r requirements.txt -r requirements-train.txt -r requirements-dev.txt
           pip install torch --index-url https://download.pytorch.org/whl/cpu
 
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
       # rustfmt gate: the workspace committed 28 unformatted spots for months
       # because nothing checked them. Runs before clippy so a formatting red
       # is unambiguous.
@@ -182,13 +199,13 @@ jobs:
       - name: Clippy
         run: cargo clippy --release -p sba_game -- -D warnings
 
-      - name: Install Rust (Linux)
-        if: runner.os == 'Linux'
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Clippy (sba-core)
         if: runner.os == 'Linux'
         run: cargo clippy -p sba-core -- -D warnings
+
+      - name: Clippy (sba-tui)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p sba-tui -- -D warnings
 
       - name: Rust tests (sba-core, cpu backend)
         if: runner.os == 'Linux'

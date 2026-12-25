@@ -93,13 +93,15 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
     if (out_tree) *out_tree = NULL;
     if (!cells || !macro || (player != 1 && player != 2)) return -2;
-    if (iterations <= 0 || iterations > (INT32_MAX - 64) / 2) return -2;
+    if (iterations <= 0 || iterations > 10000000) return -2;
 
     SbaBB target_bb;
     sba_bb_init(&target_bb, cells, macro);
 
-    /* 2x headroom: a reused subtree plus this search's new nodes. */
-    SbaTree *tree = tree_alloc(iterations * 2 + 64);
+    /* 2x headroom capped at 1M nodes (~100 MB) so huge budgets never OOM. */
+    int64_t cap64 = (int64_t)iterations * 2 + 64;
+    if (cap64 > 1048576) cap64 = 1048576;
+    SbaTree *tree = tree_alloc((int32_t)cap64);
     if (!tree) return -2;
     MctsNode *arena = tree->arena;
     int32_t max_nodes = tree->cap;
@@ -152,9 +154,11 @@ int32_t __stdcall sba_mcts_search(const int32_t *cells, const int32_t *macro,
                 && par[cur].bb.macro_won[1] == target_bb.macro_won[1]
                 && par[cur].bb.macro_open == target_bb.macro_open) {
                 int32_t new_root = copy_subtree(tree, prev, cur, -1);
-                if (new_root >= 0 && (int64_t)tree->n + iterations + 8 <= max_nodes) {
+                if (new_root >= 0 && tree->n < max_nodes) {
                     root = &arena[new_root];
                     root->parent = -1;
+                    root->move = -1;
+                    root->mover = 0;
                 } else {
                     tree->n = 0;   /* overflow: start from a fresh root */
                 }

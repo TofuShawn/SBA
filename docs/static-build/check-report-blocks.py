@@ -12,6 +12,9 @@
 規則：
   - 標註格式：<span class="tag">路徑</span> 第 a–b 行 — 說明
     （多個區間寫成「第 a–b、c–d 行」，破折號為 U+2013）。
+  - 承載標註的外框可為 <label class="codecap" for="cb-…"> 或
+    <div class="codecap">（Vulkan 報告用後者）；區塊內若含語法高亮
+    標籤（<span class="code-kw"> 等）比對前會先剝除。
   - 路徑自倉庫根目錄起算，必須是現有檔案。
   - 內文需以 HTML 跳脫 & < >。
 
@@ -32,15 +35,18 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT = ROOT / "docs" / "AlphaZero_UTTT_Technical_Report.html"
 
 BLOCK_RE = re.compile(
-    r'<label class="codecap" for="(?P<id>cb-[^"]+)"><span><span class="tag">(?P<tag>[^<]+)</span>'
-    r"\s*第\s*(?P<ranges>[\d、–\-, ]+?)\s*行(?P<rest>[^<]*)</span>.*?<pre><code[^>]*>(?P<code>.*?)</code></pre>",
+    r'<(?P<wrap>label|div) class="codecap"(?: for="(?P<id>[^"]+)")?>\s*'
+    r'<span><span class="tag">(?P<tag>[^<]+)</span>'
+    r"\s*第\s*(?P<ranges>[\d、–\-, ]+?)\s*行(?P<rest>[^<]*)</span>.*?</(?P=wrap)>\s*"
+    r"<pre><code[^>]*>(?P<code>.*?)</code></pre>",
     re.S,
 )
 
 
 def check_block(match: re.Match) -> list[str]:
     """Problems found in one code block; empty when it quotes its caption."""
-    bid, tag = match.group("id"), match.group("tag").strip()
+    bid = match.group("id") or f"L{match.string[: match.start()].count(chr(10)) + 1}"
+    tag = match.group("tag").strip()
     path = ROOT / tag
     ranges = [
         tuple(int(x) for x in r) for r in re.findall(r"(\d+)[–-](\d+)", match.group("ranges"))
@@ -55,7 +61,12 @@ def check_block(match: re.Match) -> list[str]:
         if a < 1 or a > b or b > len(source):
             return [f"{bid}: 行號區間 {a}–{b} 超出 {tag}（共 {len(source)} 行）"]
         expected += [line.rstrip() for line in source[a - 1 : b]]
-    got = [line.rstrip() for line in html.unescape(match.group("code")).strip("\n").split("\n")]
+    got = [
+        line.rstrip()
+        for line in html.unescape(re.sub(r"<[^>]+>", "", match.group("code")))
+        .strip("\n")
+        .split("\n")
+    ]
     while got and not got[-1]:
         got.pop()
     while expected and not expected[-1]:
@@ -66,7 +77,15 @@ def check_block(match: re.Match) -> list[str]:
         (i for i, (g, e) in enumerate(zip(got, expected)) if g != e),
         min(len(got), len(expected)),
     )
-    where = f"（對應檔案第 {ranges[0][0] + k} 行）" if k < len(expected) else ""
+    file_line = None
+    rem = k
+    for lo, hi in ranges:
+        span = hi - lo + 1
+        if rem < span:
+            file_line = lo + rem
+            break
+        rem -= span
+    where = f"（對應檔案第 {file_line} 行）" if file_line is not None else ""
     return [
         f"{bid}: 內文與 {tag} 第 {match.group('ranges').strip()} 行不符"
         f"——區塊第 {k + 1} 行起{where}；區塊 {len(got)} 行、標註區間共 {len(expected)} 行"

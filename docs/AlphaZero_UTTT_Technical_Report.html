@@ -416,7 +416,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-5">
-  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py</span> 第 98–116 行 — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py</span> 第 99–117 行 — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def encode(game):
     """Return tensor [4, size, size]:
     plane 0 = X marks, plane 1 = O marks, plane 2 = turn (1.0 if X to move),
@@ -458,7 +458,7 @@ pub struct SbaState {
 </ol>
 
 <h3>3.2 Minimax：alpha-beta 剪枝與 C 端求解</h3>
-<p>Minimax 家族已全面下沉 C（<span class="kbd">src/engines/sba_minimax.c</span>）：普通模式由 <span class="kbd">negamax_normal_bb()</span>／<span class="kbd">sba_minimax_normal()</span>（第 126–184 行）實作 fail-hard alpha-beta[10] 並依中心優先順序（<span class="kbd">ORDER = {4,0,2,6,8,1,3,5,7}</span>）打破平分（原 Python 基準實測空盤節點數由 549,946 降至 20,866，節省 96.2%）；終極模式則由 <span class="kbd">ab_ultt_bb()</span>／<span class="kbd">sba_minimax_ultimate()</span>（第 279–373 行）限深並搭配 <span class="kbd">eval_ultt_bb</span> 靜態評估。</p>
+<p>Minimax 家族已全面下沉 C（<span class="kbd">src/engines/sba_minimax.c</span>）：普通模式由 <span class="kbd">negamax_normal_bb()</span>／<span class="kbd">sba_minimax_normal()</span>（第 126–184 行）實作 fail-hard alpha-beta[10] 並依中心優先順序（<span class="kbd">ORDER = {4,0,2,6,8,1,3,5,7}</span>）打破平分（原 Python 基準實測空盤節點數由 549,946 降至 20,866，節省 96.2%）；終極模式則由 <span class="kbd">ab_ultt_bb()</span>／<span class="kbd">sba_minimax_ultimate()</span>（第 398–494 行）限深並搭配 <span class="kbd">eval_ultt_bb</span> 靜態評估。</p>
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-6">
   <label class="codecap" for="cb-6"><span><span class="tag">src/engines/sba_minimax.c</span> 第 126–143 行 — negamax_normal_bb：C 端 alpha-beta 求解核心</span><span>Minimax（C）</span><span class="code-hint"></span></label>
@@ -502,18 +502,85 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c1">
-  <label class="codecap" for="cb-c1"><span><span class="tag">src/engines/sba_minimax.c</span> 第 203–259 行 — eval_ultt_bb：宏觀／微觀靜態評估與 parity 殘局表</span><span>靜態評估（C）</span><span class="code-hint"></span></label>
-  <pre><code class="language-c">static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t use_tb) {
+  <label class="codecap" for="cb-c1"><span><span class="tag">src/engines/sba_minimax.c</span> 第 206–337 行 — eval_ultt_bb：宏觀／微觀靜態評估與 parity 殘局表</span><span>靜態評估（C）</span><span class="code-hint"></span></label>
+  <pre><code class="language-c">static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
+                           int32_t active, int32_t use_tb) {
     int32_t me = player - 1;
     int32_t op = me ^ 1;
     if (use_tb) tb_init();
 
     uint16_t mw_me = bb-&gt;macro_won[me];
     uint16_t mw_op = bb-&gt;macro_won[op];
-    double score = 1000.0 * (double)(SBA_LUT_POPCOUNT9[mw_me]
-                                     - SBA_LUT_POPCOUNT9[mw_op]);
+    uint16_t mopen = bb-&gt;macro_open;
+    uint16_t alive_me_mask = (uint16_t)(mw_me | mopen);
+    uint16_t alive_op_mask = (uint16_t)(mw_op | mopen);
+    double score = 0.0;
 
-    uint16_t om = bb-&gt;macro_open;
+    /* 1. Positional macro ownership */
+    uint16_t w = mw_me;
+    while (w) {
+        int32_t m = sba_bb_ctz16(w);
+        w &amp;= (uint16_t)(w - 1u);
+        score += MACRO_WIN_W[m];
+    }
+    w = mw_op;
+    while (w) {
+        int32_t m = sba_bb_ctz16(w);
+        w &amp;= (uint16_t)(w - 1u);
+        score -= MACRO_WIN_W[m];
+    }
+
+    /* 2. Live macro lines: score 2-in-a-row threats, 1-in-a-row alignment,
+     * macro forks, and compute per-open-macro live-line importance. */
+    int32_t mth_me = 0, mth_op = 0;
+    uint8_t live_cnt[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint16_t crit_mask = 0u;
+    for (int32_t l = 0; l &lt; 8; l++) {
+        uint16_t lm = SBA_LINE_MASKS[l];
+        int32_t me_alive = ((alive_me_mask &amp; lm) == lm);
+        int32_t op_alive = ((alive_op_mask &amp; lm) == lm);
+        if (me_alive) {
+            int32_t n_me = SBA_LUT_POPCOUNT9[mw_me &amp; lm];
+            uint16_t op_on = (uint16_t)(mopen &amp; lm);
+            if (n_me == 2) {
+                score += 240.0;
+                mth_me++;
+                crit_mask |= op_on;
+            } else if (n_me == 1) {
+                score += 45.0;
+            }
+            uint16_t t = op_on;
+            while (t) {
+                int32_t m = sba_bb_ctz16(t);
+                t &amp;= (uint16_t)(t - 1u);
+                live_cnt[m]++;
+            }
+        }
+        if (op_alive) {
+            int32_t n_op = SBA_LUT_POPCOUNT9[mw_op &amp; lm];
+            uint16_t op_on = (uint16_t)(mopen &amp; lm);
+            if (n_op == 2) {
+                score -= 240.0;
+                mth_op++;
+                crit_mask |= op_on;
+            } else if (n_op == 1) {
+                score -= 45.0;
+            }
+            uint16_t t = op_on;
+            while (t) {
+                int32_t m = sba_bb_ctz16(t);
+                t &amp;= (uint16_t)(t - 1u);
+                live_cnt[m]++;
+            }
+        }
+    }
+    if (mth_me &gt;= 2) score += 320.0;
+    if (mth_op &gt;= 2) score -= 320.0;
+
+    /* 3. Open micro-boards weighted by live-line participation (dead macros
+     * that sit on zero live lines get minimal weight so we don't waste moves
+     * fighting over them). */
+    uint16_t om = mopen;
     while (om) {
         int32_t m = sba_bb_ctz16(om);
         om &amp;= (uint16_t)(om - 1u);
@@ -523,39 +590,47 @@ pub struct SbaState {
         int32_t n_emp = SBA_LUT_POPCOUNT9[emp];
         int32_t n_my = SBA_LUT_POPCOUNT9[my];
         int32_t n_th = SBA_LUT_POPCOUNT9[th];
-        if (use_tb &amp;&amp; n_emp &lt;= 2) {
-            int32_t v = g_tb[tb_key_bb(bb-&gt;p[0][m], bb-&gt;p[1][m])];
+
+        double mw = (live_cnt[m] == 0)
+                        ? 0.15
+                        : (0.65 + 0.15 * (double)live_cnt[m]
+                           + (((crit_mask &gt;&gt; m) &amp; 1u) ? 0.65 : 0.0));
+
+        if (use_tb &amp;&amp; n_emp &lt;= 2 &amp;&amp; (bb-&gt;p[0][m] &amp; bb-&gt;p[1][m]) == 0u) {
+            int32_t tbk = tb_key_bb(bb-&gt;p[0][m], bb-&gt;p[1][m]);
+            int32_t v = (tbk &gt;= 0 &amp;&amp; tbk &lt; TB_SIZE) ? g_tb[tbk] : 127;
             if (v != 127) {
-                /* tb_solve(c, 1) stored values from the side-to-move at
-                 * parity (mine + theirs): even plies -&gt; X (1), odd -&gt; O (2). */
                 int32_t tb_cur = ((n_my + n_th) &amp; 1) ? 2 : 1;
                 int32_t sign = (tb_cur == player) ? 1 : -1;
-                score += 80.0 * (double)(v * sign);
+                score += 180.0 * mw * (double)(v * sign);
                 continue;
             }
         }
         int32_t f_me = SBA_LUT_POPCOUNT9[SBA_LUT_FORK_CELLS[my] &amp; emp];
         int32_t f_op = SBA_LUT_POPCOUNT9[SBA_LUT_FORK_CELLS[th] &amp; emp];
-        int32_t t_me = bb_count_threats(my, th, emp);
-        int32_t t_op = bb_count_threats(th, my, emp);
-        score += 40.0 * (double)(f_me - f_op);
-        score += 3.0 * (double)(t_me - t_op);
-        score += 0.5 * (double)(n_my - n_th);
+        int32_t t_me = SBA_LUT_POPCOUNT9[SBA_LUT_WIN_CELLS[my] &amp; emp];
+        int32_t t_op = SBA_LUT_POPCOUNT9[SBA_LUT_WIN_CELLS[th] &amp; emp];
+        int32_t ctr = (int32_t)((my &gt;&gt; 4) &amp; 1u) - (int32_t)((th &gt;&gt; 4) &amp; 1u);
+        int32_t crn = SBA_LUT_POPCOUNT9[my &amp; SBA_CORNER_MASK]
+                    - SBA_LUT_POPCOUNT9[th &amp; SBA_CORNER_MASK];
+        double sub = 50.0 * (double)(f_me - f_op)
+                   + 16.0 * (double)(t_me - t_op)
+                   + 10.0 * (double)ctr
+                   + 3.0 * (double)crn
+                   + 1.0 * (double)(n_my - n_th);
+        score += sub * mw;
     }
 
-    uint16_t mopen = bb-&gt;macro_open;
-    if ((SBA_LUT_WIN_CELLS[mw_me] &amp; mopen) != 0u) {
-        for (int32_t l = 0; l &lt; 8; l++) {
-            uint16_t lm = SBA_LINE_MASKS[l];
-            if (SBA_LUT_POPCOUNT9[mw_me &amp; lm] == 2 &amp;&amp; (mopen &amp; lm) != 0u)
-                score += 20.0;
-        }
-    }
-    if ((SBA_LUT_WIN_CELLS[mw_op] &amp; mopen) != 0u) {
-        for (int32_t l = 0; l &lt; 8; l++) {
-            uint16_t lm = SBA_LINE_MASKS[l];
-            if (SBA_LUT_POPCOUNT9[mw_op &amp; lm] == 2 &amp;&amp; (mopen &amp; lm) != 0u)
-                score -= 20.0;
+    /* 4. Tempo &amp; free-move awareness at horizon */
+    double tempo = (to_move == player) ? 1.0 : -1.0;
+    if (active &lt; 0 || active &gt;= SBA_N_MACROS || !(mopen &amp; (uint16_t)(1u &lt;&lt; active))) {
+        score += 100.0 * tempo;
+    } else {
+        int32_t tm = to_move - 1;
+        uint16_t emp_a = (uint16_t)(~(bb-&gt;p[0][active] | bb-&gt;p[1][active])
+                                    &amp; SBA_FULL9);
+        if ((SBA_LUT_WIN_CELLS[bb-&gt;p[tm][active]] &amp; emp_a) != 0u) {
+            score += 120.0 * tempo;
         }
     }
     return score;
@@ -564,17 +639,18 @@ pub struct SbaState {
 
 <p>殘局表本身是<b>惰性建表</b>：<span class="kbd">g_tb</span> 以 <span class="kbd">127</span> 為「未解」哨兵，<span class="kbd">tb_solve</span> 用 negamax 逐鍵遞迴、<span class="kbd">tb_init</span> 一次填滿並以 <span class="kbd">atomic_int g_tb_ready</span> 保證只跑一次（D51；導出 <span class="kbd">sba_minimax_tb_init</span> 供載入期呼叫），數學上與 <span class="kbd">src/sba-engine/src/tablebase.rs</span> 的 3<sup>9</sup> = 19,683 鍵表庫同構（原 Python 版 <span class="kbd">src/analysis/tablebase.py</span> 已隨 D97 退役），以 <span class="kbd">int8_t</span> 緊湊儲存。</p>
 <h3>3.4 Minimax Pro：C 端 negamax + 置換表 + Killer/LMR/Aspiration + 疊代加深</h3>
-<p>終極模式進階搜尋已下沉至 <span class="kbd">sba_minimax_pro()</span>（<span class="kbd">src/engines/sba_minimax.c</span> 第 723–844 行，經 <span class="kbd">native.py</span> → <span class="kbd">engine.rs parse_pro</span> 下傳（D97 取代 <span class="kbd">cengine._c_minimax_pro</span>）；D19 根節點排序修正後與普通 Minimax 統計持平）：</p>
+<p>終極模式進階搜尋已下沉至 <span class="kbd">sba_minimax_pro()</span>（<span class="kbd">src/engines/sba_minimax.c</span> 第 871–1011 行，經 <span class="kbd">native.py</span> → <span class="kbd">engine.rs parse_pro</span> 下傳（D97 取代 <span class="kbd">cengine._c_minimax_pro</span>）；D19 根節點排序修正後與普通 Minimax 統計持平）：</p>
 <ul>
-  <li><b>獨立置換表與鍵設計</b>：每次搜尋以 <span class="kbd">calloc</span> 配置 2 的冪容量置換槽（封頂 2<sup>20</sup>、收錄受 <span class="kbd">tt_max</span> 節流；第 738–747 行），徹底隔離並發搜尋；<span class="kbd">pro_key_bb()</span>（第 459–484 行）以 4 個 64 位字精確編碼盤面、宏觀態、<span class="kbd">player</span> 與 <span class="kbd">active</span>（195 位元、零雜湊碰撞），避免不同合法集錯用快取。</li>
-  <li><b>走法排序與 Killer／LMR</b>：<span class="kbd">pro_order_moves_bb()</span>（第 612–643 行）整合 TT 最佳步、雙 Killer 槽、阻斷致勝與位置偏好；<span class="kbd">pro_negamax_bb()</span>（第 646–721 行）在開關啟用時於深層非首要分支執行 LMR 縮深試探。</li>
+  <li><b>獨立置換表與鍵設計</b>：每次搜尋以 <span class="kbd">calloc</span> 配置 2 的冪容量置換槽（封頂 2<sup>20</sup>、受 <span class="kbd">tt_max</span> 與深度上限節流；第 885–894 行），徹底隔離並發搜尋；<span class="kbd">pro_key_bb()</span>（第 580–605 行）以 4 個 64 位字精確編碼盤面、宏觀態、<span class="kbd">player</span> 與 <span class="kbd">active</span>（195 位元、零雜湊碰撞），避免不同合法集錯用快取。</li>
+  <li><b>走法排序與 Killer／LMR</b>：<span class="kbd">pro_order_moves_bb()</span>（第 700–742 行）整合 TT 最佳步、雙 Killer 槽、History 啟發、阻斷致勝與位置偏好；<span class="kbd">pro_negamax_bb()</span>（第 756–869 行）以 PVS、LMR 縮深、RFP／前沿無效剪枝與 Killer／History 啟發加速搜尋。</li>
   <li><b>Aspiration Window 與時間上限</b>：疊代加深第 d 層以上一層分數 ± max(200, 10%) 開窗，越界則全窗重搜（第 777–782、808–830 行）；<span class="kbd">pro_elapsed_ms(t0) &gt; time_limit_ms</span> 即設定逾時旗標並回傳當前最佳解（第 801–804 行）。</li>
 </ul>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-7">
-  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 775–832 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
-  <pre><code class="language-c">    for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
+  <label class="codecap" for="cb-7"><span><span class="tag">src/engines/sba_minimax.c</span> 第 946–1020 行 — sba_minimax_pro：疊代加深 + Aspiration + 時間上限</span><span>Minimax Pro（C）</span><span class="code-hint"></span></label>
+  <pre><code class="language-c">
+    for (int32_t d = 1; d &lt;= depth &amp;&amp; !ps.timed_out; d++) {
         double alpha = -1e300, beta = 1e300;
         if (o-&gt;use_aspiration &amp;&amp; d &gt; 1 &amp;&amp; have_prev) {
             double margin = fabs(prev_val) * 0.1;
@@ -582,11 +658,12 @@ pub struct SbaState {
             alpha = prev_val - margin;
             beta = prev_val + margin;
         }
-        /* root ordering always by eval when enabled (depth = -1 sentinel) */
+        /* Root ordering: previous ID PV move first, then eval ordering */
         int32_t moves[81];
         double scores[81];
-        int32_t n = pro_order_moves_bb(&amp;bb, player, active, -1, &amp;ps, o, use_tb,
-                                       moves, scores);
+        int32_t pv_hint = have_prev ? best_move : -1;
+        int32_t n = pro_order_moves_bb(&amp;bb, player, active, -1, pv_hint, &amp;ps,
+                                       o, use_tb, moves, scores);
         double bv = -1e300;
         int32_t bm = -1;
         double root_alpha = alpha;
@@ -594,12 +671,28 @@ pub struct SbaState {
             SbaBB child = bb;
             int32_t next_active = -1;
             sba_bb_apply(&amp;child, moves[i] / 9, moves[i] % 9, cur, &amp;next_active);
-            double val = -pro_negamax_bb(&amp;child, next_player, next_active,
-                                         d - 1, -beta, -root_alpha, &amp;ps, o,
-                                         use_tb);
+            double val;
+            if (i == 0) {
+                val = -pro_negamax_bb(&amp;child, next_player, next_active,
+                                      d - 1, -beta, -root_alpha, &amp;ps, o,
+                                      use_tb);
+            } else {
+                double nw_eps = fmax(1e-3, fabs(root_alpha) * 1e-5);
+                double nw_beta = root_alpha + nw_eps;
+                if (nw_beta &gt; beta) nw_beta = beta;
+                val = -pro_negamax_bb(&amp;child, next_player, next_active,
+                                      d - 1, -nw_beta, -root_alpha, &amp;ps, o,
+                                      use_tb);
+                if (!ps.timed_out &amp;&amp; val &gt; root_alpha &amp;&amp; val &lt; beta) {
+                    val = -pro_negamax_bb(&amp;child, next_player, next_active,
+                                          d - 1, -beta, -root_alpha, &amp;ps, o,
+                                          use_tb);
+                }
+            }
             if (ps.timed_out) break;
             if (val &gt; bv) { bv = val; bm = moves[i]; }
             if (val &gt; root_alpha) root_alpha = val;
+            if (root_alpha &gt;= beta) break;
             if (time_limit_ms &gt; 0 &amp;&amp; pro_elapsed_ms(t0) &gt; time_limit_ms) {
                 ps.timed_out = 1;
                 break;
@@ -631,7 +724,8 @@ pub struct SbaState {
             if (ps.timed_out || bm &lt; 0) break;
         }
         prev_val = bv;
-        have_prev = 1;</code></pre>
+        have_prev = 1;
+</code></pre>
 </div>
 
 <h3>3.5 MCTS 家族：C 引擎承載</h3>
@@ -641,9 +735,8 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c2">
-  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/native.py</span> 第 228–290 行 — move()：家族派發與能力閘門（D97：JSON 邊界 sba_engine_request）</span><span>派發面</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">def move(
-    game,
+  <label class="codecap" for="cb-c2"><span><span class="tag">src/engines/native.py</span> 第 231–291 行 — move()：家族派發與能力閘門（D97：JSON 邊界 sba_engine_request）</span><span>派發面</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
     ai_type,
     budget=800,
     depth=3,
@@ -704,10 +797,11 @@ pub struct SbaState {
         "note": resp.get("note"),
         "top": None if top is None else [(str(t[0]), float(t[1]), float(t[2])) for t in top],
         "progress": resp.get("progress"),
-    }</code></pre>
+    }
+</code></pre>
 </div>
 
-<p>三個入口的差異只在 C 側樹型：<b>MCTS</b> 走完整樹並支援根並行（§5.4）；<b>MCTS+RAVE／GRAVE</b> 走 <span class="kbd">_c_rave_grave_move</span>——單線程（RAVE 統計的根並行是獨立專案），樹重用掛在 <span class="kbd">_C_PREV['RAVE']</span>／<span class="kbd">['GRAVE']</span>，bias 由 <span class="kbd">rave_k</span> 開關驅動；<b>Flat MCTS</b>（研究基線，不在選單）走平坦核，每著法以獨立 playout 評分。Tree-reuse 的所有權規則（D63：熱 arena 在 <span class="kbd">_TREE_REUSE_LOCK</span> 下 pop、獨佔直到寫回）與 §5.4 的根並行共用同一套槽位契約。</p>
+<p>三個入口均已隨 D97 下沉至 <span class="kbd">src/sba-engine/src/engine.rs</span>，差異只在 C 側樹型：<b>MCTS</b>（<span class="kbd">mcts_move</span>）與 <b>MCTS+RAVE／GRAVE</b>（<span class="kbd">rave_grave_move</span>，已於 <span class="kbd">73c260f</span> 支援根並行）皆可開多執行緒並行並透過 <span class="kbd">sba-engine</span> 的互斥樹快取槽位（<span class="kbd">"MCTS"</span>／<span class="kbd">"RAVE"</span>／<span class="kbd">"GRAVE"</span>）做樹重用，RAVE／GRAVE 的 bias 由 <span class="kbd">rave_k</span> 開關驅動；<b>Flat MCTS</b>（研究基線，不在標準選單）走平坦核，每著法以獨立 playout 評分。Tree-reuse 的所有權規則（D63／D97：熱 arena 在 <span class="kbd">pop_prev</span> 下獨佔取出、搜尋完由 <span class="kbd">park_prev</span> 寫回）與 §5.4 的根並行共用同一套槽位契約。</p>
 <h3>3.6 殘局表 Solver 與開局書</h3>
 <p>普通 3×3 井字棋的 3<sup>9</sup> = 19,683 個盤面已由預計算表庫驅動（D38）：<span class="kbd">Tablebase::solve()</span>（<span class="kbd">src/sba-engine/src/tablebase.rs</span> 第 70–80 行）以記憶化 DFS 一次求解全表，<span class="kbd">data/tt_normal.bin</span> 改由 Rust 寫出、僅供核對讀回；<span class="kbd">solver_move()</span>（第 155–179 行）專責普通模式完美落子（終極模式 Solver 由 <span class="kbd">ai</span> 導流至原生 C 樹）。原 Python 版 <span class="kbd">src/analysis/tablebase.py</span>（<span class="kbd">build_tablebase()</span>／<span class="kbd">build_micro_tablebase()</span>）已隨 D97 退役。</p>
 
@@ -809,7 +903,7 @@ pub fn solver_move(game: &amp;Normal) -&gt; Option&lt;usize&gt; {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-14">
-  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py</span> 第 131–169 行 — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py</span> 第 132–170 行 — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
   <pre><code class="language-python">class ResBlock(nn.Module):
     def __init__(self, channels):
         super().__init__()
@@ -918,8 +1012,9 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 38–94 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
+  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 60–132 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
 fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32) {
     while cur != NO_NODE {
         let node = &amp;mut tree.nodes[cur as usize];
@@ -931,7 +1026,12 @@ fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32) {
 
 /// Wave-mode backprop: strip virtual stats and accumulate sign-flipped real
 /// stats in one leaf-&gt;root walk.
-fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, mut value: f32) {
+fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, value: f32) {
+    let mut value = if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     while cur != NO_NODE {
         let node = &amp;mut tree.nodes[cur as usize];
         node.v_visits -= 1.0;
@@ -939,6 +1039,17 @@ fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, mut value: f32) {
         node.visits += 1.0;
         node.wins += value;
         value = -value;
+        cur = node.parent;
+    }
+}
+
+fn rollback_virtual_loss(tree: &amp;mut Tree, leaf: u32) {
+    tree.nodes[leaf as usize].queued_wave = 0;
+    let mut cur = leaf;
+    while cur != NO_NODE {
+        let node = &amp;mut tree.nodes[cur as usize];
+        node.v_visits -= 1.0;
+        node.v_wins -= VIRTUAL_LOSS;
         cur = node.parent;
     }
 }
@@ -959,7 +1070,7 @@ fn search_wave(
         let wave_id = tree.next_wave_stamp();
         batch.clear();
         while iterations &lt; limits.sims &amp;&amp; batch.len() &lt; limits.batch_size {
-            let leaf = tree.descend(limits.c_puct);
+            let leaf = tree.descend(limits.c_puct, limits.fpu_reduction);
             let leaf_node = &amp;tree.nodes[leaf as usize];
             let terminal = leaf_node.state.is_over();
             // python :373-374: stop collecting once an unexpanded leaf would queue twice
@@ -975,32 +1086,52 @@ fn search_wave(
                 add_virtual_loss(tree, leaf);
                 batch.push(leaf);
             }
-        }</code></pre>
+        }
+</code></pre>
 </div>
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 95–114 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">        // ---- ONE batched evaluate, then real backprop + expansion each ----
+  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 133–169 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+        // ---- ONE batched evaluate, then real backprop + expansion each ----
         if !batch.is_empty() {
             let planes: Vec&lt;[f32; 324]&gt; = batch
                 .iter()
                 .map(|&amp;id| tree.nodes[id as usize].state.planes())
                 .collect();
-            let replies = eval.evaluate_batch(planes)?;
-            if replies.len() != batch.len() {
-                return Err(format!(
-                    "evaluator returned {} rows for {} leaves (strict zip, python :409)",
-                    replies.len(),
-                    batch.len()
-                ));
-            }
-            for (leaf, (logits, value)) in batch.drain(..).zip(replies) {
+            let replies = match eval.evaluate_batch(planes) {
+                Ok(r) if r.len() == batch.len() =&gt; r,
+                Ok(r) =&gt; {
+                    let got = r.len();
+                    let want = batch.len();
+                    for leaf in batch.drain(..) {
+                        rollback_virtual_loss(tree, leaf);
+                    }
+                    return Err(format!(
+                        "evaluator returned {got} rows for {want} leaves (strict zip, python :409)"
+                    ));
+                }
+                Err(e) =&gt; {
+                    for leaf in batch.drain(..) {
+                        rollback_virtual_loss(tree, leaf);
+                    }
+                    return Err(e);
+                }
+            };
+            let mut iter = batch.drain(..).zip(replies);
+            while let Some((leaf, (logits, value))) = iter.next() {
                 let probs = softmax81(&amp;logits);
                 backprop_wave(tree, leaf, value);
-                expand_with_priors(tree, leaf, &amp;probs, limits, rng)?;
+                if let Err(e) = expand_with_priors(tree, leaf, &amp;probs, limits, rng) {
+                    for (rem_leaf, _) in iter {
+                        rollback_virtual_loss(tree, rem_leaf);
+                    }
+                    return Err(e);
+                }
             }
-        }</code></pre>
+        }
+</code></pre>
 </div>
 
 <h3>4.4 同步批次整合（非異步）：葉子並行批推理</h3>
@@ -1099,7 +1230,7 @@ pub fn play_game_with_schedule(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 577–669 行 — _optimize_step：D4 增強、KL／CE 損失、固定 128 批次與選配 AMP</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 587–679 行 — _optimize_step：D4 增強、KL／CE 損失、固定 128 批次與選配 AMP</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(
     model,
     optimizer,
@@ -1206,7 +1337,7 @@ pub fn play_game_with_schedule(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/rustselfplay.py</span> 第 261–298、421–482 行 — _partition_round/run_round：K 個 exe 進程分攤、共用截止時限與整輪重派</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/rustselfplay.py</span> 第 261–298、421–486 行 — _partition_round/run_round：K 個 exe 進程分攤、共用截止時限與整輪重派</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _partition_round(args, procs):
     """Split one round across `procs` exe processes: disjoint game
     counts (games/procs rounded up for every process except the last, which
@@ -1239,7 +1370,7 @@ pub fn play_game_with_schedule(
                 games=count,
                 threads=max(1, args.threads // procs),
                 seed_base=args.seed_base + first,
-                start_idx=first,
+                start_idx=args.start_idx + first,
                 temp_start=lo,
                 temp_end=hi,
             )
@@ -1306,6 +1437,10 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
             with contextlib.suppress(Exception):
                 w.proc.kill()
                 w.proc.wait()
+            for pipe in (w.proc.stdin, w.proc.stdout, w.proc.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        pipe.close()
         raise</code></pre>
 </div>
 
@@ -1316,8 +1451,9 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 111–145 行 — parse_pro/parse_pro_time：開關直達 C（D97）</span><span>Opts 橋</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">fn parse_pro(v: Option&lt;&amp;Value&gt;) -&gt; CProOpts {
+  <label class="codecap" for="cb-c3"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 120–155 行 — parse_pro/parse_pro_time：開關直達 C（D97）</span><span>Opts 橋</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+fn parse_pro(v: Option&lt;&amp;Value&gt;) -&gt; CProOpts {
     let mut o = CProOpts::default();
     let Some(x) = v else { return o };
     for (key, slot) in [
@@ -1339,7 +1475,7 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
         }
     }
     if let Some(n) = x.get("tt_max").and_then(Value::as_i64) {
-        o.tt_max = n as i32;
+        o.tt_max = n.clamp(0, i32::MAX as i64) as i32;
     }
     o
 }
@@ -1349,12 +1485,14 @@ fn parse_pro_time(v: Option&lt;&amp;Value&gt;) -&gt; (CProOpts, i32) {
     let ms = v
         .and_then(|x| x.get("time_limit_ms"))
         .and_then(Value::as_i64)
-        .unwrap_or(8000) as i32;
+        .unwrap_or(8000)
+        .clamp(0, i32::MAX as i64) as i32;
     (pro, ms)
-}</code></pre>
+}
+</code></pre>
 </div>
 
-<p>C 側 <span class="kbd">sba_minimax_pro</span>（<span class="kbd">sba_minimax.c</span> 第 723 行起）依序執行：終局檢查 → <span class="kbd">calloc</span> 配置置換槽（2 的冪容量、封頂 2<sup>20</sup>）與歸零 <span class="kbd">killers</span>（第 742–751 行）→ 疊代加深與 <span class="kbd">eval_ultt_bb</span> 靜態評估，並於 <span class="kbd">pro_elapsed_ms()</span> 超越 <span class="kbd">time_limit_ms</span> 時立即回傳當前最佳手。</p>
+<p>C 側 <span class="kbd">sba_minimax_pro</span>（<span class="kbd">sba_minimax.c</span> 第 871 行起）依序執行：終局檢查 → <span class="kbd">calloc</span> 配置置換槽（2 的冪容量、封頂 2<sup>20</sup>）與歸零 <span class="kbd">killers</span>（第 886–904 行）→ 疊代加深與 <span class="kbd">eval_ultt_bb</span> 靜態評估，並於 <span class="kbd">pro_elapsed_ms()</span> 超越 <span class="kbd">time_limit_ms</span> 時立即回傳當前最佳手。</p>
 
 <h3>5.4 C 樹根並行與樹重用：_c_mcts_move</h3>
 <div class="note"><b>v0.5.0+ 現況（D65）</b>：原 Python 並行合併路徑已退役；現行樹根並行與重用樹由 <span class="kbd">engine.rs mcts_move</span> 承載（D97，<span class="kbd">_c_mcts_move</span> 移植，見下方），Python 側仍於 FFI 呼叫釋放 GIL 後執行真正並行，並依 <b>D63 獨佔所有權</b>管理重用樹。</div>
@@ -1363,8 +1501,9 @@ fn parse_pro_time(v: Option&lt;&amp;Value&gt;) -&gt; (CProOpts, i32) {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 46–64、203–277 行 — pop_prev/park_prev 與 mcts_move：執行緒編排與重用 pop（D97）</span><span>根並行</span><span class="code-hint"></span></label>
-  <pre><code class="language-python">fn pop_prev(key: &amp;'static str, reuse: bool) -&gt; Option&lt;CTree&gt; {
+  <label class="codecap" for="cb-c4"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 46–64、257–322 行 — pop_prev/park_prev 與 mcts_move：執行緒編排與重用 pop（D97）</span><span>根並行</span><span class="code-hint"></span></label>
+  <pre><code class="language-python">
+fn pop_prev(key: &amp;'static str, reuse: bool) -&gt; Option&lt;CTree&gt; {
     if !reuse {
         return None;
     }
@@ -1392,8 +1531,7 @@ fn mcts_move(
     multithreaded: bool,
     workers: i64,
 ) -&gt; (Option&lt;Move&gt;, Vec&lt;CRootStat&gt;) {
-    let threads = if multithreaded { workers.max(1) } else { 1 };
-    let threads = threads.min(((budget / 400).max(1)) as i64).max(1) as usize;
+    let threads = resolve_threads(budget, multithreaded, workers);
     let prev = pop_prev("MCTS", reuse);
     let mut merged: Vec&lt;CRootStat&gt; = Vec::new();
     let mut parked_tree: Option&lt;CTree&gt; = None;
@@ -1402,19 +1540,19 @@ fn mcts_move(
     if threads &lt;= 1 {
         let seed = rand::thread_rng().gen::&lt;u64&gt;();
         if let Some((mv, stats, tree)) =
-            capi::mcts_search(game, budget.max(1) as i32, seed, opts, prev.as_ref())
+            capi::mcts_search(game, clamp_c_i32(budget as i64), seed, opts, prev.as_ref())
         {
             single_mv = mv;
             merged = stats;
             parked_tree = tree;
         }
     } else {
-        let per = ((budget / threads as u32).max(100)) as i32;
         type Slot = Option&lt;(Option&lt;i32&gt;, Vec&lt;CRootStat&gt;, Option&lt;CTree&gt;)&gt;;
         let results: Vec&lt;Slot&gt; = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(threads);
             for k in 0..threads {
                 let prev_ref = if k == 0 { prev.as_ref() } else { None };
+                let per = worker_budget(budget, threads, k);
                 handles.push(scope.spawn(move || {
                     let seed = rand::thread_rng().gen::&lt;u64&gt;();
                     capi::mcts_search(game, per, seed, opts, prev_ref)
@@ -1429,15 +1567,7 @@ fn mcts_move(
             if parked_tree.is_none() {
                 parked_tree = tree;
             }
-            for s in stats {
-                if let Some(e) = merged.iter_mut().find(|e| e.move_code == s.move_code) {
-                    e.visits += s.visits;
-                    e.wins += s.wins;
-                    e.draws += s.draws;
-                } else {
-                    merged.push(s);
-                }
-            }
+            merge_root_stats(&amp;mut merged, stats);
         }
     }
 
@@ -1457,7 +1587,8 @@ fn mcts_move(
         pick_merged_move(game, &amp;merged, budget)
     };
     (move_code.map(from_code), merged)
-}</code></pre>
+}
+</code></pre>
 </div>
 
 <p>合併與所有權的交接（<span class="kbd">_merge_mcts_results</span> / <span class="kbd">_park_prev</span>）：四元統計 <span class="kbd">(visits, wins, mover, draws)</span> 逐鍵相加（mover 計數也曾因只加首線程而靜默失真）；活 arena 取第一個非空者寫回 <span class="kbd">_C_PREV['MCTS']</span>；搜尋半途陣亡且無新 arena 時，把<b>未動過的熱樹原樣歸還</b>槽位（<span class="kbd">sba_mcts_search</span> 對 prev 是唯讀——不會污染）。D63 的所有權規則貫穿全段：熱 arena 在鎖下 <b>pop</b>，搜尋獨佔直到寫回；並行的 analysis 錯過槽位便自建 arena，絕不讀取搜尋中的樹。</p>

@@ -21,6 +21,7 @@ Models are saved to ./models/az_<game>.safetensors
 import argparse
 from collections import deque
 import csv
+import contextlib
 import os
 import random
 import shutil
@@ -313,8 +314,17 @@ def export_safetensors(model, path, *, size=None, channels=None, blocks=None):
     if blocks is not None:
         meta["blocks"] = str(int(blocks))
     safe = writable_path(path)
-    os.makedirs(os.path.dirname(safe) or ".", exist_ok=True)
-    save_file(sd, safe, metadata=meta)
+    parent = os.path.dirname(safe) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".sba-st-", suffix=".tmp", dir=parent)
+    os.close(fd)
+    try:
+        save_file(sd, tmp_path, metadata=meta)
+        os.replace(tmp_path, safe)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
     with open(safe, "rb") as fh:
         return hashlib.sha256(fh.read()).hexdigest()
 
@@ -679,7 +689,10 @@ def _absorb_records(replay, records, *, replay_cap):
     for states, targets, zs in records:
         replay.append((states, targets, zs))
         if len(replay) > replay_cap:
-            replay.pop(0)
+            if hasattr(replay, "popleft"):
+                replay.popleft()
+            else:
+                replay.pop(0)
         total += len(states)
     return total
 
@@ -746,7 +759,12 @@ def _make_evaluate(cfg, model, eval_openings, make_game_fn):
                     while not game.is_over():
                         az_turn = game.current == X if az_first else game.current == O
                         if az_turn:
-                            apply_move(game, _eval_az_move(game, weights_path, cfg.eval_az_sims))
+                            mv = _eval_az_move(game, weights_path, cfg.eval_az_sims)
+                            if mv is None:
+                                raise RuntimeError(
+                                    "AlphaZero returned no move on non-terminal board"
+                                )
+                            apply_move(game, mv)
                         else:
                             apply_move(game, get_ai_move(game, cfg.eval_ai, cfg.eval_sims))
                     r = game.result()
@@ -1142,11 +1160,9 @@ def train(cfg, hooks=None):
                         on_event({"type": "worker_lost", "game": it})
                     # one re-dispatch per missing contiguous index span so
                     # K-process gaps never duplicate or skip seeds
+                    # Always derive missing games from files actually on disk so a crash
+                    # that printed game_done without writing records still replays them.
                     missing_indices = [k for k in range(round_games_n) if k not in first_set]
-                    if not first_idx and res["games_done"] > 0:
-                        missing_indices = list(
-                            range(min(res["games_done"], round_games_n), round_games_n)
-                        )
                     spans = []
                     for k in missing_indices:
                         if spans and k == spans[-1][0] + spans[-1][1]:
@@ -1155,30 +1171,36 @@ def train(cfg, hooks=None):
                             spans.append((k, 1))
                     for span_i, (span_start, span_len) in enumerate(spans):
                         span_dir = retry_dir if span_i == 0 else f"{retry_dir}-{span_i}"
-                        span_args = replace(
-                            round_args,
-                            out_dir=span_dir,
-                            games=span_len,
-                            seed_base=(seed or 0) + (it - 1) + span_start,
-                            temp_start=temp_at_game(it - 1 + span_start, games),
-                            temp_end=temp_at_game(it - 1 + span_start + span_len - 1, games),
-                        )
-                        res = rustselfplay.run_round(
-                            span_args,
-                            exe=exe,
-                            on_event=on_event,
-                            timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
-                        )
-                        if res["crashed"]:
-                            raise RuntimeError("rust self-play died twice: %s" % res["stderr_tail"])
-                        sp_temps = res.get("temps") or {}
-                        sp_idx = rustselfplay.record_indices(span_dir)
-                        sp_recs = rustselfplay.load_records(span_dir)
-                        for j, rec in enumerate(sp_recs):
-                            retry_records.append(rec)
-                            retry_temps.append(sp_temps.get(sp_idx[j]) if j < len(sp_idx) else None)
-                        if span_i > 0:
-                            shutil.rmtree(span_dir, ignore_errors=True)
+                        try:
+                            span_args = replace(
+                                round_args,
+                                out_dir=span_dir,
+                                games=span_len,
+                                seed_base=(seed or 0) + (it - 1) + span_start,
+                                temp_start=temp_at_game(it - 1 + span_start, games),
+                                temp_end=temp_at_game(it - 1 + span_start + span_len - 1, games),
+                            )
+                            res = rustselfplay.run_round(
+                                span_args,
+                                exe=exe,
+                                on_event=on_event,
+                                timeout=max(config.MP_GAME_TIMEOUT, round_games * 120),
+                            )
+                            if res["crashed"]:
+                                raise RuntimeError(
+                                    "rust self-play died twice: %s" % res["stderr_tail"]
+                                )
+                            sp_temps = res.get("temps") or {}
+                            sp_idx = rustselfplay.record_indices(span_dir)
+                            sp_recs = rustselfplay.load_records(span_dir)
+                            for j, rec in enumerate(sp_recs):
+                                retry_records.append(rec)
+                                retry_temps.append(
+                                    sp_temps.get(sp_idx[j]) if j < len(sp_idx) else None
+                                )
+                        finally:
+                            if span_i > 0:
+                                shutil.rmtree(span_dir, ignore_errors=True)
                 # record_indices pairs position-for-position with
                 # load_records, so each record finds its exe-reported temp
                 records = rustselfplay.load_records(out_dir) + retry_records

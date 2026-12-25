@@ -106,6 +106,54 @@ int32_t __stdcall sba_grave_search(const int32_t *cells, const int32_t *macro,
                                    SbaTreeHandle *out_tree,
                                    const SbaTreeHandle prev_tree);
 
+/* Standalone Monte Carlo Permutation Search (sba_mcps.c, Cazenave 2025/2026).
+ * Same arena/handle contract as sba_mcts_search; zero bias hyperparameter. */
+int32_t __stdcall sba_mcps_search(const int32_t *cells, const int32_t *macro,
+                                  int32_t player, int32_t active,
+                                  int32_t iterations, uint64_t seed,
+                                  const SbaSearchOpts *opts,
+                                  int32_t *out_best, int32_t *out_count,
+                                  int32_t *out_moves, double *out_visits,
+                                  double *out_wins, int32_t *out_mover,
+                                  int32_t *out_draws,
+                                  SbaTreeHandle *out_tree,
+                                  const SbaTreeHandle prev_tree);
+
+/* Standalone Unbounded Best-First Minimax (sba_ubfm.c, Cohen-Solal & Cazenave).
+ * Same arena/handle contract as sba_mcts_search; uses bitboard static eval. */
+int32_t __stdcall sba_ubfm_search(const int32_t *cells, const int32_t *macro,
+                                  int32_t player, int32_t active,
+                                  int32_t iterations, uint64_t seed,
+                                  const SbaSearchOpts *opts,
+                                  int32_t *out_best, int32_t *out_count,
+                                  int32_t *out_moves, double *out_visits,
+                                  double *out_wins, int32_t *out_mover,
+                                  int32_t *out_draws,
+                                  SbaTreeHandle *out_tree,
+                                  const SbaTreeHandle prev_tree);
+int32_t __stdcall sba_descent_search(const int32_t *cells, const int32_t *macro,
+                                     int32_t player, int32_t active,
+                                     int32_t iterations, uint64_t seed,
+                                     const SbaSearchOpts *opts,
+                                     int32_t *out_best, int32_t *out_count,
+                                     int32_t *out_moves, double *out_visits,
+                                     double *out_wins, int32_t *out_mover,
+                                     int32_t *out_draws,
+                                     SbaTreeHandle *out_tree,
+                                     const SbaTreeHandle prev_tree);
+
+/* Standalone MCTS+Hybrid (sba_hybrid.c: GRAVE + Implicit Minimax + Solver). */
+int32_t __stdcall sba_hybrid_search(const int32_t *cells, const int32_t *macro,
+                                    int32_t player, int32_t active,
+                                    int32_t iterations, uint64_t seed, int32_t k,
+                                    const SbaSearchOpts *opts,
+                                    int32_t *out_best, int32_t *out_count,
+                                    int32_t *out_moves, double *out_visits,
+                                    double *out_wins, int32_t *out_mover,
+                                    int32_t *out_draws,
+                                    SbaTreeHandle *out_tree,
+                                    const SbaTreeHandle prev_tree);
+
 /* Minimax Pro options — separate struct so the SbaSearchOpts ABI
  * stays untouched; used only by sba_minimax_pro. */
 typedef struct {

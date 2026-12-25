@@ -83,7 +83,9 @@ impl GameRecord {
         out.extend_from_slice(&blob[8 + header_len..]);
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("g{game_idx:05}.safetensors"));
-        let tmp = dir.join(format!(".g{game_idx:05}.{}.tmp", std::process::id()));
+        static REC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = REC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!(".g{game_idx:05}.{}.{seq}.tmp", std::process::id()));
         fs::write(&tmp, &out).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &path).map_err(|e| {
             let _ = fs::remove_file(&tmp);
@@ -126,6 +128,24 @@ pub fn read_record(path: &Path) -> Result<GameRecord, String> {
             .map(|c| f32::from_le_bytes(*c))
             .collect())
     };
+    let states = f32s("states")?;
+    let policy = f32s("policy")?;
+    let z = f32s("z")?;
+    let n = z.len();
+    if states.len() != n.saturating_mul(324) {
+        return Err(format!(
+            "corrupt record: states len {} != z len {} * 324",
+            states.len(),
+            n
+        ));
+    }
+    if policy.len() != n.saturating_mul(81) {
+        return Err(format!(
+            "corrupt record: policy len {} != z len {} * 81",
+            policy.len(),
+            n
+        ));
+    }
     Ok(GameRecord {
         meta: RecordMeta {
             game_type: md.get("game_type").cloned().unwrap_or_default(),
@@ -134,9 +154,9 @@ pub fn read_record(path: &Path) -> Result<GameRecord, String> {
             sims: md.get("sims").and_then(|s| s.parse().ok()).unwrap_or(0),
             weights_sha: md.get("weights_sha").cloned().unwrap_or_default(),
         },
-        states: f32s("states")?,
-        policy: f32s("policy")?,
-        z: f32s("z")?,
+        states,
+        policy,
+        z,
     })
 }
 

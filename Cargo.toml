@@ -6,7 +6,7 @@
 
 [workspace]
 resolver = "2"
-members = ["src/sba-game", "src/sba-core", "src/sba-engine"]
+members = ["src/sba-game", "src/sba-core", "src/sba-engine", "src/sba-tui"]
 
 [profile.release]
 opt-level = 3

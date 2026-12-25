@@ -188,6 +188,9 @@ def test_stale_analysis_result_resets_busy_and_drains_pending(monkeypatch):
         triggered = []
         monkeypatch.setattr(gp, "trigger_analysis", lambda: triggered.append(True))
         gp.on_analysis_done([], (0.5, 0.0, 0.5), gen=1, step=0, gid=1)
+        # busy/pending are released when the worker thread finishes, even if
+        # its result was stale
+        gp._on_analysis_finished()
         assert gp.analysis_busy is False
         assert gp.analysis_pending is False
         assert triggered == [True]
@@ -396,13 +399,16 @@ def test_game_page_reveal_all_button_shortcut_and_reset_rules(monkeypatch):
         assert sealed
         assert not page.reveal_all_btn.isHidden()
         assert page.reveal_all_btn.text() == ""
-        assert "Reveal all" in page.reveal_all_btn.toolTip()
+        tip0 = page.reveal_all_btn.toolTip()
+        assert "Reveal all" in tip0 or "翻開所有" in tip0 or "翻开所有" in tip0
         assert not page.reveal_all_btn.icon().isNull()
         page.reveal_all_btn.click()
         _qapp().processEvents()
         assert sealed <= page.board.revealed_macros()
-        assert "Mask all" in page.reveal_all_btn.toolTip()
-        assert "Mask all" in page.reveal_all_btn.accessibleName()
+        tip1 = page.reveal_all_btn.toolTip()
+        acc1 = page.reveal_all_btn.accessibleName()
+        assert "Mask all" in tip1 or "遮罩所有" in tip1
+        assert "Mask all" in acc1 or "遮罩所有" in acc1
         QTest.keyClick(page, Qt.Key_R)
         _qapp().processEvents()
         assert not (sealed & page.board.revealed_macros())

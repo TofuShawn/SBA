@@ -1,0 +1,1326 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SBA 原生 Vulkan 計算後端技術報告 v1.2（Endfield 模板版）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Utilitarian + Repo Endfield Standalone Report · Compact hero with 2x2 meta · TOC + Figlist + §1-§7 + Appendix A · Bahnschrift/Noto Sans TC/JetBrains Mono · Endfield Dark (#000000/#09090b/#141517/#fffa00/#2dd4bf) + Print Paper Light · 2px radius · 4-col KPI bar · Endfield .arch + 3 dark inline SVG charts + verbatim Rust code walkthrough */
+
+/* ---- 1. Endfield 報告共用 tokens（暗色預設，對齊 docs/assets/endfield-report.css） ---- */
+:root {
+  --bg: #000000;
+  --panel: #09090b;
+  --surface: #141517;
+  --surface-2: #0f0f11;
+  --line: #35373c;
+  --line-strong: #46494f;
+  --line-soft: #2a2d31;
+  --ink: #ffffff;
+  --muted: #c6c9ce;
+  --dim: #9ba0a8;
+  --accent: #fffa00;
+  --accent-hover: #fffd4d;
+  --accent-ink: #09090b;
+  --danger: #ff4d4d;
+  --teal: #2dd4bf;
+  --link: #fffa00;
+  --code-bg: #0b0b0d;
+  --code-ink: #e6e6e6;
+  --code-chip: rgba(255, 255, 255, 0.085);
+  --r: 2px;
+  --measure: 760px;
+  --pad-x: max(28px, calc((100% - 960px) / 2));
+  --font-head: "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display",
+               "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+}
+
+/* ---- 2. reset 與基礎排版 -------------------------------------------------- */
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", "Segoe UI", sans-serif;
+  font-size: 15.8px;
+  line-height: 1.82;
+  letter-spacing: 0.01em;
+}
+::selection { background: var(--accent); color: var(--accent-ink); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.page {
+  --pad: var(--pad-x);
+  width: 100%;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 0 var(--pad) 90px;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+/* ---- 3. hero ------------------------------------------------------------- */
+header.hero {
+  position: relative;
+  background: var(--panel);
+  color: var(--ink);
+  border-top: 2px solid var(--accent);
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+  padding: 36px var(--pad) 24px;
+  margin: 0 calc(-1 * var(--pad)) 28px;
+}
+header.hero .kicker {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 10px;
+  font-variant-numeric: tabular-nums;
+}
+header.hero h1 {
+  margin: 0 0 10px;
+  font-size: 31px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  font-family: var(--font-head);
+  text-wrap: pretty;
+}
+header.hero h1 .sub-line {
+  display: block;
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-top: 4px;
+}
+header.hero .sub {
+  font-size: 14.5px;
+  color: var(--muted);
+  margin-bottom: 20px;
+  letter-spacing: 0.01em;
+}
+.meta {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px 28px;
+  font-size: 13px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.meta > span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.meta .mlabel {
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.meta b { color: var(--ink); font-weight: 600; }
+
+/* ---- 4. 標題與章節標籤 --------------------------------------------------- */
+h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 21px;
+  margin: 48px 0 16px;
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid var(--line-strong);
+  scroll-margin-top: 16px;
+  font-family: var(--font-head);
+  font-variant-numeric: tabular-nums;
+  text-wrap: pretty;
+}
+h2 .no {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+h2 .side {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+h3 {
+  font-size: 17px;
+  margin: 30px 0 10px;
+  color: var(--ink);
+  font-family: var(--font-head);
+  scroll-margin-top: 16px;
+  text-wrap: pretty;
+}
+h4 {
+  font-size: 15px;
+  margin: 18px 0 6px;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* ---- 5. 文字區塊與行內程式碼 ---------------------------------------------- */
+p { margin: 11px 0; text-align: justify; text-justify: inter-ideograph; }
+ul, ol { margin: 10px 0 12px; padding-left: 22px; }
+li { margin: 5px 0; text-align: justify; text-justify: inter-ideograph; }
+p, ul, ol, .small, .tbl-cap, .tbl-note,
+.note, .warn, .ok, .decide, .key, .callout { max-width: var(--measure); }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.small { font-size: 13px; color: var(--muted); }
+
+.kbd, code {
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  font-size: 0.87em;
+  color: var(--ink);
+  background: var(--code-chip);
+  border-radius: var(--r);
+  padding: 0.08em 0.34em;
+  overflow-wrap: anywhere;
+}
+pre {
+  margin: 0 0 18px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border: 1px solid var(--line);
+  border-radius: 0 0 var(--r) var(--r);
+  padding: 14px 16px;
+  overflow-x: auto;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12.8px;
+  line-height: 1.62;
+}
+pre code { background: transparent; padding: 0; font-size: inherit; }
+.code-kw { color: #fffa00; font-weight: 600; }
+.code-ty { color: #2dd4bf; }
+.code-cm { color: #8b8f96; font-style: italic; }
+.code-num { color: #93c5fd; }
+
+.codecap {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--r) var(--r) 0 0;
+  padding: 7px 14px;
+  margin: 18px 0 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.codecap .tag {
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.06em;
+}
+
+/* ---- 6. KPI 指標條、規格卡、流程條、提示框 --------------------------------- */
+.lead {
+  max-width: none;
+  font-size: 16px;
+  color: var(--ink);
+  border-left: 2px solid var(--accent);
+  padding-left: 14px;
+  margin: 12px 0 18px;
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0;
+  margin: 18px 0 22px;
+  border-top: 1.5px solid var(--line-strong);
+  border-bottom: 1.5px solid var(--line-strong);
+}
+.kpi {
+  border-right: 1px solid var(--line);
+  padding: 12px 16px;
+}
+.kpi:last-child { border-right: 0; }
+.kpi .k-eyebrow { font-size: 12px; color: var(--dim); margin-bottom: 3px; }
+.kpi .k-val {
+  font-family: var(--font-head);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 4px;
+}
+.kpi .k-val.teal { color: var(--teal); }
+.kpi .k-label { font-size: 13px; font-weight: 600; color: var(--ink); }
+.kpi .k-sub { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+
+.abstract-en {
+  font-size: 14.5px;
+  line-height: 1.72;
+  color: var(--muted);
+  border-left: 2px solid var(--line-strong);
+  padding-left: 14px;
+  margin: 12px 0 14px;
+  max-width: var(--measure);
+}
+
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+  margin: 16px 0;
+}
+.spec-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 14px 16px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.spec-card .sc-eyebrow {
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.spec-card.teal .sc-eyebrow { color: var(--teal); }
+.spec-card h4 { margin: 0 0 6px; font-size: 15px; color: var(--ink); }
+.spec-card p { margin: 4px 0; font-size: 13.8px; color: var(--muted); max-width: none; }
+.spec-card ul { margin: 6px 0 0; padding-left: 18px; max-width: none; }
+.spec-card li { margin: 3px 0; font-size: 13.5px; }
+
+.flow {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin: 16px 0 18px;
+}
+.flow-step {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.flow-step .fs-no {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.flow-step b { display: block; font-size: 14px; color: var(--ink); margin-bottom: 3px; }
+.flow-step span { color: var(--muted); font-size: 12.5px; line-height: 1.48; display: block; }
+
+.note, .warn, .ok, .decide, .key, .callout {
+  background: var(--surface-2);
+  border-left: 2.5px solid var(--line-strong);
+  padding: 10px 16px;
+  margin: 14px 0;
+  font-size: 14px;
+}
+.note { border-left-color: var(--accent); }
+.warn { border-left-color: var(--danger); }
+.ok, .key { border-left-color: var(--teal); }
+.note b, .note .t { color: var(--accent); }
+.ok b, .ok .t { color: var(--teal); }
+.warn b, .warn .t { color: var(--danger); }
+
+.chip {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: var(--r);
+  padding: 1px 7px;
+  vertical-align: 1px;
+  margin-left: 6px;
+}
+.chip.measured { color: var(--teal); border: 1px solid var(--teal); }
+.chip.defect { color: var(--danger); border: 1px solid var(--danger); }
+
+/* ---- 7. 表格（booktabs 橫線排版） ---------------------------------------- */
+.table-wrap { width: 100%; overflow-x: auto; margin: 10px 0 18px; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  background: transparent;
+  border-top: 1.5px solid var(--line-strong);
+  border-bottom: 1.5px solid var(--line-strong);
+}
+th, td {
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+th {
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 13px;
+  border-bottom: 1.5px solid var(--line-strong);
+}
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:nth-child(even) { background: var(--surface-2); }
+tbody tr:hover { background: var(--line-soft); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr.hl td { color: var(--ink); font-weight: 600; }
+tr.hl td.num { color: var(--accent); }
+
+.tbl-cap {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 22px 0 6px;
+  break-after: avoid;
+}
+.tbl-note { font-size: 12.5px; color: var(--muted); margin: 6px 0 14px; }
+
+/* ---- 8. 目錄與圖表清單 --------------------------------------------------- */
+nav.toc, #figlist {
+  border-top: 1.5px solid var(--line-strong);
+  border-bottom: 1px solid var(--line);
+  padding: 14px 0 16px;
+  margin: 18px 0 16px;
+}
+nav.toc h2, #figlist h2 {
+  margin: 0 0 8px;
+  border: 0;
+  padding: 0;
+  font-size: 13px;
+  color: var(--muted);
+  letter-spacing: 0.12em;
+}
+nav.toc ol, #figlist ol {
+  margin: 6px 0 4px;
+  padding-left: 0;
+  list-style: none;
+  columns: 2;
+  column-gap: 34px;
+  font-size: 14px;
+  max-width: none;
+}
+nav.toc li, #figlist li { break-inside: avoid; margin: 4px 0; text-align: left; }
+#figlist h3 {
+  margin: 12px 0 4px;
+  font-size: 12.5px;
+  color: var(--dim);
+  letter-spacing: 0.08em;
+  border-bottom: 1px solid var(--line-soft);
+  padding-bottom: 3px;
+}
+nav.toc a, #figlist a { color: var(--ink); font-weight: 500; }
+nav.toc a:hover, #figlist a:hover { color: var(--accent); }
+
+/* ---- 9. 圖表與架構圖容器 ------------------------------------------------- */
+.chart-wrap {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 16px 18px 14px;
+  margin: 18px 0;
+}
+.chart-wrap .cap { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.chart-wrap .cap b { color: var(--ink); font-weight: 700; }
+.chart-wrap svg { display: block; width: 100%; height: auto; }
+.svg-bar { transition: opacity 0.15s ease; }
+.svg-bar:hover { opacity: 0.82; }
+
+.arch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  margin: 14px 0 6px;
+  font-size: 13px;
+}
+.arch .box {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  padding: 9px 18px;
+  text-align: center;
+  min-width: 260px;
+  max-width: 580px;
+}
+.arch .box.hi { border-color: var(--accent); }
+.arch .box b { display: block; font-size: 13.8px; color: var(--ink); }
+.arch .box span { color: var(--muted); font-size: 12px; }
+.arch .arrow { color: var(--dim); font-size: 16px; line-height: 1; padding: 5px 0; }
+.arch .split {
+  display: flex;
+  gap: 18px;
+  justify-content: center;
+  align-items: stretch;
+  width: 100%;
+  max-width: 680px;
+}
+.arch .branch { flex: 1; display: flex; flex-direction: column; align-items: center; }
+.arch .branch .head {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border-radius: var(--r);
+  padding: 2px 10px;
+  margin-bottom: 8px;
+}
+.arch .branch.pol .head { color: var(--accent); border: 1px solid var(--accent); }
+.arch .branch.val .head { color: var(--teal); border: 1px solid var(--teal); }
+.arch .branch .box { min-width: 0; width: 100%; }
+
+/* ---- 10. 回到頂端與 footer ----------------------------------------------- */
+.to-top {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 5;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--r);
+  padding: 6px 12px;
+  text-decoration: none;
+}
+.to-top:hover { background: var(--accent-hover); text-decoration: none; }
+
+footer {
+  margin-top: 52px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* ---- 11. 響應式 ---------------------------------------------------------- */
+@media screen and (max-width: 820px) {
+  .spec-grid { grid-template-columns: 1fr; }
+  .kpi-grid, .flow { grid-template-columns: repeat(2, 1fr); }
+  nav.toc ol, #figlist ol { columns: 1; }
+  header.hero { padding: 30px var(--pad) 22px; }
+  header.hero h1 { font-size: 24px; }
+  header.hero h1 .sub-line { font-size: 17px; }
+  .arch .split { flex-direction: column; }
+}
+@media screen and (max-width: 520px) {
+  .meta, .kpi-grid, .flow { grid-template-columns: 1fr; }
+}
+
+/* ---- 12. 列印：A4 紙本淺色 + 標準列印保護 --------------------------------- */
+@media print {
+  @page { size: A4; margin: 12mm 8mm; background: #ffffff; }
+  :root { --pad-x: 4mm; }
+  html, body {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    background: #ffffff;
+    color: #000000;
+  }
+  body { margin: 0 !important; padding: 0 var(--pad-x) !important; }
+  .page {
+    --bg: #ffffff; --panel: #ffffff; --surface: #fdfdfb; --surface-2: #faf9f6;
+    --line: #cfcbc2; --line-strong: #9a958a; --line-soft: #e7e4dc;
+    --ink: #000000; --muted: #333333; --dim: #555555;
+    --accent: #0f172a; --accent-ink: #ffffff;
+    --danger: #8a1c1c; --teal: #0f766e; --link: #000000;
+    --code-bg: #f5f4f0; --code-ink: #000000;
+    --code-chip: rgba(15, 23, 42, 0.06);
+    padding: 0 !important;
+  }
+  .code-kw, .code-ty, .code-num { color: #000000; }
+  .code-cm { color: #555555; }
+  .to-top { display: none !important; }
+  header.hero { background: #ffffff; border-top: 2px solid #16181d; border-bottom: 1px solid #9a958a; margin: 0 0 18px; padding: 18px 0 14px; }
+  .meta { grid-template-columns: repeat(2, 1fr); }
+  nav.toc ol, #figlist ol { columns: 2; }
+  .kpi-grid { grid-template-columns: repeat(4, 1fr); break-inside: avoid; }
+  .flow, .spec-grid { break-inside: avoid; }
+  *:not(.img-wrap) { overflow: visible !important; }
+  * { white-space: normal !important; }
+  section, .sec, .sec-s { margin-top: 28px !important; }
+  table { display: table !important; width: 100% !important; max-width: 100% !important; table-layout: auto !important; border-collapse: collapse; font-size: 12px; }
+  thead { display: table-header-group; }
+  tfoot { display: table-row-group; }
+  th, td { overflow-wrap: break-word; padding: 6px 8px !important; }
+  img, svg { max-width: 100% !important; max-height: 185mm; height: auto; }
+  pre, code { white-space: pre-wrap !important; overflow-wrap: break-word; }
+  tr, li, dt, dd, img, svg, figure, blockquote, pre, article, .chart-wrap, .note, .ok, .warn { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6, dt, .tbl-cap, .cap { break-after: avoid; break-inside: avoid; }
+  p { orphans: 3; widows: 3; }
+  main > :last-child, section:last-child, ol:last-child, ul:last-child, li:last-child { margin-bottom: 0 !important; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <span class="kicker">SBA ENGINE · VULKAN COMPUTE BACKEND TECHNICAL REPORT · v1.2</span>
+  <h1>SBA 原生 Vulkan 計算後端技術報告<span class="sub-line">從 burn/wgpu 瓶頸到 2.05 ms 零依賴 AlphaZero 推論引擎的完整工程實錄</span></h1>
+  <div class="sub">單一命令緩衝區、三路自適應 3×3 卷積、FP16 Cooperative Matrix、ReBAR / HOST_CACHED 雙向路由與 Engine Lab 剖析</div>
+  <div class="meta">
+    <span><span class="mlabel">作者</span><b>TofuShawn</b></span>
+    <span><span class="mlabel">目標讀者</span><b>AI 系統與遊戲引擎開發人員</b></span>
+    <span><span class="mlabel">程式碼基準</span><b><span class="kbd">src/sba-core/src/vulkan.rs</span>（2,303 行，dev 795fe14 + ReBAR 修正）</b></span>
+    <span><span class="mlabel">對應決策與授權</span><b>D55–D86、D98 · CC BY-NC 4.0（文件）／ GPL-3.0-or-later（原始碼）</b></span>
+  </div>
+</header>
+
+<nav class="toc">
+  <h2>目錄 · CONTENTS</h2>
+  <ol>
+    <li><a href="#s1">1　執行摘要（中／英）</a></li>
+    <li><a href="#s2">2　演進背景：為何從 burn/wgpu 轉向原生 Vulkan（D55–D79）</a></li>
+    <li><a href="#s3">3　整體管線：單一命令緩衝區、靜態 BN 折疊與 16 次 Dispatch</a></li>
+    <li><a href="#s4">4　三路自適應 3×3 卷積與 11 支內嵌 SPIR-V 著色器</a></li>
+    <li><a href="#s5">5　記憶體路由：ReBAR 直寫與 HOST_CACHED 回讀修正</a></li>
+    <li><a href="#s6">6　工程化、RAII 清理與 Engine Lab 逐層剖析（D77–D86）</a></li>
+    <li><a href="#s7">7　已知取捨與後續優化方向</a></li>
+    <li><a href="#appendix">A　附錄：常數索引、決策對照、參考文獻與版本紀錄</a></li>
+  </ol>
+</nav>
+
+<section id="figlist">
+  <h2>圖表清單 · LIST OF FIGURES &amp; TABLES</h2>
+  <h3>圖（Figures）</h3>
+  <ol>
+    <li><a href="#fig1">圖 1</a>　RX 7900 XTX Batch-256 推論延遲與 16 局自對弈耗時演進（D74–D79）</li>
+    <li><a href="#fig2">圖 2</a>　Vulkan 單一命令緩衝區與雙頭並行前向管線（16 Dispatches）</li>
+    <li><a href="#fig3">圖 3</a>　不同批次大小下的 3×3 卷積工作組數與計算路徑切換</li>
+    <li><a href="#fig4">圖 4</a>　離散 GPU（ReBAR）與統一記憶體（APU/iGPU）雙向傳輸路徑</li>
+  </ol>
+  <h3>表（Tables）</h3>
+  <ol>
+    <li><a href="#tbl1">表 1</a>　RX 7900 XTX 四代推論後端實測對照（AZNet 9×9, 128ch, 5blk）</li>
+    <li><a href="#tbl2">表 2</a>　3×3 卷積三路分派規則與硬體對應（C=128）</li>
+    <li><a href="#tbl3">表 3</a>　11 支內嵌 SPIR-V 著色器功能清冊</li>
+    <li><a href="#tbl4">表 4</a>　VRAM 類型與雙向傳輸策略對照</li>
+    <li><a href="#tbl5">表 5</a>　<span class="kbd">src/sba-core/src/vulkan.rs</span> 關鍵編譯期常數</li>
+    <li><a href="#tbl6">表 6</a>　Vulkan 推論後端關鍵設計決策對照（D55–D86、D98）</li>
+    <li><a href="#tbl7">表 7</a>　版本紀錄（v1.0–v1.2）</li>
+  </ol>
+</section>
+
+<main>
+
+<section id="s1">
+  <h2><span class="no">1</span>執行摘要<span class="side both">雙側</span></h2>
+
+  <p class="lead">SBA 原生 Vulkan 計算後端（<span class="kbd">src/sba-core/src/vulkan.rs</span>，<span class="kbd">ash 0.38</span> + 11 支內嵌 SPIR-V 著色器 [1][2]）取代了原本受限於 SIMT 瓶頸的 <span class="kbd">burn/wgpu</span> 推論管線。在 Radeon RX 7900 XTX 上執行終極井字棋 <span class="kbd">AZNet(9, 128, 5)</span> 推論時，Batch-256 延遲從 <span class="kbd">34.01 ms</span> 降至 <b><span class="kbd">2.05 ms</span>（16.6× 加速）</b>，不僅反超本機 PyTorch ROCm（<span class="kbd">3.75 ms</span>，快 1.83×），更將 16 局 × 800 sims 自對弈從 <span class="kbd">106.31 s</span> 壓縮至 <b><span class="kbd">8.52 s</span>（12.5×）</b> [6]，且執行期完全不依賴 PyTorch、ROCm、NumPy 或 Vulkan SDK。</p>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="k-eyebrow">BATCH-256 FORWARD</div>
+      <div class="k-val">2.05 ms</div>
+      <div class="k-label">FP16 CoopMat 前向推論</div>
+      <div class="k-sub">16.6× 快於 wgpu · 1.83× 快於 ROCm</div>
+    </div>
+    <div class="kpi">
+      <div class="k-eyebrow">SELF-PLAY (16G×800S)</div>
+      <div class="k-val teal">12.5×</div>
+      <div class="k-label">端到端自對弈加速</div>
+      <div class="k-sub">106.31 s → 8.52 s（75.8 pos/s）</div>
+    </div>
+    <div class="kpi">
+      <div class="k-eyebrow">ACHIEVED THROUGHPUT</div>
+      <div class="k-val">~35.6 TFLOP/s</div>
+      <div class="k-label">主幹 3×3 卷積實測算力</div>
+      <div class="k-sub">端到端 27–30 TFLOP/s · 16 Dispatches</div>
+    </div>
+    <div class="kpi">
+      <div class="k-eyebrow">ZERO RUNTIME STACK</div>
+      <div class="k-val teal">11 支 SPV</div>
+      <div class="k-label">零 PyTorch / SDK 依賴</div>
+      <div class="k-sub">內嵌 SPIR-V + 動態載入 OS Vulkan Loader</div>
+    </div>
+  </div>
+
+  <p>本報告完整記錄 SBA 推論引擎從跨框架瓶頸診斷（D55–D74）到自研 Vulkan 計算後端落地（D76–D86）與離散卡 ReBAR 回讀修正的工程全貌。全篇聚焦四個關鍵設計：<b>（1）單一命令緩衝區與靜態 Conv+BN 折疊</b>，將整趟 ResNet 推論壓縮為 16 次 Dispatch 與單次圍欄同步；<b>（2）三路自適應 3×3 卷積調度</b>，依批次大小 <span class="kbd">N</span> 與硬體擴充自動切換 Split-K（<span class="kbd">N ≤ 16</span>）、FP16 <span class="kbd">VK_KHR_cooperative_matrix</span> [3] 與 FP32 純量分塊；<b>（3）非對稱雙向記憶體路由</b>，拆分 <span class="kbd">direct_in</span> 與 <span class="kbd">direct_out</span> 以避開離散顯示卡未快取 PCIe 回讀停頓 [4]；以及<b>（4）可觀測與防洩漏的生產級封裝</b>（RAII Guards、獨立結束碼與 Qt Engine Lab 逐層 GPU 時間戳剖析）。</p>
+
+  <div class="abstract-en">
+    <b>Abstract.</b> This standalone technical report details the architecture, kernel design, and measured performance of SBA's native Vulkan compute backend (<span class="kbd">src/sba-core/src/vulkan.rs</span>) for Ultimate Tic-Tac-Toe AlphaZero ResNet inference (<span class="kbd">AZNet(9, 128, 5)</span>: 1,576,810 parameters, 240.15 MFLOPs/board). Built directly on <span class="kbd">ash 0.38</span> with 11 compile-time embedded SPIR-V compute shaders, the backend replaces a SIMT-bottlenecked <span class="kbd">burn/wgpu</span> pipeline without introducing PyTorch, ROCm, or Vulkan SDK runtime dependencies. By folding BatchNorm statically at weight load, recording all 16 dispatches into a single command buffer, dispatching 3×3 backbone convolutions across three adaptive paths (9-tap Split-K for <span class="kbd">N ≤ 16</span>, FP16 <span class="kbd">VK_KHR_cooperative_matrix</span> for <span class="kbd">N &gt; 16</span>, and tiled FP32 fallbacks), and splitting host-visible I/O into write-only ReBAR (<span class="kbd">direct_in</span>) vs. <span class="kbd">HOST_CACHED</span>-only readback (<span class="kbd">direct_out</span>), SBA cuts Radeon RX 7900 XTX batch-256 latency from 34.01 ms to 2.05 ms (1.83× faster than local PyTorch ROCm at 3.75 ms) and accelerates 16-game × 800-sim self-play by 12.5× (106.31 s → 8.52 s) with identical seed-100 move selection.
+  </div>
+</section>
+
+<section id="s2">
+  <h2><span class="no">2</span>演進背景：為何從 burn/wgpu 轉向原生 Vulkan（D55–D79）<span class="side dl">瓶頸歸因</span></h2>
+
+  <p>在 D55 決定將核心引擎朝 Rust-first 收斂後，SBA 最初選用純 Rust 深度學習框架 <span class="kbd">burn</span>（<span class="kbd">wgpu</span> 後端）來承接免 PyTorch 推論 [6]。然而經過三輪實測探針（D57、D64、D74），團隊確認純靠上層工程無法突破 <span class="kbd">burn/wgpu</span> 的底層上限：</p>
+  <ul>
+    <li><b>SIMT 算力觸頂（D64）</b>：<span class="kbd">cubecl-linalg</span> 在 <span class="kbd">K % 32 ≠ 0 ∧ N % 64 == 0</span> 條件下觸發邊界檢查失敗，<span class="kbd">cmma</span> 矩陣路徑始終未能啟用；在 Radeon RX 7900 XTX 上實測上限僅約 <b>720 GFLOP/s</b>（約硬體峰值 1%），Batch-256 推論卡在 <span class="kbd">34.01 ms</span> [6]。</li>
+    <li><b>升級框架反而退步（D74）</b>：實測升級 <span class="kbd">burn 0.21.0</span> 後，同一張卡上的 Batch-256 從 <span class="kbd">34.01 ms</span> 惡化至 <span class="kbd">43.38 ms</span>（慢 27.6%），800 sims 搜尋從 <span class="kbd">115.99 ms</span> 退步至 <span class="kbd">145.16 ms</span>（慢 25.1%），迫使專案退回 <span class="kbd">burn 0.16.1</span> [6]。</li>
+    <li><b>原生 Vulkan 分兩階段反超（D76 → D79）</b>：既然終極井字棋模型結構固定（<span class="kbd">9×9</span> 空間、標準 ResNet），直接以 <span class="kbd">ash 0.38</span> 撰寫專精著色器遠比等待通用框架上游修復更可控。Step 1（FP32 LDS 融合著色器，D76）便將 Batch-256 壓至 <span class="kbd">4.72 ms</span> 並在小批次反超 ROCm；Step 2（FP16 Cooperative Matrix，D79）進一步降到 <b><span class="kbd">2.05 ms</span></b>，達成全面反超 [6]。</li>
+  </ul>
+
+  <p class="tbl-cap" id="tbl1">表 1　RX 7900 XTX 四代推論後端實測對照（AZNet 9×9, 128ch, 5blk）<span class="chip measured">實測</span></p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>推論後端與階段</th>
+          <th class="num">Batch-256</th>
+          <th class="num">Batch-64</th>
+          <th class="num">Priors (N=1)</th>
+          <th class="num">800 sims 搜尋</th>
+          <th class="num">16 局自對弈（8 執行緒）</th>
+          <th class="num">相對 wgpu</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="kbd">burn 0.21.0</span>（wgpu，D74 否決）</td>
+          <td class="num">43.38 ms</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">145.16 ms</td>
+          <td class="num">—</td>
+          <td class="num">0.78×</td>
+        </tr>
+        <tr>
+          <td><span class="kbd">burn 0.16.1</span>（wgpu 基準，D74/D77）</td>
+          <td class="num">34.01 ms</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">115.99–126.7 ms</td>
+          <td class="num">106.31 s（7.5 pos/s）</td>
+          <td class="num">1.00×</td>
+        </tr>
+        <tr>
+          <td>PyTorch ROCm（本機訓練通道，D76）</td>
+          <td class="num">3.75–3.80 ms</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">9.07×</td>
+        </tr>
+        <tr>
+          <td>原生 Vulkan Step 1（FP32 LDS，D76/D77）</td>
+          <td class="num">4.72 ms</td>
+          <td class="num">1.46 ms</td>
+          <td class="num">0.83 ms</td>
+          <td class="num">16.72 ms</td>
+          <td class="num">14.61 s（46.2–49.8 pos/s）</td>
+          <td class="num">7.27×</td>
+        </tr>
+        <tr class="hl">
+          <td>原生 Vulkan Step 2（FP16 CoopMat，D79/D86）</td>
+          <td class="num">2.05 ms</td>
+          <td class="num">0.97 ms</td>
+          <td class="num">0.4–0.5 ms</td>
+          <td class="num">8–11 ms</td>
+          <td class="num">8.52 s（75.8 pos/s）</td>
+          <td class="num">12.5× / 16.6×</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tbl-note">註：數據均採自 <span class="kbd">docs/decisions.md</span> D74、D76、D77、D79、D85、D86 於 Radeon RX 7900 XTX 上之交錯三輪中位數實測；最後一欄為「自對弈端到端／Batch-256 推論」相對於 <span class="kbd">burn 0.16.1</span> 的加速倍數。</p>
+
+  <div class="chart-wrap">
+    <div class="cap" id="fig1"><b>圖 1　RX 7900 XTX Batch-256 推論延遲與 16 局自對弈耗時演進（D74–D79）</b>（橫條越短越快；原生 Vulkan FP16 CoopMat 不僅比 <span class="kbd">burn/wgpu</span> 快 16.6 倍，單次 Batch-256 亦比本機 PyTorch ROCm 快 1.83 倍）。</div>
+    <svg viewBox="0 0 700 320" width="100%" role="img" aria-label="RX 7900 XTX Batch-256 推論延遲對照圖">
+      <rect x="0" y="0" width="700" height="320" fill="#141517"/>
+      <text x="195" y="28" fill="#c6c9ce" font-size="13" font-weight="600">Batch-256 單次前向推論延遲（越短越快）</text>
+      <text x="665" y="28" text-anchor="end" fill="#9ba0a8" font-size="12">單位：毫秒（ms）</text>
+
+      <!-- Vertical gridlines (scale: 0..45ms mapped to x=195..645, 10px per ms) -->
+      <g stroke="#2a2d31" stroke-width="1">
+        <line x1="195" y1="45" x2="195" y2="275"/>
+        <line x1="295" y1="45" x2="295" y2="275"/>
+        <line x1="395" y1="45" x2="395" y2="275"/>
+        <line x1="495" y1="45" x2="495" y2="275"/>
+        <line x1="595" y1="45" x2="595" y2="275"/>
+      </g>
+      <g fill="#9ba0a8" font-size="12" text-anchor="middle">
+        <text x="195" y="294">0</text>
+        <text x="295" y="294">10</text>
+        <text x="395" y="294">20</text>
+        <text x="495" y="294">30</text>
+        <text x="595" y="294">40 ms</text>
+      </g>
+
+      <!-- Bar 1: burn 0.21.0 (43.38 ms -> 433.8 px) -->
+      <text x="184" y="74" text-anchor="end" fill="#9ba0a8" font-size="13">burn 0.21.0 (wgpu)</text>
+      <g class="svg-bar">
+        <title>burn 0.21.0 (wgpu): 43.38 ms（較 0.16.1 退步 27.6%）</title>
+        <rect x="195" y="55" width="434" height="26" rx="2" fill="#46494f"/>
+        <text x="636" y="73" fill="#c6c9ce" font-size="12.5">43.38</text>
+      </g>
+
+      <!-- Bar 2: burn 0.16.1 (34.01 ms -> 340.1 px) -->
+      <text x="184" y="120" text-anchor="end" fill="#c6c9ce" font-size="13">burn 0.16.1 (wgpu)</text>
+      <g class="svg-bar">
+        <title>burn 0.16.1 (wgpu): 34.01 ms（16 局自對弈 106.31 s）</title>
+        <rect x="195" y="101" width="340" height="26" rx="2" fill="#64748b"/>
+        <text x="543" y="119" fill="#c6c9ce" font-size="12.5">34.01 ms</text>
+      </g>
+
+      <!-- Bar 3: Vulkan FP32 (4.72 ms -> 47.2 px) -->
+      <text x="184" y="166" text-anchor="end" fill="#ffffff" font-size="13">Vulkan FP32 (D76)</text>
+      <g class="svg-bar">
+        <title>原生 Vulkan Step 1 (FP32 LDS): 4.72 ms（16 局自對弈 14.61 s）</title>
+        <rect x="195" y="147" width="47" height="26" rx="2" fill="#2dd4bf"/>
+        <text x="250" y="165" fill="#2dd4bf" font-size="12.5" font-weight="600">4.72 ms（7.27× 自對弈）</text>
+      </g>
+
+      <!-- Bar 4: PyTorch ROCm (3.75 ms -> 37.5 px) -->
+      <text x="184" y="212" text-anchor="end" fill="#c6c9ce" font-size="13">PyTorch ROCm</text>
+      <g class="svg-bar">
+        <title>PyTorch ROCm (本機基準): 3.75 ms</title>
+        <rect x="195" y="193" width="38" height="26" rx="2" fill="#60a5fa"/>
+        <text x="241" y="211" fill="#c6c9ce" font-size="12.5">3.75 ms（需完整 ROCm 堆疊）</text>
+      </g>
+
+      <!-- Bar 5: Vulkan FP16 CoopMat (2.05 ms -> 20.5 px) -->
+      <text x="184" y="258" text-anchor="end" fill="#fffa00" font-size="13" font-weight="700">Vulkan CoopMat (D79)</text>
+      <g class="svg-bar">
+        <title>原生 Vulkan Step 2 (FP16 CoopMat): 2.05 ms（16.6× 快於 wgpu，1.83× 快於 ROCm，16 局自對弈 8.52 s）</title>
+        <rect x="195" y="239" width="21" height="26" rx="2" fill="#fffa00"/>
+        <text x="224" y="257" fill="#fffa00" font-size="13" font-weight="700">2.05 ms（16.6× 快於 wgpu · 1.83× 快於 ROCm）</text>
+      </g>
+    </svg>
+  </div>
+</section>
+
+<section id="s3">
+  <h2><span class="no">3</span>整體管線：單一命令緩衝區、靜態 BN 折疊與 16 次 Dispatch<span class="side dl">推論架構</span></h2>
+
+  <p>終極井字棋神經網路 <span class="kbd">AZNet(9, 128, 5)</span> 規模精巧：解析公式釘定為 <b><span class="kbd">1,576,810</span> 個參數</b>、單盤面 <b><span class="kbd">240,145,040</span> FLOPs</b>（約 240.15 MFLOPs），輸入為 <b><span class="kbd">4 × 9 × 9 = 324</span> 個 <span class="kbd">float32</span> 特徵平面</b> [2][6]。這類中小型網路在傳統框架中最容易死於「CPU 核心啟動開銷高於 GPU 算術時間」 [5]。</p>
+
+  <p>因此，SBA 將整趟 ResNet 前向推論壓縮為 <b>16 次 Compute Dispatch</b>（1 次輸入打包＋1 次 Stem 3×3 卷積＋10 次殘差塔 3×3 卷積＋2 次 1×1 降維頭＋2 次全連接輸出頭），全部錄製進<b>單一 <span class="kbd">VkCommandBuffer</span></b>，層間僅插入輕量級 <span class="kbd">vkCmdPipelineBarrier</span>（Compute-to-Compute），整趟推論僅需一次 <span class="kbd">vkQueueSubmit</span> 與一次 <span class="kbd">vkWaitForFences</span> [1][2]。在 RX 7900 XTX 上，這 10 層主幹 3×3 卷積佔據總 GPU 時間約 <b>91%</b>，剩餘 6 個核心合計僅約 8–9% [6]。</p>
+
+  <div class="chart-wrap">
+    <div class="cap" id="fig2"><b>圖 2　Vulkan 單一命令緩衝區與雙頭並行前向管線（16 Dispatches）</b>（BatchNorm 已於載入權重時靜態折疊進卷積權重與偏置；殘差塔採用 Ping-Pong 顯存緩衝複用，Policy 與 Value 雙頭於同區段並行派發）。</div>
+    <div class="arch">
+      <div class="box">
+        <b>CPU 編碼棋盤（N × 4 × 9 × 9 = N × 324 float32）</b>
+        <span><span class="kbd">direct_in</span>：ReBAR 寫入合併直寫 VRAM ／ 否則經 HOST_VISIBLE Staging 複製</span>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="box">
+        <b>[Dispatch 1] pack_input.spv</b>
+        <span>將平面特徵轉換為 GPU 連續對齊張量佈局</span>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="box hi">
+        <b>[Dispatch 2] Stem Conv 3×3 ＋ ReLU（4 → 128）</b>
+        <span><span class="kbd">conv_generic.spv</span>（BatchNorm 預折疊為零額外核心）</span>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="box hi">
+        <b>[Dispatches 3–12] Residual Tower × 5 區塊（10 層 Conv 3×3，佔 ~91% GPU 時間）</b>
+        <span>依批次 <span class="kbd">N</span> 與硬體擴充自動路由：Split-K（≤16）／ FP16 CoopMat（&gt;16）／ FP32 Tile</span>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="split">
+        <div class="branch pol">
+          <div class="head">Policy Head（Dispatches 13, 15）</div>
+          <div class="box">
+            <b>head_conv1x1_c128（128 → 8）＋ pol_fc（648 → 81）</b>
+            <span>162 次 <span class="kbd">vec4</span> 點積輸出 81 格落子 logits</span>
+          </div>
+        </div>
+        <div class="branch val">
+          <div class="head">Value Head（Dispatches 14, 16）</div>
+          <div class="box">
+            <b>head_conv1x1_c128（128 → 8）＋ val_fc（648 → 64 → 1 + tanh）</b>
+            <span>單一核心融合雙層全連接與勝率壓縮 [-1, 1]</span>
+          </div>
+        </div>
+      </div>
+      <div class="arrow">↓</div>
+      <div class="box">
+        <b>GPU DMA → HOST_CACHED 回讀至 CPU（N × 82 float32：81 logits + 1 value）</b>
+        <span><span class="kbd">direct_out</span> 僅在統一記憶體 APU/iGPU 啟用；離散顯卡一律走快取 Staging</span>
+      </div>
+    </div>
+  </div>
+
+  <h3>3.1 四項低開銷基礎設計</h3>
+  <div class="flow">
+    <div class="flow-step">
+      <span class="fs-no">01 · BN FOLDING</span>
+      <b>靜態 Conv+BN 折疊</b>
+      <span>載入 <span class="kbd">.safetensors</span> 時於 <span class="kbd">weights.rs</span> 將 μ、σ、γ、β 合併進卷積核與偏置，推論期零 BN 核心、零額外顯存頻寬。</span>
+    </div>
+    <div class="flow-step">
+      <span class="fs-no">02 · PUSH CONSTANTS</span>
+      <b>32-byte 參數直傳</b>
+      <span>各層張量維度與開關透過 <span class="kbd">PUSH_SIZE = 32</span> 位元組 Push Constants 傳入，省去 Uniform Buffer 配置與更新。</span>
+    </div>
+    <div class="flow-step">
+      <span class="fs-no">03 · EXACT ROWS</span>
+      <b>精確列數零填充</b>
+      <span>不同於 PyTorch/MIOpen 需把批次補齊至 256 寬，Vulkan 直接吃精確 <span class="kbd">N</span> 列，低分支局面不浪費一絲算力 [6]。</span>
+    </div>
+    <div class="flow-step">
+      <span class="fs-no">04 · PIPELINE CACHE</span>
+      <b>磁碟管線快取</b>
+      <span>依 <span class="kbd">vendor_id / device_id / driver</span> 持久化 <span class="kbd">vk::PipelineCache</span>，11 支內嵌 SPIR-V 二次啟動瞬時就緒 [1]（D98）。</span>
+    </div>
+  </div>
+</section>
+
+<section id="s4">
+  <h2><span class="no">4</span>三路自適應 3×3 卷積與 11 支內嵌 SPIR-V 著色器<span class="side dl">核心計算</span></h2>
+
+  <p>因為 10 層主幹 3×3 卷積（<span class="kbd">C = 128</span>）佔據 91% 推論時間，整個後端的效能成敗幾乎取決於這 10 層。終極井字棋的空間維度僅 <span class="kbd">9 × 9 = 81</span> 格，使輸出矩陣高度 <span class="kbd">M = N × 81</span> 在不同任務間跨度極大：單盤面先驗評估（<span class="kbd">N = 1</span>）只有 81 列，批次自對弈（<span class="kbd">N = 256</span>）則達 20,736 列。實測亦顯示 FP32 LDS 卷積已觸頂——8×8 暫存器分塊反而變慢，純 FMA 診斷僅 <span class="kbd">0.226 ms</span> 而實際耗時 <span class="kbd">0.380 ms</span>，明顯受限於 LDS 與 FP32 吞吐 [6]。</p>
+
+  <p>為此，<span class="kbd">vulkan.rs</span> 針對 <span class="kbd">C = 128</span> 實作了三路動態分派：小批次靠 <b>Split-K</b> 拉高並行度填滿所有 CU/SM；大批次靠 <b>FP16 Cooperative Matrix（WMMA）</b> 翻倍每 CU 算術吞吐（將單層 conv 從 <span class="kbd">0.380 ms</span> 壓至 <span class="kbd">0.172 ms</span>，實測 ~35.6 TFLOP/s fp16）[3][6]；不具備矩陣擴充或設了 <span class="kbd">SBA_VK_FP32_CONV=1</span> 時則靜默回退至 FP32 分塊核心。</p>
+
+  <p class="tbl-cap" id="tbl2">表 2　3×3 卷積三路分派規則與硬體對應（C=128）</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">優先序</th>
+          <th>觸發條件</th>
+          <th>選用著色器</th>
+          <th>Tile 與執行緒配置</th>
+          <th>核心效益與精度</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="num">1</td>
+          <td><span class="kbd">N ≤ 16</span>（<span class="kbd">SPLIT_MAX_BATCH</span>）</td>
+          <td><span class="kbd">conv3x3_c128_splitk</span> ＋ <span class="kbd">reduce</span></td>
+          <td>9 空間 tap 並行 × 32×32 tile（FP32）</td>
+          <td><span class="kbd">N=1</span> 時工作組由 12 放大至 108（9×），priors 壓至 <span class="kbd">0.4–0.5 ms</span>；誤差 <span class="kbd">&lt;1.3e-6</span></td>
+        </tr>
+        <tr class="hl">
+          <td class="num">2</td>
+          <td><span class="kbd">N &gt; 16</span> 且支援 <span class="kbd">VK_KHR_cooperative_matrix</span> [3] ＋ <span class="kbd">float16_int8</span> ＋ subgroup 64</td>
+          <td><span class="kbd">conv3x3_c128_coop</span></td>
+          <td>FP16×FP16→FP32、16×16×16、2 subgroups（128 threads）、<span class="kbd">COOP_TILE_M = 64</span></td>
+          <td>單層 conv <span class="kbd">0.380 → 0.172 ms</span>（~35.6 TFLOP/s）；對 torch policy 差 ~5e-4、softmax ~3e-5，seed-100 選步完全一致 [6]</td>
+        </tr>
+        <tr>
+          <td class="num">3</td>
+          <td>無矩陣擴充、<span class="kbd">SBA_VK_FP32_CONV=1</span> 或非 <span class="kbd">C=128</span></td>
+          <td><span class="kbd">c128_large</span> ／ <span class="kbd">c128_small</span> ／ <span class="kbd">conv_generic</span></td>
+          <td>64×64（256 threads, 4×4 reg）／ 32×32（64 threads）</td>
+          <td>跨廠商 FP32 保底路徑（batch-256 <span class="kbd">4.72 ms</span>），誤差 <span class="kbd">&lt;1.3e-6</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="chart-wrap">
+    <div class="cap" id="fig3"><b>圖 3　不同批次大小下的 3×3 卷積工作組數與計算路徑切換</b>（小批次透過 Split-K 展開 9 路並行避免 GPU 閒置；當 <span class="kbd">N &gt; 16</span> 則無縫切換至 FP16 Cooperative Matrix 或 64×64 Large Tile 衝刺算術吞吐）。</div>
+    <svg viewBox="0 0 700 315" width="100%" role="img" aria-label="不同批次大小下的 3x3 卷積工作組數對照圖">
+      <rect x="0" y="0" width="700" height="315" fill="#141517"/>
+      <g stroke="#2a2d31" stroke-width="1">
+        <line x1="168" y1="52" x2="655" y2="52"/>
+        <line x1="168" y1="112" x2="655" y2="112"/>
+        <line x1="168" y1="172" x2="655" y2="172"/>
+        <line x1="168" y1="232" x2="655" y2="232"/>
+      </g>
+      <text x="168" y="28" fill="#c6c9ce" font-size="13" font-weight="600">單層 3×3 卷積派發工作組（Workgroups）與路徑切換</text>
+      <text x="655" y="28" text-anchor="end" fill="#9ba0a8" font-size="12">示意比例對照</text>
+
+      <text x="156" y="86" text-anchor="end" fill="#9ba0a8" font-size="13">N = 1（無 Split-K）</text>
+      <g class="svg-bar">
+        <title>N=1 傳統 32x32 分塊：僅 12 個工作組，嚴重低利用率</title>
+        <rect x="168" y="66" width="28" height="28" rx="2" fill="#46494f"/>
+        <text x="204" y="85" fill="#c6c9ce" font-size="13">12 groups（高階 GPU 多數 CU/SM 閒置）</text>
+      </g>
+
+      <text x="156" y="146" text-anchor="end" fill="#ffffff" font-size="13" font-weight="600">N = 1（Split-K）</text>
+      <g class="svg-bar">
+        <title>N=1 Split-K：9 個空間 tap 並行展開為 108 個工作組（9 倍放大）</title>
+        <rect x="168" y="126" width="252" height="28" rx="2" fill="#2dd4bf"/>
+        <text x="430" y="145" fill="#2dd4bf" font-size="13" font-weight="700">108 groups（9× 並行放大）</text>
+      </g>
+
+      <text x="156" y="206" text-anchor="end" fill="#ffffff" font-size="13" font-weight="600">N = 16（Split-K 上限）</text>
+      <g class="svg-bar">
+        <title>N=16 Split-K 門檻上限：高並行度填滿整張 GPU</title>
+        <rect x="168" y="186" width="380" height="28" rx="2" fill="#2dd4bf" fill-opacity="0.78"/>
+        <text x="558" y="205" fill="#c6c9ce" font-size="13">N ≤ 16 邊界</text>
+      </g>
+
+      <text x="156" y="266" text-anchor="end" fill="#fffa00" font-size="13" font-weight="700">N &gt; 16（CoopMat）</text>
+      <g class="svg-bar">
+        <title>N 大於 16：切換至 FP16 Cooperative Matrix（16x16x16）或 64x64 Large Tile</title>
+        <rect x="168" y="246" width="445" height="28" rx="2" fill="#fffa00"/>
+        <text x="180" y="265" fill="#09090b" font-size="13" font-weight="700">FP16 Cooperative Matrix（0.172 ms/層，~35.6 TFLOP/s）</text>
+      </g>
+
+      <rect x="168" y="292" width="12" height="12" rx="2" fill="#2dd4bf"/>
+      <text x="186" y="303" fill="#c6c9ce" font-size="12">低延遲 Split-K 路徑（N ≤ 16）</text>
+      <rect x="380" y="292" width="12" height="12" rx="2" fill="#fffa00"/>
+      <text x="398" y="303" fill="#c6c9ce" font-size="12">高吞吐 FP16 CoopMat / Large Tile（N &gt; 16）</text>
+    </svg>
+  </div>
+
+  <h3>4.1 11 支內嵌 SPIR-V 著色器清冊與核心選擇程式碼</h3>
+  <p>所有著色器原始碼位於 <span class="kbd">src/sba-core/shaders/*.comp</span>，透過 <span class="kbd">compile.sh</span>（<span class="kbd">glslc</span>）預先編譯為標準 SPIR-V 二進位並由 <span class="kbd">include_bytes!</span> 內嵌進執行檔，因此一般使用者建置時完全不需安裝 Vulkan SDK [2][6]：</p>
+
+  <p class="tbl-cap" id="tbl3">表 3　11 支內嵌 SPIR-V 著色器功能清冊</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>SPIR-V 檔名</th>
+          <th>所屬階段</th>
+          <th>核心工作與關鍵優化</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="num">1</td><td><span class="kbd">pack_input.spv</span></td><td>輸入整理</td><td>將 <span class="kbd">N × 324</span> 原始棋盤特徵打包為 GPU 連續對齊張量</td></tr>
+        <tr><td class="num">2</td><td><span class="kbd">conv3x3_c128_splitk.spv</span></td><td>3×3 卷積</td><td><span class="kbd">N ≤ 16</span> 專用；9 個空間濾波點並行展開至部分和緩衝</td></tr>
+        <tr><td class="num">3</td><td><span class="kbd">conv3x3_c128_reduce.spv</span></td><td>3×3 卷積</td><td>歸約 Split-K 9 組部分和，融合偏置、殘差跳接與 ReLU</td></tr>
+        <tr><td class="num">4</td><td><span class="kbd">conv3x3_c128_coop.spv</span></td><td>3×3 卷積</td><td><span class="kbd">N &gt; 16</span>；調用 <span class="kbd">VK_KHR_cooperative_matrix</span>（FP16×FP16→FP32）</td></tr>
+        <tr><td class="num">5</td><td><span class="kbd">conv3x3_c128_large.spv</span></td><td>3×3 卷積</td><td>無矩陣擴充之大批次回退；64×64 tile、256 threads、4×4 暫存器分塊</td></tr>
+        <tr><td class="num">6</td><td><span class="kbd">conv3x3_c128_small.spv</span></td><td>3×3 卷積</td><td>中小批次純量回退；32×32 tile、64 threads</td></tr>
+        <tr><td class="num">7</td><td><span class="kbd">conv_generic.spv</span></td><td>通用卷積</td><td>支援任意通道數與 Stem 層（4→C）的通用卷積核心</td></tr>
+        <tr><td class="num">8</td><td><span class="kbd">head_conv1x1.spv</span></td><td>輸出頭</td><td>通用 1×1 降維卷積（C → 8 通道）</td></tr>
+        <tr><td class="num">9</td><td><span class="kbd">head_conv1x1_c128.spv</span></td><td>輸出頭</td><td>針對 <span class="kbd">C = 128</span> 特化展開的 1×1 降維卷積</td></tr>
+        <tr><td class="num">10</td><td><span class="kbd">pol_fc.spv</span></td><td>Policy 頭</td><td>648 → 81 全連接；以 162 次 <span class="kbd">vec4</span> 點積向量化輸出落子機率 logits</td></tr>
+        <tr><td class="num">11</td><td><span class="kbd">val_fc.spv</span></td><td>Value 頭</td><td>融合 648 → 64（ReLU）→ 1（<span class="kbd">tanh</span>），單次派發輸出勝率</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1963–1977 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <pre><code>    <span class="code-kw">fn</span> choose_fast_variant(&amp;<span class="code-kw">self</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
+        <span class="code-kw">let</span> small_tile = n &lt;= <span class="code-num">16</span>;
+        <span class="code-kw">match</span> (<span class="code-kw">self</span>.pipelines.fast_large, <span class="code-kw">self</span>.pipelines.fast_small) {
+            (<span class="code-ty">Some</span>(large), <span class="code-ty">Some</span>(small)) =&gt; {
+                <span class="code-kw">if</span> small_tile {
+                    <span class="code-ty">Some</span>((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small))
+                } <span class="code-kw">else</span> {
+                    <span class="code-ty">Some</span>((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large))
+                }
+            }
+            (<span class="code-ty">None</span>, <span class="code-ty">Some</span>(small)) =&gt; <span class="code-ty">Some</span>((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small)),
+            (<span class="code-ty">Some</span>(large), <span class="code-ty">None</span>) =&gt; <span class="code-ty">Some</span>((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large)),
+            (<span class="code-ty">None</span>, <span class="code-ty">None</span>) =&gt; <span class="code-ty">None</span>,
+        }
+    }</code></pre>
+</section>
+
+<section id="s5">
+  <h2><span class="no">5</span>記憶體路由：ReBAR 直寫與 HOST_CACHED 回讀修正<span class="side both">系統瓶頸</span></h2>
+
+  <p>在支援 Resizable BAR（ReBAR）的現代離散顯示卡上，整塊顯存會同時暴露 <span class="kbd">DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT</span> 三個旗標 [4]。早期實作若只用單一布林值 <span class="kbd">direct_io</span> 決定是否繞過 Staging Buffer，在離散卡上會觸發隱蔽卻致命的 PCIe 回讀陷阱：ReBAR 顯存對 CPU 屬於<b>寫入合併（Write-Combining, WC）且未快取（Uncached）</b>記憶體——連續寫入速度極快，但 CPU 只要執行讀取，每次存取都必須跨越 PCIe 匯流排逐筆往返等待，無法命中 L1/L2/L3 快取，實測延遲比正常回讀慢 10 至 50 倍 [4]。</p>
+
+  <div class="spec-grid">
+    <div class="spec-card">
+      <div class="sc-eyebrow">INPUT PATH · direct_in</div>
+      <h4>輸入寫入：保留 ReBAR 直寫紅利</h4>
+      <p>只要裝置提供 <span class="kbd">DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT</span> 記憶體，CPU 即直接將棋盤平面寫入 <span class="kbd">bufs.input</span>，省去一次 Staging 複製命令。</p>
+      <ul>
+        <li>適用硬體：開啟 ReBAR 的離散 GPU、統一記憶體 APU/iGPU</li>
+        <li>硬體行為：寫入合併（WC），連續寫入高效無停頓</li>
+      </ul>
+    </div>
+    <div class="spec-card teal">
+      <div class="sc-eyebrow">OUTPUT PATH · direct_out</div>
+      <h4>輸出回讀：嚴格限定 HOST_CACHED</h4>
+      <p>僅當該顯存堆額外具備 <span class="kbd">HOST_CACHED</span> 旗標（代表統一記憶體架構）時才直接回讀；離散顯卡一律由 GPU DMA 寫回系統記憶體的快取 <span class="kbd">staging_out</span>。</p>
+      <ul>
+        <li>離散 GPU：<span class="kbd">direct_out = false</span>，GPU DMA 推送後 CPU 全速命中快取</li>
+        <li>APU / iGPU：<span class="kbd">direct_out = true</span>，共享實體 RAM 零拷貝完成回讀</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 442–457 行 — RuntimeState：將 direct_io 拆分為非對稱 direct_in / direct_out</span><span>ReBAR 修正</span></div>
+  <pre><code><span class="code-kw">struct</span> <span class="code-ty">RuntimeState</span> {
+    capacity: <span class="code-ty">usize</span>,
+    <span class="code-cm">/// True when `bufs.input` lives in ReBAR / unified</span>
+    <span class="code-cm">/// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory (fast CPU sequential</span>
+    <span class="code-cm">/// writes, zero input staging copy).</span>
+    direct_in: <span class="code-ty">bool</span>,
+    <span class="code-cm">/// True ONLY when `bufs.out` lives in host-cached unified memory</span>
+    <span class="code-cm">/// (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT | HOST_CACHED`). Never set</span>
+    <span class="code-cm">/// on discrete GPU write-combined PCIe BAR memory, where CPU reads stall.</span>
+    direct_out: <span class="code-ty">bool</span>,
+    bufs: <span class="code-ty">RuntimeBuffers</span>,
+    staging_in: <span class="code-ty">GpuBuffer</span>,
+    staging_out: <span class="code-ty">GpuBuffer</span>,
+    desc_pool: vk::<span class="code-ty">DescriptorPool</span>,
+    desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
+}</code></pre>
+
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1164–1181、1302–1322 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <pre><code>        unsafe {
+            let rt = if slot == 0 {
+                &amp;self.runtime
+            } else {
+                &amp;self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let in_buf = if rt.direct_in {
+                &amp;rt.bufs.input
+            } else {
+                &amp;rt.staging_in
+            };
+            let ptr = in_buf.map_ptr as *mut f32;
+            if ptr.is_null() {
+                return Err(String::from("input buffer is not mapped"));
+            }
+            let dst = std::slice::from_raw_parts_mut(ptr, in_len);
+            fill(dst);
+        }
+        unsafe {
+            let rt = if slot == 0 {
+                &amp;self.runtime
+            } else {
+                &amp;self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let out_buf = if rt.direct_out {
+                &amp;rt.bufs.out
+            } else {
+                &amp;rt.staging_out
+            };
+            let ptr = out_buf.map_ptr as *const f32;
+            if ptr.is_null() {
+                return Err(String::from("output buffer is not mapped"));
+            }
+            let src = std::slice::from_raw_parts(ptr, out_total_len);
+            logits.copy_from_slice(&amp;src[..out_logits_len]);
+            values.copy_from_slice(&amp;src[out_logits_len..]);
+        }
+        Ok((logits, values))
+    }</code></pre>
+
+  <div class="chart-wrap">
+    <div class="cap" id="fig4"><b>圖 4　離散 GPU（ReBAR）與統一記憶體（APU/iGPU）雙向傳輸路徑</b>（拆分 <span class="kbd">direct_in</span> 與 <span class="kbd">direct_out</span> 後，離散卡保留直寫紅利，同時徹底消除未快取 PCIe 回讀停頓）。</div>
+    <svg viewBox="0 0 700 280" width="100%" role="img" aria-label="離散 GPU 與統一記憶體雙向傳輸路徑圖">
+      <rect x="0" y="0" width="700" height="280" fill="#141517"/>
+
+      <rect x="20" y="20" width="320" height="240" rx="2" fill="#09090b" stroke="#46494f" stroke-width="1"/>
+      <text x="36" y="46" fill="#fffa00" font-size="13" font-weight="700">離散 GPU（PCIe + ReBAR）</text>
+      <text x="36" y="64" fill="#9ba0a8" font-size="12">direct_in = true · direct_out = false</text>
+
+      <rect x="38" y="84" width="84" height="150" rx="2" fill="#141517" stroke="#35373c"/>
+      <text x="80" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">CPU</text>
+      <text x="80" y="174" text-anchor="middle" fill="#9ba0a8" font-size="12">系統記憶體</text>
+
+      <rect x="236" y="84" width="86" height="150" rx="2" fill="#141517" stroke="#35373c"/>
+      <text x="279" y="154" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">VRAM</text>
+      <text x="279" y="174" text-anchor="middle" fill="#9ba0a8" font-size="12">GPU 顯存</text>
+
+      <line x1="126" y1="118" x2="228" y2="118" stroke="#fffa00" stroke-width="2"/>
+      <polygon points="228,113 236,118 228,123" fill="#fffa00"/>
+      <text x="179" y="108" text-anchor="middle" fill="#fffa00" font-size="12" font-weight="600">WC 直寫輸入</text>
+
+      <line x1="232" y1="198" x2="130" y2="198" stroke="#2dd4bf" stroke-width="2"/>
+      <polygon points="130,193 122,198 130,203" fill="#2dd4bf"/>
+      <text x="179" y="186" text-anchor="middle" fill="#2dd4bf" font-size="12" font-weight="600">GPU DMA 推送</text>
+      <text x="179" y="218" text-anchor="middle" fill="#c6c9ce" font-size="12">HOST_CACHED 回讀</text>
+
+      <rect x="360" y="20" width="320" height="240" rx="2" fill="#09090b" stroke="#2dd4bf" stroke-width="1"/>
+      <text x="376" y="46" fill="#2dd4bf" font-size="13" font-weight="700">統一記憶體（APU / iGPU）</text>
+      <text x="376" y="64" fill="#9ba0a8" font-size="12">direct_in = true · direct_out = true</text>
+
+      <rect x="382" y="92" width="276" height="136" rx="2" fill="#141517" stroke="#2dd4bf" stroke-dasharray="4 3"/>
+      <text x="520" y="118" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">共享實體記憶體（DEVICE_LOCAL + HOST_CACHED）</text>
+
+      <rect x="400" y="138" width="96" height="68" rx="2" fill="#09090b" stroke="#46494f"/>
+      <text x="448" y="177" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">CPU 核心</text>
+
+      <rect x="544" y="138" width="96" height="68" rx="2" fill="#09090b" stroke="#46494f"/>
+      <text x="592" y="177" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">iGPU 核心</text>
+
+      <line x1="500" y1="162" x2="540" y2="162" stroke="#fffa00" stroke-width="2"/>
+      <polygon points="536,158 543,162 536,166" fill="#fffa00"/>
+      <line x1="540" y1="184" x2="500" y2="184" stroke="#2dd4bf" stroke-width="2"/>
+      <polygon points="504,180 497,184 504,188" fill="#2dd4bf"/>
+      <text x="520" y="246" text-anchor="middle" fill="#c6c9ce" font-size="12">雙向零拷貝，免去任何 Staging Buffer</text>
+    </svg>
+  </div>
+
+  <p class="tbl-cap" id="tbl4">表 4　VRAM 類型與雙向傳輸策略對照</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>硬體平台</th>
+          <th>顯存堆旗標</th>
+          <th class="num"><span class="kbd">direct_in</span></th>
+          <th class="num"><span class="kbd">direct_out</span></th>
+          <th>回讀方式</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>離散 GPU（開啟 ReBAR）</td>
+          <td><span class="kbd">DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT</span></td>
+          <td class="num">true</td>
+          <td class="num">false</td>
+          <td>GPU DMA 寫入 <span class="kbd">HOST_CACHED</span> Staging</td>
+        </tr>
+        <tr>
+          <td>離散 GPU（未開 ReBAR）</td>
+          <td>僅 <span class="kbd">DEVICE_LOCAL</span></td>
+          <td class="num">false</td>
+          <td class="num">false</td>
+          <td>寫入與回讀皆經 Staging Buffer</td>
+        </tr>
+        <tr>
+          <td>APU / iGPU（統一記憶體）</td>
+          <td>上述旗標 ＋ <span class="kbd">HOST_CACHED</span></td>
+          <td class="num">true</td>
+          <td class="num">true</td>
+          <td>CPU 直接從共享 RAM 零拷貝讀取</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="s6">
+  <h2><span class="no">6</span>工程化、RAII 清理與 Engine Lab 逐層剖析（D77–D86）<span class="side both">生產就緒</span></h2>
+
+  <p>一個能跑出高 TFLOP/s 的原型距離「穩定交付給終端玩家」仍有一段距離。D77–D86 圍繞執行緒安全、錯誤隔離、零訓練依賴打包與即時可觀測性補齊了四塊關鍵拼圖 [6]：</p>
+
+  <ul>
+    <li><b>統一 <span class="kbd">worker::BatchNet</span> 抽象（D77）</b>：將 <span class="kbd">BurnNet</span> 與 <span class="kbd">VulkanNet</span> 統一至同一批次介面，讓 <span class="kbd">sba_selfplay</span> 直接受惠於 Vulkan 12.5× 加速；<span class="kbd">VulkanNet</span> 透過獨占所有權與持久映射宣告 <span class="kbd">unsafe impl Send</span>，安全移交給背景推理執行緒序列化使用 <span class="kbd">VkCommandPool</span>。</li>
+    <li><b>RAII 防洩漏與結束碼分離（D83）</b>：初始化路徑全面導入 <span class="kbd">BuildGuard</span>、<span class="kbd">InitGuard</span> 與 staging guards，任何中途失敗（如舊驅動缺少擴充或裝置建立失敗）皆自動釋放已配置之 Instance／Device／Pipeline／Buffer；同時將 <span class="kbd">sba_debug</span> 結束碼區分為 <span class="kbd">exit 3</span>（權重錯誤）與 <span class="kbd">exit 4</span>（Vulkan 初始化失敗），讓前端能直接回報真實 stderr 原因，僅在已安裝 PyTorch 時才靜默回退。</li>
+    <li><b>徹底剝離訓練依賴（D78, D81）</b>：預設啟用 <span class="kbd">default = ["wgpu", "vulkan"]</span> 並於發行包附帶 <span class="kbd">bin/sba_debug[.exe]</span>，執行期動態載入系統 Vulkan loader（<span class="kbd">vulkan-1.dll</span> / <span class="kbd">libvulkan.so.1</span>）；同時將 <span class="kbd">numpy</span> 與 <span class="kbd">safetensors</span> 移出至 <span class="kbd">requirements-train.txt</span>，使桌面版與 TUI 玩家環境完全零數值／訓練套件依賴。</li>
+    <li><b>Engine Lab 與 GPU Timestamp 剖析（D85, D86）</b>：<span class="kbd">sba_debug serve</span> 的 ready banner 主動回報 <span class="kbd">backend / device / coopmat</span> 實情，並新增 <span class="kbd">bench</span> 指令以 <span class="kbd">vkCmdWriteTimestamp</span> 回傳 16 個 Dispatch 的逐層微秒耗時；Qt 桌面端 <span class="kbd">Engine Lab</span>（<span class="kbd">src/ui/qt_lab.py</span>）即時繪製 NATIVE STACK 事實、實測 TFLOP/s 與雙欄逐層耗時長條圖。</li>
+  </ul>
+
+  <div class="ok"><b>「只顯示真實數字」原則（D85–D86）</b>：前端所有裝置名稱、是否啟用 CoopMat、priors 毫秒數與 800 sims 速度均來自本行程即時探針與 <span class="kbd">vkCmdWriteTimestamp</span> 實測，絕不落盤或寫死，避免將開發機（RX 7900 XTX）的基準數字誤植到其他玩家的顯卡畫面上 [6]。</div>
+</section>
+
+<section id="s7">
+  <h2><span class="no">7</span>已知取捨與後續優化方向<span class="side both">演進藍圖</span></h2>
+
+  <p>目前 Vulkan 後端已在單卡推理延遲與自對弈吞吐上達到高度成熟，但為保持 2,300 行級別的可維護性，仍有四項明確的工程取捨與後續空間：</p>
+  <ul>
+    <li><b>雙緩衝非同步提交（Double-Buffered Command Buffers）</b>：目前每次前向推論皆同步呼叫 <span class="kbd">vkWaitForFences</span>；若未來將自對弈排程改為雙緩衝非同步管線，可讓 CPU 樹搜尋展開與 GPU 推論計算完全重疊。</li>
+    <li><b>FP16 權重常駐顯存</b>：目前權重仍以 FP32 儲存並於 CoopMat 著色器內轉型為 FP16；改為載入時預轉 FP16 常駐 VRAM，可將主幹卷積權重讀取頻寬直接減半。</li>
+    <li><b>跨廠商 Subgroup 尺寸特化</b>：<span class="kbd">conv3x3_c128_coop.spv</span> 目前針對 64-lane subgroup（AMD RDNA Wave64）特化，其他廠商裝置會靜默回退 FP32（約 4.72 ms 等級）[6]；補齊 NVIDIA 32-lane Warp 與 Intel 16-lane Subgroup 特化版本，可把 2 ms 級別效能延伸至全平台。</li>
+    <li><b>無 GPU CI 覆蓋邊界</b>：目前無頭 CI 仍以 <span class="kbd">--no-default-features --features cpu</span> 執行測試（D73, D78），未來若引入軟體 Vulkan 驅動（如 Mesa Lavapipe）即可在 CI 內自動化驗證 SPIR-V 綁定與數值一致性回歸。</li>
+  </ul>
+</section>
+
+<section id="appendix">
+  <h2><span class="no">A</span>附錄<span class="side both">附錄</span></h2>
+
+  <h3>A.1 關鍵編譯期常數索引</h3>
+  <p class="tbl-cap" id="tbl5">表 5　<span class="kbd">src/sba-core/src/vulkan.rs</span> 關鍵編譯期常數</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>常數名稱</th>
+          <th class="num">數值</th>
+          <th>工程意義</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><span class="kbd">PUSH_SIZE</span></td><td class="num">32 B</td><td>Push Constants 總大小，承載每層張量維度與旗標</td></tr>
+        <tr><td><span class="kbd">FAST_TILE_M_LARGE</span> / <span class="kbd">N_LARGE</span></td><td class="num">64 × 64</td><td>大批次純量卷積核心的輸出分塊維度（256 threads）</td></tr>
+        <tr><td><span class="kbd">FAST_TILE_M_SMALL</span> / <span class="kbd">N_SMALL</span></td><td class="num">32 × 32</td><td>小批次純量與 Split-K 核心的輸出分塊維度（64 threads）</td></tr>
+        <tr><td><span class="kbd">SPLIT_TAPS</span></td><td class="num">9</td><td>3×3 卷積核空間採樣點數，Split-K 據此展開 9 路並行</td></tr>
+        <tr><td><span class="kbd">SPLIT_MAX_BATCH</span></td><td class="num">16</td><td>啟用 Split-K 路徑的最大批次大小門檻</td></tr>
+        <tr><td><span class="kbd">COOP_MIN_BATCH</span> / <span class="kbd">COOP_TILE_M</span></td><td class="num">16 / 64</td><td>啟用 <span class="kbd">VK_KHR_cooperative_matrix</span> 路徑的最小批次與分塊高度</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>A.2 關鍵設計決策對照（D55–D86、D98）</h3>
+  <p class="tbl-cap" id="tbl6">表 6　Vulkan 推論後端關鍵設計決策對照（D55–D86、D98）</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">編號</th>
+          <th>日期</th>
+          <th>核心決策摘要</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="num">D55 / D64</td><td>2026-11</td><td>啟動 Rust-first 收斂並實測 <span class="kbd">burn/wgpu</span>，歸因確認 SIMT 上限 ~720 GFLOP/s（~1% 峰值）與 <span class="kbd">cubecl</span> 邊界缺陷。</td></tr>
+        <tr><td class="num">D74</td><td>2026-12-19</td><td>實測否決 <span class="kbd">burn 0.21.0</span>（batch-256 退步至 43.38 ms），收斂單一 <span class="kbd">.safetensors</span> 權重格式。</td></tr>
+        <tr><td class="num">D76</td><td>2026-12-20</td><td>落地原生 Vulkan Step 1（<span class="kbd">ash 0.38</span> + 內嵌 SPIR-V + 靜態 Conv+BN 折疊），batch-256 4.72 ms、誤差 &lt;1.3e-6。</td></tr>
+        <tr><td class="num">D77 / D78</td><td>2026-12-20</td><td>以 <span class="kbd">BatchNet</span> 接通 <span class="kbd">sba_selfplay</span>（7.27× 加速）；預設開啟 <span class="kbd">vulkan</span> feature 並打包 <span class="kbd">bin/sba_debug</span>。</td></tr>
+        <tr><td class="num">D79</td><td>2026-12-20</td><td>落地 <span class="kbd">VK_KHR_cooperative_matrix</span>（FP16×FP16→FP32），batch-256 降至 2.05 ms、16 局自對弈達 12.5× 加速。</td></tr>
+        <tr><td class="num">D81 / D83</td><td>2026-12-20</td><td>剝離執行期 <span class="kbd">numpy/safetensors</span> 依賴；補齊 RAII 防洩漏 Guards 與 exit 3/4 錯誤分離。</td></tr>
+        <tr><td class="num">D85 / D86</td><td>2026-12-20</td><td>雙前端表面化原生引擎狀態，新增 Qt <span class="kbd">Engine Lab</span> 與 <span class="kbd">vkCmdWriteTimestamp</span> 逐層剖析。</td></tr>
+        <tr><td class="num">D98</td><td>2026-12-21</td><td>落地持久化 <span class="kbd">vk::PipelineCache</span>（依 <span class="kbd">vendor_id / device_id / driver</span> 落盤）與 ThinLTO 發行連結（<span class="kbd">795fe14</span>；傳統引擎改位棋盤 <span class="kbd">SbaBB</span> 屬本文範圍外）。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="a3">A.3 參考文獻</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>文獻與原始碼來源</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td>Khronos Group, <i>Vulkan 1.3 Specification — Command Buffers, Synchronization, Timestamp Queries &amp; Pipeline Cache</i>. <a href="https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html" target="_blank" rel="noopener noreferrer">registry.khronos.org/vulkan</a></td></tr>
+        <tr><td>2</td><td>SBA Repository, <i>Native Vulkan Compute Backend &amp; Embedded SPIR-V Shaders</i>, <span class="kbd">src/sba-core/src/vulkan.rs</span> 與 <span class="kbd">src/sba-core/shaders/*.comp / *.spv</span>（dev <span class="kbd">795fe14</span> + ReBAR readback fix）。</td></tr>
+        <tr><td>3</td><td>Khronos Group, <i>VK_KHR_cooperative_matrix Extension Specification</i>. <a href="https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VK_KHR_cooperative_matrix.html" target="_blank" rel="noopener noreferrer">VK_KHR_cooperative_matrix</a></td></tr>
+        <tr><td>4</td><td>AMD GPUOpen, <i>Vulkan Memory Types on PC and How to Use Them (ReBAR / HOST_CACHED Readback Guidelines)</i>. <a href="https://gpuopen.com/learn/vulkan-device-memory/" target="_blank" rel="noopener noreferrer">gpuopen.com/learn/vulkan-device-memory</a></td></tr>
+        <tr><td>5</td><td>TofuShawn, <i>終極井字棋 AlphaZero 訓練與推論技術報告 v1.7</i>, <span class="kbd">docs/AlphaZero_UTTT_Technical_Report.html</span>（SBA 倉庫內建 Endfield 報告範本）。</td></tr>
+        <tr><td>6</td><td>SBA Repository, <i>Architecture &amp; Engineering Decision Log (D1–D98)</i>, <span class="kbd">docs/decisions.md</span>（RX 7900 XTX 交錯實測與架構演進紀錄）。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>A.4 版本紀錄</h3>
+  <p class="tbl-cap" id="tbl7">表 7　版本紀錄（v1.0–v1.2）</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>版本</th><th>日期</th><th>變更摘要</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>v1.0</td><td>2026-12-22</td><td>初版：套用倉庫 Endfield 報告模板（<span class="kbd">endfield-report.css</span>），整理單一命令緩衝區、三路 3×3 卷積與 ReBAR 記憶體路由。</td></tr>
+        <tr><td>v1.1</td><td>2026-12-22</td><td>升級為完整獨立技術報告：對齊 <span class="kbd">docs/decisions.md</span>（D55–D86）補入 RX 7900 XTX 四代後端實測數據與延遲演進圖（圖 1、表 1）、修正輸入平面為 <span class="kbd">4×9×9=324</span> 與 16 Dispatches、新增 <span class="kbd">vulkan.rs</span> 逐字程式碼拆解（<span class="kbd">RuntimeState</span>、<span class="kbd">forward_with</span>、<span class="kbd">choose_fast_variant</span>）、補寫 §6 工程化與 Engine Lab（D77–D86）及附錄 A.2 決策對照表。</td></tr>
+        <tr><td>v1.2</td><td>2026-12-22</td><td>校訂：<span class="kbd">forward_with</span> 區塊還原為第 925–968 行逐字原文（44 行全引）；補 <span class="kbd">D98</span> 管線快取歸因與表 6 對照列；同步交叉引用（AlphaZero 報告 v1.7、<span class="kbd">decisions.md</span> D1–D98）與 <span class="kbd">src/ui/qt_lab.py</span> 路徑。</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  本報告 v1.2：依專案原始碼（<span class="kbd">src/sba-core/src/vulkan.rs</span>、<span class="kbd">src/sba-core/shaders/</span>）與 <span class="kbd">docs/decisions.md</span>（D55–D86、D98）並參照倉庫 Endfield 報告範本（<span class="kbd">docs/AlphaZero_UTTT_Technical_Report.html</span>）撰寫；所有程式碼區塊皆逐字引用並標註行號。文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；專案原始碼為 GPL-3.0-or-later。
+</footer>
+
+<a class="to-top" href="#">↑ 回到頂端</a>
+
+</div>
+</body>
+</html>

@@ -537,7 +537,7 @@ static inline int32_t sba_bb_nth_bit9(uint16_t mask, int32_t r) {
     return sba_bb_ctz16(mask);
 }
 
-/* Compact 40-byte bitboard state for Ultimate Tic-Tac-Toe.
+/* Compact 42-byte bitboard state for Ultimate Tic-Tac-Toe.
  * p[0][m] = X cells in macro m (bits 0..8), p[1][m] = O cells.
  * macro_won[0/1] = macros won by X/O, macro_open = macros with status 0. */
 typedef struct {
@@ -680,5 +680,9 @@ int32_t sba_rollout_random_bb(const SbaBB *bb_in, int32_t player,
 int32_t sba_rollout_trace_bb(const SbaBB *bb_in, int32_t player, int32_t active,
                              uint64_t seed, int32_t *out_moves,
                              int32_t *out_len, const SbaSearchOpts *opts);
+
+/* Internal bitboard static evaluator (defined in sba_minimax.c). */
+double sba_eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
+                        int32_t active, int32_t use_tb);
 
 #endif /* SBA_BB_COMMON_H */

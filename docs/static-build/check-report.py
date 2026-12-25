@@ -7,7 +7,8 @@
 三項檢查：
   A) 得分率：凡「nW / nD / nL」或「n 勝 n 平 n 負」後面標了百分比者，
      必須等於 (勝 + 0.5 × 和) / 局數（容差 0.2 個百分點）。
-  B) 引用：A.4 參考文獻的編號集合，與內文 [n] 標記的編號集合必須雙向覆蓋
+  B) 引用：附錄參考文獻（A.x 參考文獻）的編號集合，與內文 [n] 標記的編號集合必須
+     雙向覆蓋
      （沒有孤立引用、也沒有未被引用的文獻）。
   C) 編號：表 1..N 與 圖 1..M 必須連續、無重號；圖表清單項數需相符。
 
@@ -64,12 +65,13 @@ def check_score_rates(text: str) -> list[str]:
 
 def check_citations(text: str) -> list[str]:
     problems = []
-    ref_start = text.find("A.4 參考文獻")
-    if ref_start < 0:
-        return ["找不到 A.4 參考文獻"]
+    ref_match = re.search(r"A\.\d+\s*參考文獻", text)
+    if ref_match is None:
+        return ["找不到參考文獻章節"]
+    ref_start = ref_match.start()
     ref_end = text.find("</table>", ref_start)
     if ref_end < 0:
-        return ["找不到 A.4 參考文獻結尾 </table>"]
+        return ["找不到參考文獻表格結尾 </table>"]
     ref_block = text[ref_start:ref_end]
     refs = {int(n) for n in re.findall(r"<tr><td>(\d+)</td>", ref_block)}
 
@@ -84,7 +86,7 @@ def check_citations(text: str) -> list[str]:
     if missing:
         problems.append(f"未被內文引用的文獻：{missing}")
     if orphan:
-        problems.append(f"內文引用但 A.4 不存在：{orphan}")
+        problems.append(f"內文引用但參考文獻不存在：{orphan}")
     return problems
 
 

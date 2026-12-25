@@ -14,8 +14,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
+try:
+    pytest.importorskip("PySide6")
+    from ui import qtui  # noqa: E402
+except ImportError as exc:  # pragma: no cover - GL-less environments
+    pytest.skip(f"PySide6/OpenGL stack unavailable: {exc}", allow_module_level=True)
+
 import config  # noqa: E402
-from ui import qtui  # noqa: E402
 
 
 @pytest.fixture()

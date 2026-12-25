@@ -8,9 +8,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 for f in pack_input conv_generic head_conv1x1 head_conv1x1_c128 pol_fc val_fc \
-         conv3x3_c128_splitk conv3x3_c128_reduce conv3x3_c128_coop; do
+         conv3x3_c128_splitk conv3x3_c128_reduce conv3x3_c128_coop \
+         conv_in_c4_to_c128_f16 head_dual_c128_f16; do
     glslc -fshader-stage=compute -O --target-env=vulkan1.1 "$f.comp" -o "$f.spv"
 done
+glslc -fshader-stage=compute -O --target-env=vulkan1.1 -DWAVE32 \
+    conv3x3_c128_coop.comp -o conv3x3_c128_coop_w32.spv
 glslc -fshader-stage=compute -O --target-env=vulkan1.1 \
     -DTILE_M=64 -DTILE_N=64 -DRTM=4 -DRTN=4 \
     conv3x3_c128.comp -o conv3x3_c128_large.spv

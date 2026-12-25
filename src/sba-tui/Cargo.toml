@@ -1,0 +1,23 @@
+[package]
+name = "sba-tui"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["TofuShawn"]
+repository = "https://github.com/TofuShawn/SBA"
+
+# Native Rust TUI (Phase 1): links sba-game and sba-engine directly in-process
+# for zero-Python classic engines + assistant analysis, and talks to the
+# existing `sba_debug serve` subprocess for native Vulkan AlphaZero inference.
+
+[[bin]]
+name = "sba_tui"
+path = "src/main.rs"
+
+[dependencies]
+crossterm = "0.29"
+ratatui = "0.29"
+sba-engine = { path = "../sba-engine" }
+sba_game = { path = "../sba-game" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

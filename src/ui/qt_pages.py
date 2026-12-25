@@ -8,6 +8,8 @@ go through the live ``qtui`` module so the tests' direct module rebinds and
 live set_theme switches keep working (D47).
 """
 
+import contextlib
+
 from PySide6.QtCore import QSettings, QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -41,6 +43,7 @@ from ui.qt_widgets import EndfieldPage, NativeBanner, _deck_button
 # Kept per-process on purpose: a number measured on another GPU/session must
 # not be shown as if it were live.
 _NN_MEASURED = None
+_ORPHAN_THREADS = []
 
 
 def _az_model_status_text(include_engine=True):
@@ -102,7 +105,7 @@ class MenuPage(EndfieldPage):
         root.addWidget(qtui.make_stripe())
         # endfield pairing — wide-cap eyebrow on top, bold CN title below
         root.addWidget(qtui.deck_label("// ULTIMATE TIC TAC TOE", size=11))
-        title = QLabel("終極井字棋")
+        title = QLabel(t("Ultimate Tic Tac Toe", "終極井字棋"))
         title.setObjectName("title")
         root.addWidget(title)
         # real numbers only (endfield-ui rule): engines from AI_OPTIONS, and
@@ -122,7 +125,7 @@ class MenuPage(EndfieldPage):
         # is used, and Normal mode only fails on the first move.
         self.native_banner = NativeBanner()
         root.addWidget(self.native_banner)
-        root.addWidget(qtui.deck_label("// GAME SETUP — 遊戲設定", size=11, accent=True))
+        root.addWidget(qtui.deck_label(f"// {t('GAME SETUP', '遊戲設定')}", size=11, accent=True))
         root.addWidget(self._build_setup_card())
         root.addStretch(1)
         self._update_visibility()
@@ -158,15 +161,15 @@ class MenuPage(EndfieldPage):
         card_lay.setSpacing(8)
 
         self.game_type = qtui._deck_combo()
-        self.game_type.addItem("Normal Tic Tac Toe (普通井字棋)", "normal")
-        self.game_type.addItem("Ultimate Tic Tac Toe (終極井字棋)", "ultimate")
+        self.game_type.addItem(t("Normal Tic Tac Toe", "普通井字棋"), "normal")
+        self.game_type.addItem(t("Ultimate Tic Tac Toe", "終極井字棋"), "ultimate")
         self.game_type.currentIndexChanged.connect(lambda _: self._update_visibility())
         card_lay.addWidget(self._field_row(t("Game Type", "遊戲類型"), self.game_type)[0])
 
         self.mode = qtui._deck_combo()
-        self.mode.addItem("PvP (玩家對玩家)", "pvp")
-        self.mode.addItem("Player vs Computer (玩家對電腦)", "pvc")
-        self.mode.addItem("Computer vs Computer (電腦對戰)", "cvc")
+        self.mode.addItem(t("Player vs Player (PvP)", "玩家對玩家 (PvP)"), "pvp")
+        self.mode.addItem(t("Player vs Computer (PvC)", "玩家對電腦 (PvC)"), "pvc")
+        self.mode.addItem(t("Computer vs Computer (CvC)", "電腦對戰 (CvC)"), "cvc")
         self.mode.currentIndexChanged.connect(lambda _: self._update_visibility())
         card_lay.addWidget(self._field_row(t("Mode", "模式"), self.mode)[0])
 
@@ -307,6 +310,10 @@ class MenuPage(EndfieldPage):
             label = t("Player O — AI Level", "玩家 O — AI 等級")
         self.ai_o_label.setText(label)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_visibility()
+
     def _on_start(self):
         s = new_session()
         s["game_type"] = self.game_type.currentData()
@@ -331,6 +338,7 @@ class SettingsPage(EndfieldPage):
 
     KEY_LABELS = {
         "c_rollout_pattern": ("Pattern rollout", "Pattern 變體"),
+        "experimental_engines": ("Experimental engines", "實驗性演算法"),
         "rollout_heuristic": ("Heuristic rollouts", "啟發式 rollout"),
         "tree_reuse": ("Tree reuse", "跨手重用搜尋樹"),
         "dynamic_uct": ("Dynamic UCT", "動態 UCT 探索"),
@@ -354,12 +362,14 @@ class SettingsPage(EndfieldPage):
             "Tuning for the MCTS family (MCTS / RAVE / GRAVE / Flat MCTS). "
             "Heuristic vs pattern rollouts (pattern is a research variant at "
             "~4.4x cost); symmetry dedup is root-only on MCTS/RAVE; multithreaded "
-            "parallelizes MCTS roots only (RAVE/GRAVE and Flat MCTS stay "
-            "single-threaded) and workers caps the thread count.",
+            "parallelizes MCTS/RAVE/GRAVE roots and the assistant analysis "
+            "(Flat MCTS stays single-threaded); workers caps the thread count "
+            "(0 = auto-detect CPU cores, max 32).",
             "MCTS 家族（MCTS／RAVE／GRAVE／Flat MCTS）的搜尋調整。"
             "啟發式或 Pattern rollout（Pattern 為研究變體，約 4.4 倍成本）；"
-            "對稱性歸約只在 MCTS／RAVE 根節點；多執行緒只並行 MCTS 根節點"
-            "（RAVE／GRAVE 與 Flat MCTS 維持單執行緒），執行緒數上限由 workers 決定。",
+            "對稱性歸約只在 MCTS／RAVE 根節點；多執行緒並行 MCTS／RAVE／GRAVE "
+            "根節點與助手分析（Flat MCTS 維持單執行緒）；執行緒數上限由 workers "
+            "決定（0 = 自動偵測 CPU 核心，上限 32）。",
             [
                 "rollout_heuristic",
                 "c_rollout_pattern",
@@ -367,6 +377,7 @@ class SettingsPage(EndfieldPage):
                 "dynamic_uct",
                 "symmetry",
                 "multithreaded",
+                "experimental_engines",
             ],
         ),
         (
@@ -413,7 +424,7 @@ class SettingsPage(EndfieldPage):
 
     # key -> (en label, zh label, widget attr, lo, hi, step)
     SPIN_ROWS = {
-        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 1, 16, 1),
+        "workers": ("C MCTS threads", "C MCTS 執行緒數", "workers_spin", 0, 32, 1),
         "pro_time_ms": (
             "Minimax Pro time cap (ms)",
             "Minimax Pro 每步時限（毫秒）",
@@ -485,6 +496,8 @@ class SettingsPage(EndfieldPage):
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)
+        self.lang_combo = qtui._deck_combo()
+        self.lang_combo.activated.connect(self._on_language_chosen)
         self.theme_combo = qtui._deck_combo()
         # activated (a user choice only): showing the live theme on page
         # entry must not re-apply it
@@ -494,9 +507,10 @@ class SettingsPage(EndfieldPage):
         self.rewind_combo = qtui._deck_combo()
         self.rewind_combo.activated.connect(self._on_rewind_chosen)
         rows = (
-            (t("Theme", "佈景主題"), self.theme_combo),
-            (t("Chart slope", "曲線方向配色"), self.chart_dir_combo),
-            (t("After rewind", "回退後續行"), self.rewind_combo),
+            ("Language — 介面語言", self.lang_combo),
+            ("Theme — 佈景主題", self.theme_combo),
+            ("Chart slope — 曲線方向配色", self.chart_dir_combo),
+            ("After rewind — 回退後續行", self.rewind_combo),
         )
         for label, combo in rows:
             row = QHBoxLayout()
@@ -511,6 +525,11 @@ class SettingsPage(EndfieldPage):
             row.addWidget(combo, 1)
             row.addStretch(0)
             lay.addLayout(row)
+        self.lang_hint = QLabel("")
+        self.lang_hint.setObjectName("muted")
+        self.lang_hint.setWordWrap(True)
+        lay.addWidget(self.lang_hint)
+        self.sync_language_combo()
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
         self.sync_rewind_combo()
@@ -528,7 +547,7 @@ class SettingsPage(EndfieldPage):
         lay.setSpacing(6)
         head = QHBoxLayout()
         head.addWidget(qtui.deck_label("INFERENCE"))
-        sub = QLabel(t("Inference engine", "推理引擎"))
+        sub = QLabel("Inference engine — 推理引擎")
         sub.setObjectName("muted")
         head.addSpacing(8)
         head.addWidget(sub)
@@ -566,9 +585,7 @@ class SettingsPage(EndfieldPage):
             self.nn_engine_label.setText(f"{label}: {engine}")
             self.nn_bench_btn.setEnabled(not busy)
         elif engine is not None:
-            fallback = t(
-                "native worker unavailable, torch fallback", "原生 worker 不可用，退回 torch"
-            )
+            fallback = t("native worker unavailable", "原生 worker 不可用")
             self.nn_engine_label.setText(f"{label}: {engine} · {fallback}")
             self.nn_bench_btn.setEnabled(False)
         else:
@@ -608,12 +625,48 @@ class SettingsPage(EndfieldPage):
         self.nn_measured_label.setText(t("Measure failed", "量測失敗") + ": " + message)
         self.nn_bench_btn.setEnabled(alphazero_runtime("ultimate") is not None)
 
+    def stop(self):
+        worker = self._nn_bench_worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            if not worker.wait(3000):
+                # Detach from parent QObject so Qt does not abort on teardown
+                # while a blocking native call finishes in the background.
+                with contextlib.suppress(RuntimeError, TypeError):
+                    worker.disconnect()
+                worker.setParent(None)
+                _ORPHAN_THREADS.append(worker)
+                worker.finished.connect(
+                    lambda w=worker: _ORPHAN_THREADS.remove(w) if w in _ORPHAN_THREADS else None
+                )
+        self._nn_bench_worker = None
+
     def _reap_nn_bench(self):
         worker = self.sender()
         if worker is self._nn_bench_worker:
             self._nn_bench_worker = None
         if worker is not None:
             worker.deleteLater()
+
+    def sync_language_combo(self):
+        """List supported i18n languages (en / zh-Hans / zh-Hant) with active selected."""
+        import i18n
+
+        combo = self.lang_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for code in i18n.LANGUAGES:
+            combo.addItem(i18n.LANGUAGE_LABELS[code], code)
+        combo.setCurrentIndex(max(0, combo.findData(i18n.get_language())))
+        combo.blockSignals(False)
+
+    def _on_language_chosen(self, index):
+        import i18n
+
+        code = self.lang_combo.itemData(index)
+        if code:
+            i18n.set_language(code, persist=True)
+            self.lang_hint.setText(i18n.tr("settings.language_hint"))
 
     def sync_theme_combo(self):
         """List the switchable themes with the live one selected."""
@@ -731,6 +784,24 @@ class SettingsPage(EndfieldPage):
             cb.setChecked(bool(cfg_engine(key, False)))
             lay.addWidget(cb)
             self._checks[key] = cb
+        if deck == "AI ASSISTANT":
+            eng_row = QHBoxLayout()
+            eng_row.setSpacing(12)
+            eng_lbl = QLabel(t("Assistant engine", "助手引擎") + "  [assistant_engine]")
+            eng_lbl.setObjectName("muted")
+            eng_lbl.setFixedWidth(520)
+            eng_row.addWidget(eng_lbl)
+            combo = qtui._deck_combo()
+            combo.addItem("MCTS", "MCTS")
+            combo.addItem("AlphaZero (Ultimate)", "AlphaZero")
+            combo.setFixedWidth(200)
+            cur = str(cfg_engine("assistant_engine", "MCTS"))
+            idx = combo.findData(cur)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            eng_row.addWidget(combo)
+            eng_row.addStretch(1)
+            self.assistant_engine_combo = combo
+            lay.addLayout(eng_row)
         for spin_key in self.GROUP_SPINS.get(deck, ()):
             en, zh_label, attr, lo, hi, step = self.SPIN_ROWS[spin_key]
             lay.addLayout(
@@ -740,7 +811,7 @@ class SettingsPage(EndfieldPage):
                     lo,
                     hi,
                     step,
-                    int(cfg_engine(spin_key)),
+                    self._safe_int(cfg_engine(spin_key, lo), lo),
                 )
             )
         return card
@@ -759,7 +830,7 @@ class SettingsPage(EndfieldPage):
         spin.setRange(lo, hi)
         spin.setSingleStep(step)
         spin.setValue(value)
-        spin.setFixedWidth(110)
+        spin.setFixedWidth(132)
         row.addWidget(spin)
         row.addStretch(1)
         setattr(self, attr, spin)
@@ -780,15 +851,24 @@ class SettingsPage(EndfieldPage):
         btn_row.addWidget(self.status_lbl)
         return btn_row
 
+    @staticmethod
+    def _safe_int(val, default):
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return default
+
     def refresh_values(self):
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
         self.sync_rewind_combo()
         for key, cb in self._checks.items():
             cb.setChecked(bool(cfg_engine(key, False)))
-        self.workers_spin.setValue(int(cfg_engine("workers", 8)))
-        self.assistant_sims_spin.setValue(int(cfg_engine("assistant_sims", 2000)))
-        self.pro_time_spin.setValue(int(cfg_engine("pro_time_ms", 8000)))
+        self.workers_spin.setValue(self._safe_int(cfg_engine("workers", 8), 8))
+        idx = self.assistant_engine_combo.findData(str(cfg_engine("assistant_engine", "MCTS")))
+        self.assistant_engine_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.assistant_sims_spin.setValue(self._safe_int(cfg_engine("assistant_sims", 2000), 2000))
+        self.pro_time_spin.setValue(self._safe_int(cfg_engine("pro_time_ms", 8000), 8000))
         self.sync_inference_card()
 
     def _on_save(self):
@@ -805,6 +885,7 @@ class SettingsPage(EndfieldPage):
     def _collect(self):
         eng = {key: cb.isChecked() for key, cb in self._checks.items()}
         eng["workers"] = self.workers_spin.value()
+        eng["assistant_engine"] = str(self.assistant_engine_combo.currentData() or "MCTS")
         eng["assistant_sims"] = self.assistant_sims_spin.value()
         eng["pro_time_ms"] = self.pro_time_spin.value()
         return eng

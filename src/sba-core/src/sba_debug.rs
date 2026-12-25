@@ -13,9 +13,8 @@
 
 use clap::{Parser, Subcommand};
 use rand::{Rng, SeedableRng};
-use sba_core::net::infer_arch;
 #[cfg(not(feature = "vulkan"))]
-use sba_core::net::AzNet;
+use sba_core::net::{infer_arch, AzNet};
 use sba_core::search;
 use sba_core::search::Evaluator as _;
 #[cfg(not(feature = "vulkan"))]
@@ -97,9 +96,9 @@ struct RuntimeInfo {
 fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeInfo), LoadError> {
     let bytes = std::fs::read(weights)
         .map_err(|e| weights_failure(format!("cannot read weights {}: {e}", weights.display())))?;
-    let (channels, blocks) = infer_arch(&bytes).map_err(weights_failure)?;
     #[cfg(not(feature = "vulkan"))]
-    let (eval, info) = {
+    let (eval, channels, blocks, info) = {
+        let (channels, blocks) = infer_arch(&bytes).map_err(weights_failure)?;
         let device = default_device();
         let mut model = AzNet::<DefaultBackend>::new(&device, channels, blocks);
         model
@@ -114,11 +113,18 @@ fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeIn
             device: format!("{device:?}"),
             coopmat: false,
         };
-        (worker::DirectEvaluator::new(model, device), info)
+        (
+            worker::DirectEvaluator::new(model, device),
+            channels,
+            blocks,
+            info,
+        )
     };
     #[cfg(feature = "vulkan")]
-    let (eval, info) = {
+    let (eval, channels, blocks, info) = {
         let folded = sba_core::weights::load_folded(&bytes).map_err(weights_failure)?;
+        let channels = folded.channels;
+        let blocks = folded.res_blocks.len();
         let eval =
             sba_core::vulkan::VulkanEvaluator::from_weights(&folded).map_err(|e| LoadError {
                 code: 4,
@@ -129,7 +135,7 @@ fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeIn
             device: eval.device_name().to_string(),
             coopmat: eval.cooperative_matrix(),
         };
-        (eval, info)
+        (eval, channels, blocks, info)
     };
     Ok((eval, channels, blocks, info))
 }
@@ -204,6 +210,7 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
         c_puct: 1.5,
         dirichlet_eps: 0.0, // no prior noise: the search is fully deterministic
         batch_size,
+        fpu_reduction: search::default_fpu_reduction(),
     };
     let mut rng = rand::rngs::StdRng::seed_from_u64(0); // unused at eps 0.0
     let (counts, value) = search::search_position(game, &mut eval, &limits, &mut rng)
@@ -386,11 +393,19 @@ fn handle_serve_request(
                 .and_then(|x| x.as_f64())
                 .map(|v| v as f32)
                 .unwrap_or(1.5);
+            if !c_puct.is_finite() || c_puct < 0.0 {
+                return Err(format!("invalid c_puct: {c_puct}"));
+            }
             let batch_size = req
                 .get("batch_size")
                 .and_then(|x| x.as_u64())
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(search::DEFAULT_BATCH_SIZE);
+            if batch_size == 0 || batch_size > 4096 {
+                return Err(format!(
+                    "invalid batch_size: {batch_size} (expected 1..=4096)"
+                ));
+            }
             let min_visit_floor = req
                 .get("min_visit_floor")
                 .and_then(|x| x.as_u64())
@@ -420,6 +435,7 @@ fn handle_serve_request(
                 c_puct,
                 dirichlet_eps: 0.0,
                 batch_size,
+                fpu_reduction: search::default_fpu_reduction(),
             };
             let mut rng = rand::rngs::StdRng::seed_from_u64(0);
             let (stats, value, effective_budget) = if tree_reuse {
@@ -449,6 +465,107 @@ fn handle_serve_request(
                 "move": mv,
                 "value": value,
                 "counts": counts,
+            }))
+        }
+        "analyze" => {
+            let game = game_from_json(req)?;
+            if game.is_over() {
+                let rates = match game.result() {
+                    1 => [1.0, 0.0, 0.0],
+                    2 => [0.0, 0.0, 1.0],
+                    3 => [0.0, 1.0, 0.0],
+                    _ => [0.5, 0.0, 0.5],
+                };
+                return Ok(serde_json::json!({
+                    "ok": true,
+                    "rates": rates,
+                    "items": [],
+                }));
+            }
+            let sims = req
+                .get("sims")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(800)
+                .max(1);
+            let c_puct = req
+                .get("c_puct")
+                .and_then(|x| x.as_f64())
+                .map(|v| v as f32)
+                .unwrap_or(1.5);
+            if !c_puct.is_finite() || c_puct < 0.0 {
+                return Err(format!("invalid c_puct: {c_puct}"));
+            }
+            let batch_size = req
+                .get("batch_size")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(search::DEFAULT_BATCH_SIZE);
+            if batch_size == 0 || batch_size > 4096 {
+                return Err(format!(
+                    "invalid batch_size: {batch_size} (expected 1..=4096)"
+                ));
+            }
+            let top_k = req
+                .get("top_k")
+                .and_then(|x| x.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(9)
+                .clamp(1, 81);
+            let current = game.current();
+            let limits = search::SearchLimits {
+                sims,
+                c_puct,
+                dirichlet_eps: 0.0,
+                batch_size,
+                fpu_reduction: search::default_fpu_reduction(),
+            };
+            let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+            let (mut stats, value) = search::search_position_full(game, eval, &limits, &mut rng)?;
+            let win_p = ((f64::from(value) + 1.0) * 0.5).clamp(0.0, 1.0);
+            let rates = if current == 0 {
+                [win_p, 0.0, 1.0 - win_p]
+            } else {
+                [1.0 - win_p, 0.0, win_p]
+            };
+            stats.sort_by(|a, b| {
+                let qa = if a.visits > 0.0 {
+                    -a.wins / a.visits
+                } else {
+                    -1.0
+                };
+                let qb = if b.visits > 0.0 {
+                    -b.wins / b.visits
+                } else {
+                    -1.0
+                };
+                b.visits
+                    .partial_cmp(&a.visits)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| qb.partial_cmp(&qa).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            let items = stats
+                .into_iter()
+                .filter(|c| c.visits > 0.0)
+                .take(top_k)
+                .map(|c| {
+                    let q = (-c.wins / c.visits).clamp(-1.0, 1.0);
+                    let pct = ((f64::from(q) + 1.0) * 0.5).clamp(0.0, 1.0);
+                    let m = c.move_code / 9;
+                    let i = c.move_code % 9;
+                    let v = c.visits.round() as u32;
+                    serde_json::json!({
+                        "move": [m, i],
+                        "pct": pct,
+                        "visits": v,
+                        "reason": format!("AZ {v}v"),
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::json!({
+                "ok": true,
+                "rates": rates,
+                "items": items,
             }))
         }
         other => Err(format!("unknown op '{other}'")),

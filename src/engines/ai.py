@@ -16,7 +16,9 @@ surface so the historical `from ai import ...` imports keep working.
 
 import os
 import random
+import time
 
+import eventlog
 from az import rustinfer
 
 from config import (
@@ -36,7 +38,18 @@ _TABLEBASE_PATH = os.path.join(ROOT, "data", "tt_normal.bin")
 
 # The engines that consult the opening book before searching (D97: the
 # same set the native engine gates on — `engine_uses_book` in engine.rs).
-_BOOK_ENGINES = {"Basic", "Minimax", "Minimax Pro", "MCTS", "MCTS+RAVE", "MCTS+GRAVE"}
+_BOOK_ENGINES = {
+    "Basic",
+    "Minimax",
+    "Minimax Pro",
+    "MCTS",
+    "MCTS+RAVE",
+    "MCTS+GRAVE",
+    "MCTS+MCPS",
+    "MCTS+Hybrid",
+    "UBFM",
+    "Descent",
+}
 
 
 def reset_engine_caches():
@@ -160,14 +173,38 @@ def write_tablebase_file(path=None):
     return path, stats
 
 
+def _cfg_workers():
+    """Configured C-tree worker count; 0 means auto-detect CPU cores."""
+    raw = cfg_engine("workers", 8)
+    return 8 if raw is None else int(raw)
+
+
 def analyze_position(game, mcts_budget):
     """(items, rates) for the current position from ONE analysis.
 
     ``items`` is the top-moves list used by the assistant panel and ``rates``
     is the (X win, draw, O win) triplet used by the win-rate chart. Both are
-    derived from the same search (tablebase on Normal, one MCTS root on
-    Ultimate)."""
-    return native.analyze(game, mcts_budget)
+    derived from the same search (tablebase on Normal, AlphaZero wave-MCTS when
+    ``assistant_engine == "AlphaZero"`` on Ultimate, or C MCTS otherwise)."""
+    if (
+        str(cfg_engine("assistant_engine", "MCTS")).strip().lower() == "alphazero"
+        and hasattr(game, "macro")
+        and not game.is_over()
+    ):
+        weights = rustinfer.safetensors_path("ultimate")
+        if rustinfer.available() and os.path.isfile(weights):
+            try:
+                return rustinfer.analyze(game, weights, sims=mcts_budget)
+            except Exception as exc:  # noqa: BLE001 - fall back cleanly to C MCTS
+                eventlog.log_error("ai", category="az_assistant", message=str(exc))
+    return native.analyze(
+        game,
+        mcts_budget,
+        opts=_search_opts(),
+        tree_reuse=bool(cfg_engine("tree_reuse", True)),
+        multithreaded=bool(cfg_engine("multithreaded", False)),
+        workers=_cfg_workers(),
+    )
 
 
 def position_win_rates(game, mcts_budget):
@@ -184,7 +221,7 @@ def position_win_rates(game, mcts_budget):
         if result == "D":
             return (0.0, 1.0, 0.0)
         return (0.0, 0.0, 1.0)
-    return native.analyze(game, mcts_budget)[1]
+    return analyze_position(game, mcts_budget)[1]
 
 
 def position_win_rate(game, mcts_budget):
@@ -212,14 +249,45 @@ def get_ai_move(game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=Non
             trace["picked_text"] = ""
             trace["note"] = "game over"
         return None
-    move = _get_ai_move_impl(game, ai_type, mcts_budget, minimax_depth, on_progress, trace)
+    side = game.current
+    game_type = "normal" if isinstance(game, NormalGame) else "ultimate"
+    t0 = time.perf_counter()
+    try:
+        move = _get_ai_move_impl(game, ai_type, mcts_budget, minimax_depth, on_progress, trace)
+    except Exception as exc:
+        eventlog.log_ai_search(
+            "engine",
+            engine=ai_type,
+            game_type=game_type,
+            side=side,
+            budget=mcts_budget,
+            depth=minimax_depth,
+            elapsed_ms=(time.perf_counter() - t0) * 1e3,
+            error=str(exc),
+        )
+        raise
+    elapsed_ms = (time.perf_counter() - t0) * 1e3
     if move is None:
         # last-resort fallback: never hand the UI a None move on a live board
         legal = game.legal_moves()
         move = random.choice(legal) if legal else None
+    mv_text = move_text(move) if move is not None else ""
     if trace is not None:
         trace.setdefault("engine", ai_type)
-        trace["picked_text"] = move_text(move) if move is not None else ""
+        trace["picked_text"] = mv_text
+    eventlog.log_ai_search(
+        "engine",
+        engine=ai_type,
+        game_type=game_type,
+        side=side,
+        budget=mcts_budget,
+        depth=minimax_depth,
+        elapsed_ms=elapsed_ms,
+        move=move,
+        move_text=mv_text,
+        note=trace.get("note") if trace is not None else None,
+        backend=rustinfer.active_backend() if ai_type == "AlphaZero" else None,
+    )
     return move
 
 
@@ -254,7 +322,7 @@ def _get_ai_move_impl(
         tree_reuse=bool(cfg_engine("tree_reuse", True)),
         opening_book=bool(cfg_engine("opening_book", True)) and ai_type in _BOOK_ENGINES,
         multithreaded=bool(cfg_engine("multithreaded", False)),
-        workers=int(cfg_engine("workers", 8) or 1),
+        workers=_cfg_workers(),
         pro=_pro_opts(),
         book=_book_payload(),
     )

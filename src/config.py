@@ -74,6 +74,7 @@ _CFG_DEFAULTS = {
         "micro_tablebase": True,
         "symmetry": True,
         "c_rollout_pattern": False,
+        "experimental_engines": False,
         "multithreaded": False,
         "use_lmr": True,
         "use_killers": True,
@@ -85,13 +86,16 @@ _CFG_DEFAULTS = {
         "tt_max": 300000,
         "workers": 8,
         "assistant_sims": 2000,  # AI assistant (Best Moves) search budget
+        "assistant_engine": "MCTS",  # "MCTS" or "AlphaZero" (Ultimate only; falls back to MCTS)
     },
     "session": {
         "mcts_budget": 800,
         "minimax_depth": 4,
         "theme": "DARK",
+        "language": "zh-Hant",  # en | zh-Hans | zh-Hant
         "chart_direction": "theme",  # none | theme | green_red
         "rewind_continue": "replay",  # replay | research
+        "event_log": True,  # write structured JSONL events to logs/sba.jsonl
     },
 }
 
@@ -395,16 +399,22 @@ def save_engine_config(overrides=None):
     global CONFIG
     on_eng = on_disk.get("engine") if isinstance(on_disk.get("engine"), dict) else {}
     on_ses = on_disk.get("session") if isinstance(on_disk.get("session"), dict) else {}
+    eng_written = {
+        k: v for k, v in overrides.get("engine", {}).items() if _toml_literal(v) is not None
+    }
+    ses_written = {
+        k: v for k, v in overrides.get("session", {}).items() if _toml_literal(v) is not None
+    }
     CONFIG = {
         "engine": {
             **_CFG_DEFAULTS["engine"],
             **on_eng,
-            **overrides.get("engine", {}),
+            **eng_written,
         },
         "session": {
             **_CFG_DEFAULTS["session"],
             **on_ses,
-            **overrides.get("session", {}),
+            **ses_written,
         },
     }
     log.info("save_engine_config: written to %s", path)

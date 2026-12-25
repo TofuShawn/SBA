@@ -149,12 +149,17 @@ int32_t __stdcall sba_minimax_normal(const int32_t *board9, int32_t player,
         if (out_score) *out_score = 0.0;
         return -1;
     }
+    if (player != 1 && player != 2) {
+        if (out_best) *out_best = -1;
+        if (out_score) *out_score = 0.0;
+        return -2;
+    }
     uint16_t x = 0, o = 0;
     for (int32_t i = 0; i < 9; i++) {
         if (board9[i] == 1) x |= (uint16_t)(1u << i);
         else if (board9[i] == 2) o |= (uint16_t)(1u << i);
     }
-    if (SBA_LUT_IS_WIN[x] || SBA_LUT_IS_WIN[o]) {
+    if (SBA_LUT_IS_WIN[x] || SBA_LUT_IS_WIN[o] || (((x | o) & SBA_FULL9) == SBA_FULL9)) {
         if (out_best) *out_best = -1;
         if (out_score) *out_score = 0.0;
         return 0;
@@ -187,30 +192,95 @@ int32_t __stdcall sba_minimax_normal(const int32_t *board9, int32_t player,
 /* Ultimate: bitboard heuristic eval + alpha-beta                      */
 /* ------------------------------------------------------------------ */
 
-static inline int32_t bb_count_threats(uint16_t my, uint16_t th, uint16_t emp) {
-    if ((SBA_LUT_WIN_CELLS[my] & emp) == 0u) return 0;
-    int32_t n = 0;
-    for (int32_t l = 0; l < 8; l++) {
-        uint16_t lm = SBA_LINE_MASKS[l];
-        if ((th & lm) == 0u && SBA_LUT_POPCOUNT9[my & lm] == 2) n++;
-    }
-    return n;
-}
+/* Positional macro weights: center sits on 4 macro lines, corners on 3,
+ * edges on 2. */
+static const double MACRO_WIN_W[9] = {
+    1080.0, 920.0, 1080.0,
+     920.0, 1220.0, 920.0,
+    1080.0, 920.0, 1080.0
+};
+#define SBA_CORNER_MASK 0x145u /* bits 0, 2, 6, 8 */
 
-/* Heuristic score from `player`'s perspective — mirrors ai.py eval_ultimate.
- * When use_tb is set, micros with <= 2 empty cells use the exact 3x3 value
- * instead of the heuristic terms (same `continue` as the Python path). */
-static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t use_tb) {
+/* Heuristic score from `player`'s perspective with live-line awareness and
+ * active-board tempo. Uses O(1) bitboard LUT lookups (zero 8-line micro scan). */
+static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
+                           int32_t active, int32_t use_tb) {
     int32_t me = player - 1;
     int32_t op = me ^ 1;
     if (use_tb) tb_init();
 
     uint16_t mw_me = bb->macro_won[me];
     uint16_t mw_op = bb->macro_won[op];
-    double score = 1000.0 * (double)(SBA_LUT_POPCOUNT9[mw_me]
-                                     - SBA_LUT_POPCOUNT9[mw_op]);
+    uint16_t mopen = bb->macro_open;
+    uint16_t alive_me_mask = (uint16_t)(mw_me | mopen);
+    uint16_t alive_op_mask = (uint16_t)(mw_op | mopen);
+    double score = 0.0;
 
-    uint16_t om = bb->macro_open;
+    /* 1. Positional macro ownership */
+    uint16_t w = mw_me;
+    while (w) {
+        int32_t m = sba_bb_ctz16(w);
+        w &= (uint16_t)(w - 1u);
+        score += MACRO_WIN_W[m];
+    }
+    w = mw_op;
+    while (w) {
+        int32_t m = sba_bb_ctz16(w);
+        w &= (uint16_t)(w - 1u);
+        score -= MACRO_WIN_W[m];
+    }
+
+    /* 2. Live macro lines: score 2-in-a-row threats, 1-in-a-row alignment,
+     * macro forks, and compute per-open-macro live-line importance. */
+    int32_t mth_me = 0, mth_op = 0;
+    uint8_t live_cnt[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint16_t crit_mask = 0u;
+    for (int32_t l = 0; l < 8; l++) {
+        uint16_t lm = SBA_LINE_MASKS[l];
+        int32_t me_alive = ((alive_me_mask & lm) == lm);
+        int32_t op_alive = ((alive_op_mask & lm) == lm);
+        if (me_alive) {
+            int32_t n_me = SBA_LUT_POPCOUNT9[mw_me & lm];
+            uint16_t op_on = (uint16_t)(mopen & lm);
+            if (n_me == 2) {
+                score += 240.0;
+                mth_me++;
+                crit_mask |= op_on;
+            } else if (n_me == 1) {
+                score += 45.0;
+            }
+            uint16_t t = op_on;
+            while (t) {
+                int32_t m = sba_bb_ctz16(t);
+                t &= (uint16_t)(t - 1u);
+                live_cnt[m]++;
+            }
+        }
+        if (op_alive) {
+            int32_t n_op = SBA_LUT_POPCOUNT9[mw_op & lm];
+            uint16_t op_on = (uint16_t)(mopen & lm);
+            if (n_op == 2) {
+                score -= 240.0;
+                mth_op++;
+                crit_mask |= op_on;
+            } else if (n_op == 1) {
+                score -= 45.0;
+            }
+            uint16_t t = op_on;
+            while (t) {
+                int32_t m = sba_bb_ctz16(t);
+                t &= (uint16_t)(t - 1u);
+                live_cnt[m]++;
+            }
+        }
+    }
+    if (mth_me >= 2) score += 320.0;
+    if (mth_op >= 2) score -= 320.0;
+
+    /* 3. Open micro-boards weighted by live-line participation (dead macros
+     * that sit on zero live lines get minimal weight so we don't waste moves
+     * fighting over them). */
+    uint16_t om = mopen;
     while (om) {
         int32_t m = sba_bb_ctz16(om);
         om &= (uint16_t)(om - 1u);
@@ -220,39 +290,47 @@ static double eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t use_tb) {
         int32_t n_emp = SBA_LUT_POPCOUNT9[emp];
         int32_t n_my = SBA_LUT_POPCOUNT9[my];
         int32_t n_th = SBA_LUT_POPCOUNT9[th];
-        if (use_tb && n_emp <= 2) {
-            int32_t v = g_tb[tb_key_bb(bb->p[0][m], bb->p[1][m])];
+
+        double mw = (live_cnt[m] == 0)
+                        ? 0.15
+                        : (0.65 + 0.15 * (double)live_cnt[m]
+                           + (((crit_mask >> m) & 1u) ? 0.65 : 0.0));
+
+        if (use_tb && n_emp <= 2 && (bb->p[0][m] & bb->p[1][m]) == 0u) {
+            int32_t tbk = tb_key_bb(bb->p[0][m], bb->p[1][m]);
+            int32_t v = (tbk >= 0 && tbk < TB_SIZE) ? g_tb[tbk] : 127;
             if (v != 127) {
-                /* tb_solve(c, 1) stored values from the side-to-move at
-                 * parity (mine + theirs): even plies -> X (1), odd -> O (2). */
                 int32_t tb_cur = ((n_my + n_th) & 1) ? 2 : 1;
                 int32_t sign = (tb_cur == player) ? 1 : -1;
-                score += 80.0 * (double)(v * sign);
+                score += 180.0 * mw * (double)(v * sign);
                 continue;
             }
         }
         int32_t f_me = SBA_LUT_POPCOUNT9[SBA_LUT_FORK_CELLS[my] & emp];
         int32_t f_op = SBA_LUT_POPCOUNT9[SBA_LUT_FORK_CELLS[th] & emp];
-        int32_t t_me = bb_count_threats(my, th, emp);
-        int32_t t_op = bb_count_threats(th, my, emp);
-        score += 40.0 * (double)(f_me - f_op);
-        score += 3.0 * (double)(t_me - t_op);
-        score += 0.5 * (double)(n_my - n_th);
+        int32_t t_me = SBA_LUT_POPCOUNT9[SBA_LUT_WIN_CELLS[my] & emp];
+        int32_t t_op = SBA_LUT_POPCOUNT9[SBA_LUT_WIN_CELLS[th] & emp];
+        int32_t ctr = (int32_t)((my >> 4) & 1u) - (int32_t)((th >> 4) & 1u);
+        int32_t crn = SBA_LUT_POPCOUNT9[my & SBA_CORNER_MASK]
+                    - SBA_LUT_POPCOUNT9[th & SBA_CORNER_MASK];
+        double sub = 50.0 * (double)(f_me - f_op)
+                   + 16.0 * (double)(t_me - t_op)
+                   + 10.0 * (double)ctr
+                   + 3.0 * (double)crn
+                   + 1.0 * (double)(n_my - n_th);
+        score += sub * mw;
     }
 
-    uint16_t mopen = bb->macro_open;
-    if ((SBA_LUT_WIN_CELLS[mw_me] & mopen) != 0u) {
-        for (int32_t l = 0; l < 8; l++) {
-            uint16_t lm = SBA_LINE_MASKS[l];
-            if (SBA_LUT_POPCOUNT9[mw_me & lm] == 2 && (mopen & lm) != 0u)
-                score += 20.0;
-        }
-    }
-    if ((SBA_LUT_WIN_CELLS[mw_op] & mopen) != 0u) {
-        for (int32_t l = 0; l < 8; l++) {
-            uint16_t lm = SBA_LINE_MASKS[l];
-            if (SBA_LUT_POPCOUNT9[mw_op & lm] == 2 && (mopen & lm) != 0u)
-                score -= 20.0;
+    /* 4. Tempo & free-move awareness at horizon */
+    double tempo = (to_move == player) ? 1.0 : -1.0;
+    if (active < 0 || active >= SBA_N_MACROS || !(mopen & (uint16_t)(1u << active))) {
+        score += 100.0 * tempo;
+    } else {
+        int32_t tm = to_move - 1;
+        uint16_t emp_a = (uint16_t)(~(bb->p[0][active] | bb->p[1][active])
+                                    & SBA_FULL9);
+        if ((SBA_LUT_WIN_CELLS[bb->p[tm][active]] & emp_a) != 0u) {
+            score += 120.0 * tempo;
         }
     }
     return score;
@@ -276,6 +354,53 @@ static inline int32_t legal_list_bb(const SbaBB *bb, int32_t active,
     return n;
 }
 
+/* Fast O(1) move ordering score on SbaBB (no state copy). */
+static inline double fast_order_score_bb(const SbaBB *bb, int32_t move,
+                                         int32_t player) {
+    static const double CELL_BONUS[9] = {
+        10000.0, 0.0, 10000.0, 0.0, 30000.0, 0.0, 10000.0, 0.0, 10000.0
+    };
+    static const double MACRO_BONUS[9] = {
+        5000.0, 0.0, 5000.0, 0.0, 20000.0, 0.0, 5000.0, 0.0, 5000.0
+    };
+    int32_t mm = move / 9;
+    int32_t mi = move % 9;
+    int32_t me = player - 1;
+    int32_t op = me ^ 1;
+    uint16_t bit = (uint16_t)(1u << mi);
+    int32_t wins_micro = (SBA_LUT_WIN_CELLS[bb->p[me][mm]] & bit) != 0u;
+    if (wins_micro) {
+        if (SBA_LUT_IS_WIN[bb->macro_won[me] | (uint16_t)(1u << mm)]) {
+            return 1000000000.0; /* immediate game win */
+        }
+        return 2000000.0 + MACRO_BONUS[mm]; /* immediate micro win */
+    }
+    if ((SBA_LUT_WIN_CELLS[bb->p[op][mm]] & bit) != 0u) {
+        return 1000000.0 + MACRO_BONUS[mm]; /* block opponent micro win */
+    }
+    double s = CELL_BONUS[mi] + MACRO_BONUS[mm];
+    /* Penalize routing opponent to a closed/decided macro (free move). */
+    if (!(bb->macro_open & (uint16_t)(1u << mi))) {
+        s -= 200000.0;
+    }
+    return s;
+}
+
+static void sort_moves_desc(int32_t *moves, double *scores, int32_t n) {
+    for (int32_t i = 1; i < n; i++) {
+        int32_t mv = moves[i];
+        double s = scores[i];
+        int32_t j = i - 1;
+        while (j >= 0 && scores[j] < s) {
+            moves[j + 1] = moves[j];
+            scores[j + 1] = scores[j];
+            j--;
+        }
+        moves[j + 1] = mv;
+        scores[j + 1] = s;
+    }
+}
+
 static double ab_ultt_bb(const SbaBB *bb, int32_t player, int32_t active,
                          int32_t depth, double alpha, double beta,
                          int32_t maximizing, int32_t ai_player,
@@ -283,12 +408,20 @@ static double ab_ultt_bb(const SbaBB *bb, int32_t player, int32_t active,
     int32_t result = sba_bb_result(bb);
     if (result != 0) {
         if (result == 3) return 0.0;
-        return result == ai_player ? 100000.0 - depth : depth - 100000.0;
+        return result == ai_player ? 100000.0 + (double)depth
+                                   : -100000.0 - (double)depth;
     }
-    if (depth <= 0) return eval_ultt_bb(bb, ai_player, use_tb);
+    if (depth <= 0) return eval_ultt_bb(bb, ai_player, player, active, use_tb);
 
     int32_t moves[81];
     int32_t n = legal_list_bb(bb, active, moves);
+    if (depth >= 2 && n > 1) {
+        double sc[81];
+        for (int32_t k = 0; k < n; k++) {
+            sc[k] = fast_order_score_bb(bb, moves[k], player);
+        }
+        sort_moves_desc(moves, sc, n);
+    }
     int32_t cur = player - 1;
     int32_t next_player = (player == 1) ? 2 : 1;
     if (maximizing) {
@@ -338,22 +471,15 @@ int32_t __stdcall sba_minimax_ultimate(const int32_t *cells,
     int32_t cur = player - 1;
     int32_t next_player = (player == 1) ? 2 : 1;
 
-    /* root ordering by eval (parity with minimax_move_ultimate) */
+    /* root ordering by eval */
     double order[81];
     for (int32_t k = 0; k < n; k++) {
         SbaBB child = bb;
         int32_t next_active = -1;
         sba_bb_apply(&child, moves[k] / 9, moves[k] % 9, cur, &next_active);
-        order[k] = eval_ultt_bb(&child, player, use_tb);
+        order[k] = eval_ultt_bb(&child, player, next_player, next_active, use_tb);
     }
-    for (int32_t a = 0; a + 1 < n; a++) {
-        for (int32_t b = a + 1; b < n; b++) {
-            if (order[b] > order[a]) {
-                double td = order[a]; order[a] = order[b]; order[b] = td;
-                int32_t tm = moves[a]; moves[a] = moves[b]; moves[b] = tm;
-            }
-        }
-    }
+    sort_moves_desc(moves, order, n);
 
     double best_score = -1e300;
     int32_t best_move = moves[0];
@@ -362,10 +488,11 @@ int32_t __stdcall sba_minimax_ultimate(const int32_t *cells,
         int32_t next_active = -1;
         sba_bb_apply(&child, moves[k] / 9, moves[k] % 9, cur, &next_active);
         double v = ab_ultt_bb(&child, next_player, next_active, depth - 1,
-                              -1e300, 1e300, 0, player, use_tb);
+                              best_score, 1e300, 0, player, use_tb);
         if (v > best_score) {
             best_score = v;
             best_move = moves[k];
+            if (best_score >= 99000.0) break;
         }
     }
     if (out_best) *out_best = best_move;
@@ -388,7 +515,7 @@ int32_t __stdcall sba_flat_mcts(const int32_t *cells, const int32_t *macro,
     int32_t heuristic = opts ? opts->rollout_heuristic : 1;
 
     SbaBB bb;
-    sba_bb_init(&bb, cells, macro);
+    if (sba_bb_init(&bb, cells, macro) != 0) return -1;
 
     int32_t moves[81];
     int32_t n = legal_list_bb(&bb, active, moves);
@@ -483,13 +610,15 @@ static inline void pro_key_bb(const SbaBB *bb, int32_t player, int32_t active,
          | ((uint64_t)((active + 1) & 15) << 2);
 }
 
+/* Compact 40-byte TT entry (down from 56B): zero hash collisions + higher
+ * L2/L3 cache density. */
 typedef struct {
     uint64_t k[4];
-    int32_t depth;
-    int32_t flag;      /* 0 exact, -1 lower bound, 1 upper bound */
-    double score;
-    int32_t move;
-    int32_t used;
+    float score;
+    int8_t depth;
+    int8_t flag;      /* 0 exact, -1 lower bound, 1 upper bound */
+    int8_t move;
+    uint8_t used;
 } ProEntry;
 
 typedef struct {
@@ -498,6 +627,7 @@ typedef struct {
     int32_t used;
     int32_t tt_max;
     int32_t killers[64][2];
+    int32_t history[2][81];
     clock_t t0;
     int32_t time_limit_ms;
     int32_t timed_out;
@@ -523,29 +653,34 @@ static void pro_store(ProSearch *ps, const uint64_t k[4], int32_t depth,
     uint32_t victim = 0;
     int32_t victim_depth = 0;
     int32_t have_victim = 0;
+    int8_t d8 = (int8_t)(depth > 127 ? 127 : depth);
+    int8_t f8 = (int8_t)flag;
+    int8_t m8 = (int8_t)(move >= -1 && move < 81 ? move : -1);
+    float sf = (float)score;
+
     for (int32_t guard = 0; guard < 64; guard++) {
         ProEntry *e = &ps->slots[idx];
         if (!e->used) {
             if (ps->used < ps->tt_max) {
                 ps->used++;
                 e->used = 1;
-                e->depth = depth;
-                e->flag = flag;
-                e->score = score;
-                e->move = move;
+                e->depth = d8;
+                e->flag = f8;
+                e->score = sf;
+                e->move = m8;
                 e->k[0] = k[0]; e->k[1] = k[1];
                 e->k[2] = k[2]; e->k[3] = k[3];
                 return;
             }
-            break;   /* at cap: replace the shallowest slot in this window */
+            break;
         }
         if (e->k[0] == k[0] && e->k[1] == k[1]
             && e->k[2] == k[2] && e->k[3] == k[3]) {
-            if (e->depth > depth) return;
-            e->depth = depth;
-            e->flag = flag;
-            e->score = score;
-            e->move = move;
+            if (e->depth > d8) return;
+            e->depth = d8;
+            e->flag = f8;
+            e->score = sf;
+            e->move = m8;
             return;
         }
         if (!have_victim || e->depth < victim_depth) {
@@ -555,94 +690,75 @@ static void pro_store(ProSearch *ps, const uint64_t k[4], int32_t depth,
         }
         idx = (idx + 1) & (uint32_t)(ps->cap - 1);
     }
-    if (have_victim && depth > victim_depth) {
+    if (have_victim && d8 > victim_depth) {
         ProEntry *e = &ps->slots[victim];
-        e->depth = depth;
-        e->flag = flag;
-        e->score = score;
-        e->move = move;
+        e->depth = d8;
+        e->flag = f8;
+        e->score = sf;
+        e->move = m8;
         e->k[0] = k[0]; e->k[1] = k[1];
         e->k[2] = k[2]; e->k[3] = k[3];
     }
 }
 
-/* O(1) move ordering score on SbaBB (no state copy):
- * mirrors ai.py _move_order_score (ultimate branch). */
-static inline double pro_order_score_bb(const SbaBB *bb, int32_t move,
-                                        int32_t player) {
-    static const double CELL_BONUS[9] = {
-        10000.0, 0.0, 10000.0, 0.0, 30000.0, 0.0, 10000.0, 0.0, 10000.0
-    };
-    static const double MACRO_BONUS[9] = {
-        5000.0, 0.0, 5000.0, 0.0, 20000.0, 0.0, 5000.0, 0.0, 5000.0
-    };
-    int32_t mm = move / 9;
-    int32_t mi = move % 9;
-    int32_t me = player - 1;
-    int32_t op = me ^ 1;
-    uint16_t bit = (uint16_t)(1u << mi);
-    if ((SBA_LUT_WIN_CELLS[bb->p[me][mm]] & bit) != 0u
-        && SBA_LUT_IS_WIN[bb->macro_won[me] | (uint16_t)(1u << mm)]) {
-        return 1000000.0;
-    }
-    if ((SBA_LUT_WIN_CELLS[bb->p[op][mm]] & bit) != 0u) {
-        return 500000.0;
-    }
-    return CELL_BONUS[mi] + MACRO_BONUS[mm];
-}
-
-/* Stable insertion sort by descending score (ties keep legal order —
- * Python sort() stability parity). */
-static void pro_sort(int32_t *moves, double *scores, int32_t n) {
-    for (int32_t i = 1; i < n; i++) {
-        int32_t mv = moves[i];
-        double s = scores[i];
-        int32_t j = i - 1;
-        while (j >= 0 && scores[j] < s) {
-            moves[j + 1] = moves[j];
-            scores[j + 1] = scores[j];
-            j--;
-        }
-        moves[j + 1] = mv;
-        scores[j + 1] = s;
-    }
-}
-
-/* ai.py _order_moves: depth < 0 = root call (eval ordering applies). */
+/* Order moves: TT/PV move > tactical (game-win, micro-win, block) > killers >
+ * history + positional. depth < 0 = root call (eval ordering applies). */
 static int32_t pro_order_moves_bb(const SbaBB *bb, int32_t player,
                                   int32_t active, int32_t depth,
-                                  const ProSearch *ps, const SbaProOpts *o,
-                                  int32_t use_tb, int32_t *moves,
-                                  double *scores) {
+                                  int32_t tt_move, const ProSearch *ps,
+                                  const SbaProOpts *o, int32_t use_tb,
+                                  int32_t *moves, double *scores) {
     int32_t n = legal_list_bb(bb, active, moves);
     if (n <= 1) return n;
+    int32_t cur = player - 1;
+    int32_t next_player = (player == 1) ? 2 : 1;
+
     if (depth < 0 && o->use_eval_ordering) {
-        int32_t cur = player - 1;
         for (int32_t i = 0; i < n; i++) {
             SbaBB child = *bb;
             int32_t next_active = -1;
             sba_bb_apply(&child, moves[i] / 9, moves[i] % 9, cur, &next_active);
-            scores[i] = eval_ultt_bb(&child, player, use_tb);
+            scores[i] = eval_ultt_bb(&child, player, next_player, next_active,
+                                     use_tb);
         }
     } else {
         for (int32_t i = 0; i < n; i++) {
-            scores[i] = pro_order_score_bb(bb, moves[i], player);
+            scores[i] = fast_order_score_bb(bb, moves[i], player)
+                      + (double)ps->history[cur][moves[i]];
         }
     }
     if (depth >= 0 && depth < 64 && o->use_killers) {
-        for (int32_t ki = 0; ki < 2; ki++) {
-            int32_t km = ps->killers[depth][ki];
-            if (km < 0) continue;
-            for (int32_t i = 0; i < n; i++) {
-                if (moves[i] == km) scores[i] += 1e8;
+        int32_t k0 = ps->killers[depth][0];
+        int32_t k1 = ps->killers[depth][1];
+        for (int32_t i = 0; i < n; i++) {
+            if (moves[i] == k1) scores[i] += 500000.0;
+            else if (moves[i] == k0) scores[i] += 400000.0;
+        }
+    }
+    if (tt_move >= 0) {
+        for (int32_t i = 0; i < n; i++) {
+            if (moves[i] == tt_move) {
+                scores[i] = 1e12;
+                break;
             }
         }
     }
-    pro_sort(moves, scores, n);
+    sort_moves_desc(moves, scores, n);
     return n;
 }
 
-/* ai.py _negamax_tt. */
+static inline void pro_bump_history(ProSearch *ps, int32_t cur, int32_t move,
+                                    int32_t depth) {
+    if (move < 0 || move >= 81) return;
+    int32_t v = ps->history[cur][move] + depth * depth;
+    if (v > 100000) {
+        for (int32_t i = 0; i < 81; i++) ps->history[cur][i] >>= 1;
+        v = ps->history[cur][move] + depth * depth;
+    }
+    ps->history[cur][move] = v;
+}
+
+/* Negamax + TT + PVS + tactical-aware LMR + killers + history heuristic. */
 static double pro_negamax_bb(const SbaBB *bb, int32_t player, int32_t active,
                              int32_t depth, double alpha, double beta,
                              ProSearch *ps, const SbaProOpts *o,
@@ -657,46 +773,91 @@ static double pro_negamax_bb(const SbaBB *bb, int32_t player, int32_t active,
     int32_t result = sba_bb_result(bb);
     if (result != 0) {
         if (result == 3) return 0.0;
-        return result == player ? 100000.0 : -100000.0;
+        return result == player ? 100000.0 + (double)depth
+                                : -100000.0 - (double)depth;
     }
-    if (depth <= 0) return eval_ultt_bb(bb, player, use_tb);
+    if (depth <= 0) return eval_ultt_bb(bb, player, player, active, use_tb);
 
     uint64_t key[4];
     pro_key_bb(bb, player, active, key);
     ProEntry *entry = pro_lookup(ps, key);
-    if (entry && entry->depth >= depth) {
-        if (entry->flag == 0) return entry->score;
-        if (entry->flag == -1 && entry->score > alpha) alpha = entry->score;
-        else if (entry->flag == 1 && entry->score < beta) beta = entry->score;
-        if (alpha >= beta) return entry->score;
+    if (entry && (int32_t)entry->depth >= depth) {
+        double es = (double)entry->score;
+        if (entry->flag == 0) return es;
+        if (entry->flag == -1 && es > alpha) alpha = es;
+        else if (entry->flag == 1 && es < beta) beta = es;
+        if (alpha >= beta) return es;
     }
     double alpha_eff = alpha;
     double beta_eff = beta;
-    int32_t tt_move = entry ? entry->move : -1;
+    int32_t tt_move = entry ? (int32_t)entry->move : -1;
+    int32_t is_pv = (beta - alpha > 1.0);
+
+    /* Reverse Futility Pruning (static null move) at shallow non-PV nodes.
+     * Margins exceed eval_ultt_bb's max tempo/micro swing (~500) so tactical
+     * threats are not pruned away. */
+    double static_eval = 0.0;
+    int32_t have_static = 0;
+    if (!is_pv && depth <= 2 && fabs(beta) < 90000.0 && fabs(alpha) < 90000.0) {
+        static_eval = eval_ultt_bb(bb, player, player, active, use_tb);
+        have_static = 1;
+        double rfp_margin = (depth == 1) ? 650.0 : 1100.0;
+        if (static_eval - rfp_margin >= beta) {
+            return static_eval;
+        }
+    }
 
     int32_t moves[81];
     double scores[81];
-    int32_t n = pro_order_moves_bb(bb, player, active, depth, ps, o, use_tb,
-                                   moves, scores);
+    int32_t n = pro_order_moves_bb(bb, player, active, depth, tt_move, ps, o,
+                                   use_tb, moves, scores);
     double best = -1e300;
     int32_t best_move = -1;
     int32_t cur = player - 1;
     int32_t next_player = (player == 1) ? 2 : 1;
+
     for (int32_t i = 0; i < n; i++) {
+        int32_t is_tactical = (scores[i] >= 400000.0);
+        /* Frontier futility pruning: skip quiet moves that cannot raise alpha */
+        if (!is_pv && depth == 1 && i >= 1 && !is_tactical
+            && have_static && static_eval + 650.0 <= alpha) {
+            continue;
+        }
         SbaBB child = *bb;
         int32_t next_active = -1;
         sba_bb_apply(&child, moves[i] / 9, moves[i] % 9, cur, &next_active);
         double val;
-        if (o->use_lmr && depth >= 4 && i >= 2 && moves[i] != tt_move) {
-            val = -pro_negamax_bb(&child, next_player, next_active, depth - 2,
+        if (i == 0) {
+            val = -pro_negamax_bb(&child, next_player, next_active, depth - 1,
                                   -beta, -alpha, ps, o, use_tb);
-            if (!ps->timed_out && val > alpha) {
+        } else {
+            int32_t r = 0;
+            /* Only apply LMR at depth >= 5 on non-PV quiet moves, using an even
+             * reduction (r = 2) so eval_ultt_bb's ±100..220 tempo bonus never
+             * flips turn parity at the leaf horizon. */
+            if (o->use_lmr && !is_pv && depth >= 5 && i >= 4 && !is_tactical) {
+                r = 2;
+            }
+            /* PVS null-window probe (with optional LMR depth reduction).
+             * Scale epsilon with |alpha| so float TT rounding (ULP >= 1.2e-4
+             * at |score| >= 2048) never causes spurious fail-highs. */
+            double nw_eps = fmax(1e-3, fabs(alpha) * 1e-5);
+            double nw_beta = alpha + nw_eps;
+            if (nw_beta > beta) nw_beta = beta;
+            val = -pro_negamax_bb(&child, next_player, next_active,
+                                  depth - 1 - r, -nw_beta, -alpha, ps, o,
+                                  use_tb);
+            if (!ps->timed_out && r > 0 && val > alpha) {
+                /* LMR fail-high: verify at full depth with null window first */
+                val = -pro_negamax_bb(&child, next_player, next_active,
+                                      depth - 1, -nw_beta, -alpha, ps, o,
+                                      use_tb);
+            }
+            if (!ps->timed_out && val > alpha && val < beta) {
+                /* PVS fail-high inside (alpha, beta): full-window re-search */
                 val = -pro_negamax_bb(&child, next_player, next_active,
                                       depth - 1, -beta, -alpha, ps, o, use_tb);
             }
-        } else {
-            val = -pro_negamax_bb(&child, next_player, next_active, depth - 1,
-                                  -beta, -alpha, ps, o, use_tb);
         }
         if (ps->timed_out) return 0.0;
         if (val > best) { best = val; best_move = moves[i]; }
@@ -710,6 +871,7 @@ static double pro_negamax_bb(const SbaBB *bb, int32_t player, int32_t active,
                     ks[1] = best_move;
                 }
             }
+            pro_bump_history(ps, cur, best_move, depth);
             break;
         }
     }
@@ -728,6 +890,7 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     static const SbaProOpts PRO_DEFAULTS = {1, 1, 1, 1, 1, 300000};
     const SbaProOpts *o = opts_in ? opts_in : &PRO_DEFAULTS;
     if (out_best) *out_best = -1;
+    if (out_score) *out_score = 0.0;
     if (!cells || !macro || (player != 1 && player != 2) || depth <= 0) return -2;
 
     SbaBB bb;
@@ -736,6 +899,10 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
 
     ProSearch ps;
     int32_t tt_cap_req = o->tt_max > 0 ? o->tt_max : 4096;
+    if (depth <= 4 && tt_cap_req > 8192) tt_cap_req = 8192;
+    else if (depth == 5 && tt_cap_req > 32768) tt_cap_req = 32768;
+    else if (depth == 6 && tt_cap_req > 65536) tt_cap_req = 65536;
+    else if (depth == 7 && tt_cap_req > 131072) tt_cap_req = 131072;
     int64_t target_cap = (int64_t)tt_cap_req * 2;
     int32_t cap = 4096;
     while ((int64_t)cap < target_cap && cap < (1 << 20)) cap <<= 1;
@@ -749,6 +916,7 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
         ps.killers[d][0] = -1;
         ps.killers[d][1] = -1;
     }
+    memset(ps.history, 0, sizeof(ps.history));
 
     clock_t t0 = clock();
     ps.t0 = t0;
@@ -756,11 +924,14 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     ps.timed_out = 0;
     ps.nodes = 0;
 
-    /* fallback move: center preference, deterministic — only surfaced when
-     * the time budget expires before the first depth completes */
+    /* fallback move: center preference, deterministic */
     int32_t legal[81];
     int32_t n_legal = legal_list_bb(&bb, active, legal);
-    int32_t best_move = n_legal ? legal[0] : -1;
+    if (n_legal == 0) {
+        free(ps.slots);
+        return -1;
+    }
+    int32_t best_move = legal[0];
     for (int32_t i = 0; i < n_legal; i++) {
         if (legal[i] == 40) { best_move = 40; break; }
     }
@@ -780,11 +951,12 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
             alpha = prev_val - margin;
             beta = prev_val + margin;
         }
-        /* root ordering always by eval when enabled (depth = -1 sentinel) */
+        /* Root ordering: previous ID PV move first, then eval ordering */
         int32_t moves[81];
         double scores[81];
-        int32_t n = pro_order_moves_bb(&bb, player, active, -1, &ps, o, use_tb,
-                                       moves, scores);
+        int32_t pv_hint = have_prev ? best_move : -1;
+        int32_t n = pro_order_moves_bb(&bb, player, active, -1, pv_hint, &ps,
+                                       o, use_tb, moves, scores);
         double bv = -1e300;
         int32_t bm = -1;
         double root_alpha = alpha;
@@ -792,12 +964,28 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
             SbaBB child = bb;
             int32_t next_active = -1;
             sba_bb_apply(&child, moves[i] / 9, moves[i] % 9, cur, &next_active);
-            double val = -pro_negamax_bb(&child, next_player, next_active,
-                                         d - 1, -beta, -root_alpha, &ps, o,
-                                         use_tb);
+            double val;
+            if (i == 0) {
+                val = -pro_negamax_bb(&child, next_player, next_active,
+                                      d - 1, -beta, -root_alpha, &ps, o,
+                                      use_tb);
+            } else {
+                double nw_eps = fmax(1e-3, fabs(root_alpha) * 1e-5);
+                double nw_beta = root_alpha + nw_eps;
+                if (nw_beta > beta) nw_beta = beta;
+                val = -pro_negamax_bb(&child, next_player, next_active,
+                                      d - 1, -nw_beta, -root_alpha, &ps, o,
+                                      use_tb);
+                if (!ps.timed_out && val > root_alpha && val < beta) {
+                    val = -pro_negamax_bb(&child, next_player, next_active,
+                                          d - 1, -beta, -root_alpha, &ps, o,
+                                          use_tb);
+                }
+            }
             if (ps.timed_out) break;
             if (val > bv) { bv = val; bm = moves[i]; }
             if (val > root_alpha) root_alpha = val;
+            if (root_alpha >= beta) break;
             if (time_limit_ms > 0 && pro_elapsed_ms(t0) > time_limit_ms) {
                 ps.timed_out = 1;
                 break;
@@ -833,7 +1021,7 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
         best_move = bm;
         final_score = bv;
         searched = 1;
-        if (fabs(bv) >= 100000.0) break;
+        if (fabs(bv) >= 99000.0) break;
         if (time_limit_ms > 0 && pro_elapsed_ms(t0) > time_limit_ms) break;
     }
 
@@ -841,4 +1029,9 @@ int32_t __stdcall sba_minimax_pro(const int32_t *cells, const int32_t *macro,
     if (out_best) *out_best = best_move;
     if (out_score && searched) *out_score = final_score;
     return 0;
+}
+
+double sba_eval_ultt_bb(const SbaBB *bb, int32_t player, int32_t to_move,
+                        int32_t active, int32_t use_tb) {
+    return eval_ultt_bb(bb, player, to_move, active, use_tb);
 }

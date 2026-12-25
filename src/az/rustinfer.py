@@ -11,6 +11,7 @@ the pure-Rust burn/wgpu (or cpu) stack without importing ``torch`` or ``numpy``.
 import atexit
 import contextlib
 import json
+import logging
 import os
 import queue
 import statistics
@@ -18,6 +19,7 @@ import subprocess
 import threading
 import time
 
+import eventlog
 from az import rustselfplay
 from config import (
     DEFAULT_BATCH_SIZE,
@@ -29,6 +31,7 @@ from config import (
 )
 
 _MODEL_STEMS = {"normal": "az_normal", "ultimate": "az_ultimate"}
+log = logging.getLogger("sba.infer")
 _READY_TIMEOUT = 30.0
 _REQ_TIMEOUT = 120.0
 _STDERR_KEEP = 8192
@@ -94,9 +97,8 @@ def probe_runtime(weights_path, exe=None, timeout=_READY_TIMEOUT):
     Returns ``(True, None)`` when the server prints its ready banner and
     exits cleanly on EOF, or ``(False, reason)`` with the cleaned stderr tail
     (e.g. a Vulkan loader/driver failure). Results are cached per
-    (exe, weights) file signature. A spawn OSError (placeholder file that is
-    not a real executable) is reported as unknown success so diagnostics do
-    not invent a failure for a test stub.
+    (exe, weights) file signature. A spawn OSError (e.g. missing execute
+    permission or corrupt binary) is reported as ``(False, reason)``.
     """
     exe = exe or find_exe()
     sig = (exe, _probe_sig(exe), _probe_sig(weights_path))
@@ -125,8 +127,8 @@ def _probe_runtime(exe, weights_path, timeout):
         )
     except subprocess.TimeoutExpired:
         return (False, f"sba_debug did not initialize within {timeout:.0f}s"), None
-    except OSError:
-        return (True, None), None
+    except OSError as exc:
+        return (False, f"sba_debug failed to start: {exc}"), None
     banner = _parse_banner(done.stdout) if done.returncode == 0 else None
     if done.returncode == 0 and (
         banner is not None or '"type":"ready"' in (done.stdout or "").replace(" ", "")
@@ -242,6 +244,12 @@ class RustInferClient:
             raise RuntimeError(f"unexpected Rust inference banner: {banner!r}")
         # backend / device / coopmat when the binary reports them (newer builds)
         self.banner = banner
+        backend = banner.get("backend") or "native"
+        device = banner.get("device") or "unknown"
+        coop = " | fp16 CoopMat" if banner.get("coopmat") else ""
+        ch, blk = banner.get("channels"), banner.get("blocks")
+        arch = f" ({ch}ch×{blk}b)" if ch and blk else ""
+        log.info("Infer server ready: %s | %s%s%s", backend, device, coop, arch)
 
     def _pump_stdout(self):
         try:
@@ -282,30 +290,39 @@ class RustInferClient:
 
     def request(self, payload, timeout=_REQ_TIMEOUT):
         """Send one JSON request and wait for its JSON reply."""
-        with self._lock:
-            if self._closed or self.proc.poll() is not None or self.proc.stdin is None:
-                raise RuntimeError("Rust inference server is not running")
-            line = json.dumps(payload, separators=(",", ":")) + "\n"
-            try:
-                self.proc.stdin.write(line)
-                self.proc.stdin.flush()
-            except (OSError, ValueError) as exc:
-                self.close()
-                raise RuntimeError(f"failed writing to Rust inference server: {exc}") from exc
-            try:
-                raw = _readline_with_timeout(self.proc, self._lines, timeout, self._stderr_tail)
-            except Exception:
-                self.close()
-                raise
-            try:
-                resp = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                self.close()
-                raise RuntimeError(f"bad JSON from Rust inference server: {raw!r}") from exc
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                err = resp.get("error") if isinstance(resp, dict) else resp
-                raise RuntimeError(f"Rust inference error: {err}")
-            return resp
+        closed_on_error = False
+        try:
+            with self._lock:
+                if self._closed or self.proc.poll() is not None or self.proc.stdin is None:
+                    raise RuntimeError("Rust inference server is not running")
+                line = json.dumps(payload, separators=(",", ":")) + "\n"
+                try:
+                    self.proc.stdin.write(line)
+                    self.proc.stdin.flush()
+                except (OSError, ValueError) as exc:
+                    self._close_locked()
+                    closed_on_error = True
+                    raise RuntimeError(f"failed writing to Rust inference server: {exc}") from exc
+                try:
+                    raw = _readline_with_timeout(self.proc, self._lines, timeout, self._stderr_tail)
+                except Exception:
+                    self._close_locked()
+                    closed_on_error = True
+                    raise
+                try:
+                    resp = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    self._close_locked()
+                    closed_on_error = True
+                    raise RuntimeError(f"bad JSON from Rust inference server: {raw!r}") from exc
+                if not isinstance(resp, dict) or not resp.get("ok"):
+                    err = resp.get("error") if isinstance(resp, dict) else resp
+                    raise RuntimeError(f"Rust inference error: {err}")
+                return resp
+        finally:
+            if closed_on_error:
+                self._reader.join(timeout=1.0)
+                self._drainer.join(timeout=1.0)
 
     def search(
         self, game, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE, tree_reuse=None
@@ -324,7 +341,37 @@ class RustInferClient:
                 "tree_reuse": reuse,
             }
         )
-        mv = self.request(payload).get("move")
+        t0 = time.perf_counter()
+        backend = str(self.banner.get("backend") or "unknown")
+        device = self.banner.get("device")
+        coopmat = bool(self.banner.get("coopmat", False))
+        try:
+            mv = self.request(payload).get("move")
+        except Exception as exc:
+            eventlog.log_infer(
+                "infer",
+                op="search",
+                backend=backend,
+                device=device,
+                coopmat=coopmat,
+                sims=int(sims),
+                tree_reuse=reuse,
+                elapsed_ms=(time.perf_counter() - t0) * 1e3,
+                ok=False,
+                error=str(exc),
+            )
+            raise
+        eventlog.log_infer(
+            "infer",
+            op="search",
+            backend=backend,
+            device=device,
+            coopmat=coopmat,
+            sims=int(sims),
+            tree_reuse=reuse,
+            elapsed_ms=(time.perf_counter() - t0) * 1e3,
+            ok=True,
+        )
         return None if mv is None else (int(mv) // 9, int(mv) % 9)
 
     def reset_tree(self):
@@ -342,12 +389,38 @@ class RustInferClient:
             return None
         payload = _board_payload(game)
         payload["op"] = "priors"
-        raw = self.request(payload).get("priors")
+        t0 = time.perf_counter()
+        backend = str(self.banner.get("backend") or "unknown")
+        device = self.banner.get("device")
+        coopmat = bool(self.banner.get("coopmat", False))
+        try:
+            raw = self.request(payload).get("priors")
+        except Exception as exc:
+            eventlog.log_infer(
+                "infer",
+                op="priors",
+                backend=backend,
+                device=device,
+                coopmat=coopmat,
+                elapsed_ms=(time.perf_counter() - t0) * 1e3,
+                ok=False,
+                error=str(exc),
+            )
+            raise
+        eventlog.log_infer(
+            "infer",
+            op="priors",
+            backend=backend,
+            device=device,
+            coopmat=coopmat,
+            elapsed_ms=(time.perf_counter() - t0) * 1e3,
+            ok=True,
+        )
         if not raw:
             return None
         return {(int(k) // 9, int(k) % 9): float(p) for k, p in raw if float(p) > 0.0}
 
-    def close(self):
+    def _close_locked(self):
         self._closed = True
         proc = self.proc
         if proc.stdin is not None:
@@ -367,6 +440,10 @@ class RustInferClient:
             if pipe is not None:
                 with contextlib.suppress(OSError, ValueError):
                     pipe.close()
+
+    def close(self):
+        with self._lock:
+            self._close_locked()
         self._reader.join(timeout=1.0)
         self._drainer.join(timeout=1.0)
 
@@ -378,10 +455,31 @@ def get_client(weights_path):
         if _CLIENT is not None and _CLIENT.matches(weights_path):
             return _CLIENT
         old, _CLIENT = _CLIENT, None
-        if old is not None:
-            old.close()
-        _CLIENT = RustInferClient(weights_path)
-        return _CLIENT
+    if old is not None:
+        old.close()
+    new_client = RustInferClient(weights_path)
+    with _CLIENT_LOCK:
+        if _CLIENT is not None and _CLIENT.matches(weights_path):
+            existing = _CLIENT
+            replaced = None
+        else:
+            replaced, _CLIENT = _CLIENT, new_client
+            existing = None
+    if existing is not None:
+        new_client.close()
+        return existing
+    if replaced is not None:
+        replaced.close()
+    return new_client
+
+
+def active_backend():
+    """Return the live client's backend name (e.g. 'vulkan'), or None."""
+    with _CLIENT_LOCK:
+        client = _CLIENT
+    if client is None or client._closed:
+        return None
+    return client.banner.get("backend")
 
 
 def reset():
@@ -399,6 +497,38 @@ atexit.register(reset)
 def search_move(game, weights_path, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE):
     """Run Rust wave-MCTS for one move using cached persistent inference worker."""
     return get_client(weights_path).search(game, sims=sims, c_puct=c_puct, batch_size=batch_size)
+
+
+def analyze(
+    game, weights_path, sims=800, top_k=9, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE
+):
+    """Run Rust wave-MCTS analysis returning ``(items, rates)`` matching ``native.analyze``."""
+    client = get_client(weights_path)
+    payload = _board_payload(game)
+    payload.update(
+        {
+            "op": "analyze",
+            "sims": int(sims),
+            "top_k": int(top_k),
+            "c_puct": float(c_puct),
+            "batch_size": int(batch_size),
+        }
+    )
+    resp = client.request(payload)
+    raw_rates = resp.get("rates") or [0.5, 0.0, 0.5]
+    rates = (float(raw_rates[0]), float(raw_rates[1]), float(raw_rates[2]))
+    items = []
+    for it in resp.get("items") or []:
+        mv = it.get("move")
+        if isinstance(mv, list) and len(mv) == 2:
+            items.append(
+                {
+                    "move": (int(mv[0]), int(mv[1])),
+                    "pct": float(it.get("pct", 0.0)),
+                    "reason": str(it.get("reason", "")),
+                }
+            )
+    return items, rates
 
 
 def policy_priors(game, weights_path):

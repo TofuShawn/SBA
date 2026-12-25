@@ -225,7 +225,9 @@ def test_min_visit_threshold_formula_matches_wave_rs():
     assert "let div = min_visit_divisor.max(1);" in WAVE_RS
     assert "let threshold = (min_visit_floor.max(budget / div)) as f32;" in WAVE_RS
     engine_rs = (ROOT / "src" / "sba-engine" / "src" / "engine.rs").read_text(encoding="utf-8")
-    assert "let min_visits = (budget / MIN_VISIT_DIVISOR).max(MIN_VISIT_FLOOR) as f64;" in engine_rs
+    assert "let eff_budget = (budget as f64).min(total_visits.max(1.0));" in engine_rs
+    assert "let min_visits = (eff_budget / MIN_VISIT_DIVISOR as f64)" in engine_rs
+    assert ".floor()\n        .max(MIN_VISIT_FLOOR as f64);" in engine_rs
     assert re.search(r"const MIN_VISIT_FLOOR:\s*u32\s*=\s*%d;" % config.MIN_VISIT_FLOOR, engine_rs)
     assert re.search(
         r"const MIN_VISIT_DIVISOR:\s*u32\s*=\s*%d;" % config.MIN_VISIT_DIVISOR, engine_rs

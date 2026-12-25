@@ -12,6 +12,7 @@ pub use crate::runner::{
 };
 pub use crate::tree::{distribution, policy_priors, terminal_value, Evaluator};
 pub use crate::wave::{
-    best_move_from_children, search_position, search_position_cached, search_position_full,
-    ChildStat, SearchCache, SearchLimits, DEFAULT_BATCH_SIZE, VIRTUAL_LOSS,
+    best_move_from_children, default_fpu_reduction, search_position, search_position_cached,
+    search_position_full, ChildStat, SearchCache, SearchLimits, DEFAULT_BATCH_SIZE,
+    DEFAULT_FPU_REDUCTION, FPU_LEGACY_INFINITY, VIRTUAL_LOSS,
 };

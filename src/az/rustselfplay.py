@@ -290,7 +290,7 @@ def _partition_round(args, procs):
                 games=count,
                 threads=max(1, args.threads // procs),
                 seed_base=args.seed_base + first,
-                start_idx=first,
+                start_idx=args.start_idx + first,
                 temp_start=lo,
                 temp_end=hi,
             )
@@ -479,6 +479,10 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
             with contextlib.suppress(Exception):
                 w.proc.kill()
                 w.proc.wait()
+            for pipe in (w.proc.stdin, w.proc.stdout, w.proc.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        pipe.close()
         raise
 
     results = [None] * len(watchers)

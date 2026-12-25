@@ -108,8 +108,8 @@ pub fn rates_from_stats(stats: &[CRootStat]) -> (f64, f64, f64) {
         let v = s.wins / s.visits;
         let d = (s.draws as f64) / s.visits;
         tot += s.visits;
-        let win_m = v - 0.5 * d;
-        let lose_m = 1.0 - v - 0.5 * d;
+        let win_m = (v - 0.5 * d).max(0.0);
+        let lose_m = (1.0 - v - 0.5 * d).max(0.0);
         if s.mover == 1 {
             tot_x += s.visits * win_m;
             tot_o += s.visits * lose_m;
@@ -207,13 +207,16 @@ pub fn analyze_ultimate(
     budget: u32,
     opts: &CSearchOpts,
     reuse: bool,
+    multithreaded: bool,
+    workers: i64,
 ) -> Result<Analysis, String> {
     let Some(g) = game.ultimate() else {
         return Err(String::from("ultimate analysis needs an ultimate board"));
     };
-    let stats = crate::engine::analysis_mcts(g, budget, opts, reuse).ok_or_else(|| {
-        String::from("Ultimate analysis requires the native engine (python dev.py build)")
-    })?;
+    let stats = crate::engine::analysis_mcts(g, budget, opts, reuse, multithreaded, workers)
+        .ok_or_else(|| {
+            String::from("Ultimate analysis requires the native engine (python dev.py build)")
+        })?;
     if stats.is_empty() {
         return Err(String::from(
             "Ultimate analysis requires the native engine (python dev.py build)",

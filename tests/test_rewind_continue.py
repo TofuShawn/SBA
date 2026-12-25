@@ -10,8 +10,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
+try:
+    pytest.importorskip("PySide6")
+    from ui import qtui  # noqa: E402
+except ImportError as exc:  # pragma: no cover - GL-less environments
+    pytest.skip(f"PySide6/OpenGL stack unavailable: {exc}", allow_module_level=True)
+
 import config  # noqa: E402
-from ui import qtui  # noqa: E402
 
 
 @pytest.fixture()
@@ -89,12 +94,16 @@ def test_settings_combo_and_game_toggle_stay_in_sync(_config_file):
         assert combo.currentData() == "replay"
         assert page.rewind_btn.text() == "" and not page.rewind_btn.icon().isNull()
         assert page.rewind_btn.accessibleName() == t("Replay", "回放")
-        assert "replay" in page.rewind_btn.toolTip().lower()
+        tip_rep = page.rewind_btn.toolTip().lower()
+        assert "replay" in tip_rep or "回放" in tip_rep
 
         combo.activated.emit(combo.findData("research"))
         assert qtui.rewind_continue() == "research"
         assert page.rewind_btn.accessibleName() == t("Re-move", "重下")
-        assert "re-search" in page.rewind_btn.toolTip() or "replay" in page.rewind_btn.toolTip()
+        tip_res = page.rewind_btn.toolTip().lower()
+        assert (
+            "re-search" in tip_res or "replay" in tip_res or "重搜" in tip_res or "回放" in tip_res
+        )
         assert _read_session(_config_file)["rewind_continue"] == "research"
 
         # the game-page toggle flips the mode back and updates the combo live
@@ -120,11 +129,10 @@ def test_replay_mode_continues_recorded_ai_move_without_branching(_config_file):
     moves = [0, 1, 2]
     page, s = _page_with_history(moves, mode="pvc", step=3)
     try:
-        # rewinding to step 1 (O/AI to move) schedules the AI turn
+        # rewinding to step 1 (O/AI to move) pauses auto-play; the user resumes
         page.go_to_step(1)
         assert page.step_idx == 1
-        assert page.pvc_timer.isActive()
-        page.pvc_timer.stop()
+        assert not page.pvc_timer.isActive()
         # replay mode plays moves[1] (the recorded O move) instead of searching
         page.run_ai()
         assert page.step_idx == 2
@@ -181,47 +189,3 @@ def test_human_click_replays_recorded_move_or_branches(_config_file):
     finally:
         page.deleteLater()
         _qapp().processEvents()
-
-
-def test_tui_human_click_replays_recorded_move_or_branches():
-    """The terminal frontend follows the same replay/research rule."""
-    pytest.importorskip("textual")
-    import asyncio
-
-    os.environ.setdefault("TERM", "xterm-256color")
-    from core.game import NormalGame, apply_move
-    from session.SBA import new_session
-    from ui.tui import GameScreen, SBATUI
-
-    async def _run():
-        app = SBATUI()
-        async with app.run_test(size=(110, 40)) as pilot:
-            s = new_session()
-            s["game_type"] = "normal"
-            s["mode"] = "pvp"
-            s["assistant_enabled"] = False
-            screen = GameScreen(s)
-            app.push_screen(screen)
-            await pilot.pause()
-            g = NormalGame()
-            moves = [0, 1, 2, 3, 4]
-            history = [(0.5, 0.0, 0.5)]
-            for mv in moves:
-                apply_move(g, mv)
-                history.append((0.4, 0.2, 0.4))
-            s["moves"] = list(moves)
-            s["history"] = history
-            s["game"] = NormalGame()
-            s["step"] = 0
-            screen.go_to_step(2)
-            await pilot.pause()
-            assert s["step"] == 2
-            screen._human_move(2)  # recorded move in replay mode
-            await pilot.pause()
-            assert s["step"] == 3 and s["moves"] == moves
-            screen._human_move(8)  # different move: branch
-            await pilot.pause()
-            assert s["moves"] == [0, 1, 2, 8]
-            assert len(s["history"]) == 5
-
-    asyncio.run(_run())

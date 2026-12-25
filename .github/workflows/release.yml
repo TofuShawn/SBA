@@ -3,9 +3,9 @@ name: Release
 # Publish release packages: the tracked source tree (git archive; docs/ is
 # export-ignored via .gitattributes — the notes live on the release page,
 # the paper trail stays in the repo) plus the natively built engines
-# (sba_engine/sba_game/sba_debug) and a venv-bootstrapping launcher (start.bat
-# on Windows x64, start.sh on Linux x64) — users only need Python, not a
-# compiler or a Rust toolchain.
+# (sba_engine/sba_game/sba_debug/sba_tui), a zero-Python TUI launcher
+# (start-tui.bat / start-tui.sh, tracked in the repo), and a venv-bootstrapping
+# QtUI launcher (start.bat on Windows x64, start.sh on Linux x64).
 #
 # Triggers: push a v* tag, or run manually from the Actions tab. The manual
 # run publishes only when the `tag` input is filled (e.g. v0.1.0 — the tag
@@ -80,6 +80,8 @@ jobs:
             echo "sba_game.dll missing — Ultimate cannot run"; exit 1; }
           test -f bin/sba_debug.exe || {
             echo "sba_debug.exe missing — AlphaZero cannot run torch-free"; exit 1; }
+          test -f bin/sba_tui.exe || {
+            echo "sba_tui.exe missing — zero-Python TUI cannot run"; exit 1; }
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.dll'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.dll'); print('game layer ok')"
           ./bin/sba_debug.exe --help > /dev/null
@@ -125,6 +127,7 @@ jobs:
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
               z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
+              z.write('bin/sba_tui.exe', 'bin/sba_tui.exe')
           print('packed: tracked start.bat + engines')
           PY
           else
@@ -182,20 +185,25 @@ jobs:
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
               z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
+              z.write('bin/sba_tui.exe', 'bin/sba_tui.exe')
           print('packed: generated start.bat + engines')
           PY
           fi
 
-      # The report promises verbatim code quotes with file names and line
+      # Each report promises verbatim code quotes with file names and line
       # numbers. Both checks exit 1 on a mismatch, so a report that drifted
-      # from the tagged tree stops the release instead of shipping.
-      - name: Verify the report (scores, citations, verbatim code blocks)
+      # from the tagged tree stops the release instead of shipping. CI runs
+      # the exact same loop on every PR, so this is a re-check, not the
+      # first time anyone sees the file.
+      - name: Verify the reports (scores, citations, verbatim code blocks)
         shell: bash
         env:
           PYTHONUTF8: '1'
         run: |
-          python docs/static-build/check-report.py
-          python docs/static-build/check-report-blocks.py
+          for report in docs/*_Technical_Report.html; do
+            python docs/static-build/check-report.py "$report"
+            python docs/static-build/check-report-blocks.py "$report"
+          done
 
       - uses: actions/setup-node@v7
         with:
@@ -266,7 +274,9 @@ jobs:
             echo "sba_game.so missing — Ultimate cannot run"; exit 1; }
           test -f bin/sba_debug || {
             echo "sba_debug missing — AlphaZero cannot run torch-free"; exit 1; }
-          ldd -r bin/sba_engine.so bin/sba_game.so bin/sba_debug
+          test -f bin/sba_tui || {
+            echo "sba_tui missing — zero-Python TUI cannot run"; exit 1; }
+          ldd -r bin/sba_engine.so bin/sba_game.so bin/sba_debug bin/sba_tui
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.so'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.so'); print('game layer ok')"
           ./bin/sba_debug --help > /dev/null
@@ -360,6 +370,7 @@ jobs:
               add_exec(tf, 'bin/sba_engine.so', 'bin/sba_engine.so')
               add_exec(tf, 'bin/sba_game.so', 'bin/sba_game.so')
               add_exec(tf, 'bin/sba_debug', 'bin/sba_debug')
+              add_exec(tf, 'bin/sba_tui', 'bin/sba_tui')
           PY
           gzip -9 -n "$TAR"
 

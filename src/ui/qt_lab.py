@@ -12,6 +12,7 @@ visible — backend, device, conv path, the cost of each layer, and the
 throughput it reaches.
 """
 
+import math
 import time
 
 from PySide6.QtCore import QRect, Qt, QThread, Signal
@@ -50,7 +51,8 @@ class MeterBar(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
     def set_fraction(self, frac):
-        self._frac = max(0.0, min(1.0, float(frac)))
+        val = float(frac)
+        self._frac = max(0.0, min(1.0, val)) if math.isfinite(val) else 0.0
         self.update()
 
     def fraction(self):
@@ -247,8 +249,6 @@ class EnginePage(EndfieldPage):
     def refresh_stack(self):
         """Rebuild the NATIVE STACK facts from the probe (+ live dispatch count)."""
         info = self._info
-        busy = self._worker is not None and self._worker.isRunning()
-        self.run_btn.setEnabled(info is not None and not busy)
         busy = self._worker is not None and self._worker.isRunning()
         self.run_btn.setEnabled(info is not None and not busy)
         if info is None:

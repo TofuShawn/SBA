@@ -3,7 +3,7 @@
 
 //! Native Vulkan compute inference for `AzNet` (opt-in `vulkan` feature).
 //!
-//! Design (docs/PROPOSAL.md):
+//! Design (docs/Vulkan_Technical_Report.html):
 //! - weights come from [`crate::weights::load_folded`] (all 13 BatchNorm layers
 //!   folded at load time), packed once into one device-local buffer;
 //! - the whole forward is recorded into a SINGLE command buffer with compute
@@ -33,6 +33,9 @@ const VAL_FC_SPV: &[u8] = include_bytes!("../shaders/val_fc.spv");
 const CONV_SPLIT_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_splitk.spv");
 const CONV_REDUCE_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_reduce.spv");
 const CONV_COOP_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop.spv");
+const CONV_COOP_W32_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop_w32.spv");
+const CONV_IN_F16_SPV: &[u8] = include_bytes!("../shaders/conv_in_c4_to_c128_f16.spv");
+const HEAD_DUAL_F16_SPV: &[u8] = include_bytes!("../shaders/head_dual_c128_f16.spv");
 
 // Batched path: 4x4 register tile per thread, 64x64 tile, 256 threads, K_TILE 16
 // (conv3x3_c128_large.spv). Small-tile fallback: 4x4 tile per thread, 32x32
@@ -56,10 +59,10 @@ const SPLIT_TAP_WEIGHT_FLOATS: u32 = 128 * 128; // one tap: 128 rows x 128 float
 const SPLIT_TAP_STRIDE_VEC4: u32 = (SPLIT_MAX_BATCH * 81 * 32) as u32;
 
 // Cooperative-matrix path (VK_KHR_cooperative_matrix, fp16 x fp16 -> fp32,
-// 16x16x16, subgroup size 64): carries the channels=128 3x3 conv for batches
+// 16x16x16, subgroup size 64): carries the channels=128 tower for batches
 // above COOP_MIN_BATCH. `COOP_TILE_M` must match M_TILE in
-// conv3x3_c128_coop.comp; the workgroup is 2 subgroups (128 threads).
-const COOP_MIN_BATCH: usize = 16;
+// conv3x3_c128_coop.comp (gy = 2 covers N_TILE = 64 x 2 = 128 channels).
+const COOP_MIN_BATCH: usize = 8;
 const COOP_TILE_M: u32 = 64;
 
 /// IEEE 754 binary32 -> binary16 with round-to-nearest-even (weights are
@@ -438,10 +441,14 @@ impl RuntimeBuffers {
 
 struct RuntimeState {
     capacity: usize,
-    /// True when `bufs.input` and `bufs.out` live in ReBAR / unified
-    /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory and are mapped
-    /// directly (zero staging copies).
-    direct_io: bool,
+    /// True when `bufs.input` lives in ReBAR / unified
+    /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory (fast CPU sequential
+    /// writes, zero input staging copy).
+    direct_in: bool,
+    /// True ONLY when `bufs.out` lives in host-cached unified memory
+    /// (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT | HOST_CACHED`). Never set
+    /// on discrete GPU write-combined PCIe BAR memory, where CPU reads stall.
+    direct_out: bool,
     bufs: RuntimeBuffers,
     staging_in: GpuBuffer,
     staging_out: GpuBuffer,
@@ -463,7 +470,19 @@ struct Pipelines {
     val_fc: vk::Pipeline,
     split: Option<vk::Pipeline>,
     reduce: Option<vk::Pipeline>,
-    conv_coop: Option<vk::Pipeline>,
+    conv_coop_plain: Option<vk::Pipeline>,
+    conv_coop_res: Option<vk::Pipeline>,
+    conv_in_f16: Option<vk::Pipeline>,
+    head_dual_f16: Option<vk::Pipeline>,
+}
+
+const CMD_CACHE_CAP: usize = 16;
+
+struct PipeSlot {
+    runtime: RuntimeState,
+    cmd_cache: Vec<(usize, vk::CommandBuffer)>,
+    fence: vk::Fence,
+    in_flight_n: Option<usize>,
 }
 
 pub struct VulkanNet {
@@ -473,14 +492,22 @@ pub struct VulkanNet {
     queue: vk::Queue,
     cmd_pool: vk::CommandPool,
     cmd_buf: vk::CommandBuffer,
+    cmd_cache: Vec<(usize, vk::CommandBuffer)>,
     fence: vk::Fence,
-    query_pool: vk::QueryPool,
+    in_flight_n: Option<usize>,
+    in_flight_qp: Option<vk::QueryPool>,
+    pipe_slot: Option<PipeSlot>,
+    query_pool: Option<vk::QueryPool>,
     query_count: u32,
     timestamp_period: f32,
+    timestamp_valid_bits: u32,
+    timestamp_supported: bool,
     profile_enabled: bool,
     profile_ms: Vec<(String, f64)>,
     op_names: Vec<String>,
     mem_props: vk::PhysicalDeviceMemoryProperties,
+    max_storage_buffer_range: u64,
+    max_compute_work_group_count: [u32; 3],
     weights_buf: GpuBuffer,
     weights_f16_buf: GpuBuffer,
     plan: PackedPlan,
@@ -524,12 +551,22 @@ impl VulkanNet {
     /// matrices (VK_KHR_cooperative_matrix); false when the device fell
     /// back to the fp32 kernels (or SBA_VK_FP32_CONV forced them).
     pub fn cooperative_matrix(&self) -> bool {
-        self.pipelines.conv_coop.is_some()
+        self.pipelines.conv_coop_plain.is_some()
+            && self.pipelines.conv_coop_res.is_some()
+            && self.pipelines.conv_in_f16.is_some()
+            && self.pipelines.head_dual_f16.is_some()
     }
 
     /// Enable per-dispatch GPU timestamp capture (benchmark diagnostics).
     pub fn set_profile(&mut self, on: bool) {
-        self.profile_enabled = on;
+        if on && (!self.timestamp_supported || self.query_pool.is_none()) {
+            eprintln!(
+                "[sba-core/vulkan] compute queue does not support timestamp queries (timestamp_valid_bits == 0); profiling disabled"
+            );
+            self.profile_enabled = false;
+        } else {
+            self.profile_enabled = on;
+        }
     }
 
     /// Per-dispatch timings from the most recent profiled forward (ms).
@@ -566,7 +603,7 @@ impl VulkanNet {
         if phys_devs.is_empty() {
             return Err(String::from("no Vulkan physical devices"));
         }
-        let mut chosen: Option<(vk::PhysicalDevice, u32, String, bool)> = None;
+        let mut chosen: Option<(vk::PhysicalDevice, u32, String, bool, u32)> = None;
         for pd in phys_devs {
             let props = instance.get_physical_device_properties(pd);
             let qf = instance.get_physical_device_queue_family_properties(pd);
@@ -576,18 +613,22 @@ impl VulkanNet {
             else {
                 continue;
             };
+            let ts_bits = qf[qidx].timestamp_valid_bits;
             let name = CStr::from_ptr(props.device_name.as_ptr())
                 .to_string_lossy()
                 .into_owned();
             let discrete = props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
             if chosen.as_ref().map(|c| !c.3 && discrete).unwrap_or(true) {
-                chosen = Some((pd, qidx as u32, name, discrete));
+                chosen = Some((pd, qidx as u32, name, discrete, ts_bits));
             }
         }
-        let (physical_device, queue_family, device_name, _) =
+        let (physical_device, queue_family, device_name, _, timestamp_valid_bits) =
             chosen.ok_or_else(|| String::from("no Vulkan device with a compute queue"))?;
+        let timestamp_supported = timestamp_valid_bits != 0;
         let device_props = instance.get_physical_device_properties(physical_device);
         let timestamp_period = device_props.limits.timestamp_period;
+        let max_storage_buffer_range = device_props.limits.max_storage_buffer_range as u64;
+        let max_compute_work_group_count = device_props.limits.max_compute_work_group_count;
 
         let priority = [1.0f32];
         let qci = vk::DeviceQueueCreateInfo {
@@ -601,9 +642,12 @@ impl VulkanNet {
         // without them silently keeps the fp32 conv kernels.
         // SBA_VK_FP32_CONV=1 forces the exact fp32 conv kernels (A/B and
         // parity checks against the reference without rebuilding).
-        let coopmat = plan.channels == 128
-            && std::env::var_os("SBA_VK_FP32_CONV").is_none()
-            && detect_coopmat(&entry, instance, physical_device);
+        let coopmat_sg = if plan.channels == 128 && std::env::var_os("SBA_VK_FP32_CONV").is_none() {
+            detect_coopmat(&entry, instance, physical_device)
+        } else {
+            None
+        };
+        let coopmat = coopmat_sg.is_some();
         let mut f16_features = vk::PhysicalDeviceShaderFloat16Int8Features::default();
         let mut storage16_features = vk::PhysicalDevice16BitStorageFeatures::default();
         let mut cm_features = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
@@ -670,17 +714,22 @@ impl VulkanNet {
             .map_err(|e| format!("vkCreateFence failed: {e:?}"))?;
         guard.fence = Some(fence);
         let query_count = plan.ops.len() as u32 + 1;
-        let query_pool = device
-            .create_query_pool(
-                &vk::QueryPoolCreateInfo {
-                    query_type: vk::QueryType::TIMESTAMP,
-                    query_count,
-                    ..Default::default()
-                },
-                None,
-            )
-            .map_err(|e| format!("vkCreateQueryPool failed: {e:?}"))?;
-        guard.query_pool = Some(query_pool);
+        let query_pool = if timestamp_supported {
+            let qp = device
+                .create_query_pool(
+                    &vk::QueryPoolCreateInfo {
+                        query_type: vk::QueryType::TIMESTAMP,
+                        query_count,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .map_err(|e| format!("vkCreateQueryPool failed: {e:?}"))?;
+            guard.query_pool = Some(qp);
+            Some(qp)
+        } else {
+            None
+        };
 
         // Descriptor set layout: 0 src, 1 dst, 2 residual, 3 weights (f32),
         // 4 f16 weights (cooperative-matrix conv only; other shaders ignore it).
@@ -739,28 +788,58 @@ impl VulkanNet {
                 },
                 None,
             )
-            .unwrap_or(vk::PipelineCache::null());
+            .or_else(|e| {
+                eprintln!(
+                    "[sba-core/vulkan] pipeline cache load failed ({}): {e:?}; retrying empty",
+                    cache_path.display()
+                );
+                // Retry with an empty cache if the on-disk file was corrupt so
+                // save_pipeline_cache can cleanly overwrite it afterward.
+                device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
+            })
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "[sba-core/vulkan] vkCreatePipelineCache failed: {e:?}; continuing uncached"
+                );
+                vk::PipelineCache::null()
+            });
         if pipeline_cache != vk::PipelineCache::null() {
             guard.pipeline_cache = Some(pipeline_cache);
         }
 
+        let max_invocations = device_props.limits.max_compute_work_group_invocations;
+        if max_invocations < 256 {
+            return Err(format!(
+                "Vulkan device maxComputeWorkGroupInvocations ({max_invocations}) < 256 required by pack_input shader"
+            ));
+        }
         let fast = plan.channels == 128;
         let pack = create_pipeline(device, layout, pipeline_cache, PACK_SPV)?;
         guard.pipelines.push(pack);
         let conv_generic = create_pipeline(device, layout, pipeline_cache, CONV_GENERIC_SPV)?;
         guard.pipelines.push(conv_generic);
+        // Check device shared-memory limit before building high-shmem kernels
+        // (Vulkan 1.1 only guarantees 16 KiB; fall back to smaller/generic kernels).
+        const CONV_FAST_LARGE_SHMEM: u32 = 17_408;
+        const HEAD_C128_SHMEM: u32 = 12_288;
+        let max_shmem = device_props.limits.max_compute_shared_memory_size;
         let (fast_large, fast_small) = if fast {
-            let large = create_pipeline(device, layout, pipeline_cache, CONV_FAST_LARGE_SPV)?;
-            guard.pipelines.push(large);
+            let large = if max_shmem >= CONV_FAST_LARGE_SHMEM {
+                let p = create_pipeline(device, layout, pipeline_cache, CONV_FAST_LARGE_SPV)?;
+                guard.pipelines.push(p);
+                Some(p)
+            } else {
+                None
+            };
             let small = create_pipeline(device, layout, pipeline_cache, CONV_FAST_SMALL_SPV)?;
             guard.pipelines.push(small);
-            (Some(large), Some(small))
+            (large, Some(small))
         } else {
             (None, None)
         };
         let head = create_pipeline(device, layout, pipeline_cache, HEAD_SPV)?;
         guard.pipelines.push(head);
-        let head_c128 = if fast {
+        let head_c128 = if fast && max_shmem >= HEAD_C128_SHMEM {
             let p = create_pipeline(device, layout, pipeline_cache, HEAD_C128_SPV)?;
             guard.pipelines.push(p);
             Some(p)
@@ -776,13 +855,28 @@ impl VulkanNet {
         } else {
             (None, None)
         };
-        let conv_coop = if fast && coopmat {
-            let p = create_pipeline(device, layout, pipeline_cache, CONV_COOP_SPV)?;
-            guard.pipelines.push(p);
-            Some(p)
+        let (coop_spv, conv_coop_shmem) = if coopmat_sg == Some(32) {
+            (CONV_COOP_W32_SPV, 24_064u32)
         } else {
-            None
+            (CONV_COOP_SPV, 22_016u32)
         };
+        const HEAD_DUAL_SHMEM: u32 = 16_384;
+        let (conv_coop_plain, conv_coop_res, conv_in_f16, head_dual_f16) =
+            if fast && coopmat && max_shmem >= conv_coop_shmem && max_shmem >= HEAD_DUAL_SHMEM {
+                let p_plain =
+                    create_pipeline_spec(device, layout, pipeline_cache, coop_spv, &[1, 0])?;
+                guard.pipelines.push(p_plain);
+                let p_res =
+                    create_pipeline_spec(device, layout, pipeline_cache, coop_spv, &[1, 1])?;
+                guard.pipelines.push(p_res);
+                let p_in = create_pipeline(device, layout, pipeline_cache, CONV_IN_F16_SPV)?;
+                guard.pipelines.push(p_in);
+                let p_head = create_pipeline(device, layout, pipeline_cache, HEAD_DUAL_F16_SPV)?;
+                guard.pipelines.push(p_head);
+                (Some(p_plain), Some(p_res), Some(p_in), Some(p_head))
+            } else {
+                (None, None, None, None)
+            };
         let pol_fc = create_pipeline(device, layout, pipeline_cache, POL_FC_SPV)?;
         guard.pipelines.push(pol_fc);
         let val_fc = create_pipeline(device, layout, pipeline_cache, VAL_FC_SPV)?;
@@ -804,7 +898,10 @@ impl VulkanNet {
             val_fc,
             split,
             reduce,
-            conv_coop,
+            conv_coop_plain,
+            conv_coop_res,
+            conv_in_f16,
+            head_dual_f16,
         };
 
         let weights_buf = create_buffer(
@@ -850,6 +947,7 @@ impl VulkanNet {
             guard.weights_f16_buf.as_ref().unwrap().buffer,
             guard.weights_f16_buf.as_ref().unwrap().size,
             init_cap,
+            max_storage_buffer_range,
         )?;
         guard.runtime = Some(runtime);
 
@@ -881,14 +979,22 @@ impl VulkanNet {
             queue,
             cmd_pool,
             cmd_buf,
+            cmd_cache: Vec::new(),
             fence,
+            in_flight_n: None,
+            in_flight_qp: None,
+            pipe_slot: None,
             query_pool,
             query_count,
             timestamp_period,
+            timestamp_valid_bits,
+            timestamp_supported,
             profile_enabled: false,
             profile_ms: Vec::new(),
             op_names,
             mem_props,
+            max_storage_buffer_range,
+            max_compute_work_group_count,
             weights_buf,
             weights_f16_buf,
             plan,
@@ -926,45 +1032,57 @@ impl VulkanNet {
         if n == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        if n > self.runtime.capacity {
-            self.grow(n)?;
-        }
-        let in_len = n * 324;
-        unsafe {
-            let in_buf = if self.runtime.direct_io {
-                &self.runtime.bufs.input
-            } else {
-                &self.runtime.staging_in
-            };
-            let ptr = in_buf.map_ptr as *mut f32;
-            if ptr.is_null() {
-                return Err(String::from("input buffer is not mapped"));
-            }
-            let dst = std::slice::from_raw_parts_mut(ptr, in_len);
-            fill(dst);
-        }
-        self.record_and_submit(n)?;
-        let mut logits = vec![0.0f32; n * 81];
-        let mut values = vec![0.0f32; n];
-        unsafe {
-            let out_buf = if self.runtime.direct_io {
-                &self.runtime.bufs.out
-            } else {
-                &self.runtime.staging_out
-            };
-            let ptr = out_buf.map_ptr as *const f32;
-            if ptr.is_null() {
-                return Err(String::from("output buffer is not mapped"));
-            }
-            let src = std::slice::from_raw_parts(ptr, n * 82);
-            logits.copy_from_slice(&src[..n * 81]);
-            values.copy_from_slice(&src[n * 81..]);
-        }
-        Ok((logits, values))
+        self.submit_slot_with(0, n, fill)?;
+        self.collect_slot_raw(0)
     }
 
-    fn grow(&mut self, n: usize) -> Result<(), String> {
-        let new_cap = n.next_power_of_two().max(64);
+    fn ensure_pipe_slot(&mut self, init_cap: usize) -> Result<(), String> {
+        if self.pipe_slot.is_some() {
+            return Ok(());
+        }
+        let cap = init_cap
+            .checked_next_power_of_two()
+            .ok_or_else(|| format!("batch size {init_cap} overflows capacity rounding"))?
+            .max(64);
+        let runtime = unsafe {
+            build_runtime(
+                &self.device,
+                &self.mem_props,
+                &self.plan,
+                self.pipelines.dsl,
+                self.weights_buf.buffer,
+                self.weights_f16_buf.buffer,
+                self.weights_f16_buf.size,
+                cap,
+                self.max_storage_buffer_range,
+            )?
+        };
+        let fence = unsafe {
+            match self
+                .device
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+            {
+                Ok(f) => f,
+                Err(e) => {
+                    destroy_runtime(&self.device, &runtime);
+                    return Err(format!("vkCreateFence(pipe) failed: {e:?}"));
+                }
+            }
+        };
+        self.pipe_slot = Some(PipeSlot {
+            runtime,
+            cmd_cache: Vec::new(),
+            fence,
+            in_flight_n: None,
+        });
+        Ok(())
+    }
+
+    fn grow_slot(&mut self, slot: usize, n: usize) -> Result<(), String> {
+        let new_cap = n
+            .checked_next_power_of_two()
+            .ok_or_else(|| format!("batch size {n} overflows capacity rounding"))?
+            .max(64);
         unsafe {
             self.device
                 .device_wait_idle()
@@ -980,16 +1098,417 @@ impl VulkanNet {
                 self.weights_f16_buf.buffer,
                 self.weights_f16_buf.size,
                 new_cap,
+                self.max_storage_buffer_range,
             )?
         };
-        let old = std::mem::replace(&mut self.runtime, new_rt);
+        let (old, cache) = if slot == 0 {
+            (
+                std::mem::replace(&mut self.runtime, new_rt),
+                std::mem::take(&mut self.cmd_cache),
+            )
+        } else {
+            let ps = self.pipe_slot.as_mut().expect("pipe slot initialized");
+            (
+                std::mem::replace(&mut ps.runtime, new_rt),
+                std::mem::take(&mut ps.cmd_cache),
+            )
+        };
+        if !cache.is_empty() {
+            let bufs: Vec<vk::CommandBuffer> = cache.into_iter().map(|(_, c)| c).collect();
+            unsafe { self.device.free_command_buffers(self.cmd_pool, &bufs) };
+        }
         unsafe { destroy_runtime(&self.device, &old) };
         Ok(())
     }
 
-    fn record_and_submit(&mut self, n: usize) -> Result<(), String> {
-        let cmd = self.cmd_buf;
-        let total_m = (n * 81) as u32;
+    fn submit_slot_with<F: FnOnce(&mut [f32])>(
+        &mut self,
+        slot: usize,
+        n: usize,
+        fill: F,
+    ) -> Result<(), String> {
+        if slot > 1 {
+            return Err(format!("invalid Vulkan pipeline slot {slot}"));
+        }
+        if n == 0 {
+            if slot == 0 {
+                self.in_flight_n = Some(0);
+                self.in_flight_qp = None;
+            } else if let Some(ps) = self.pipe_slot.as_mut() {
+                ps.in_flight_n = Some(0);
+            }
+            return Ok(());
+        }
+        let in_len = n
+            .checked_mul(324)
+            .ok_or_else(|| format!("batch size {n} overflows input element count"))?;
+        let out_logits_len = n
+            .checked_mul(81)
+            .ok_or_else(|| format!("batch size {n} overflows policy element count"))?;
+        let _ = n
+            .checked_mul(82)
+            .ok_or_else(|| format!("batch size {n} overflows output element count"))?;
+        let _ = u32::try_from(out_logits_len)
+            .map_err(|_| format!("batch size {n} exceeds u32 element index range"))?;
+        if slot == 1 {
+            self.ensure_pipe_slot(n)?;
+        }
+        let cap = if slot == 0 {
+            self.runtime.capacity
+        } else {
+            self.pipe_slot.as_ref().unwrap().runtime.capacity
+        };
+        if n > cap {
+            self.grow_slot(slot, n)?;
+        }
+        unsafe {
+            let rt = if slot == 0 {
+                &self.runtime
+            } else {
+                &self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let in_buf = if rt.direct_in {
+                &rt.bufs.input
+            } else {
+                &rt.staging_in
+            };
+            let ptr = in_buf.map_ptr as *mut f32;
+            if ptr.is_null() {
+                return Err(String::from("input buffer is not mapped"));
+            }
+            let dst = std::slice::from_raw_parts_mut(ptr, in_len);
+            fill(dst);
+        }
+        let (cmd, active_qp) = self.get_or_record_slot_cmd(slot, n)?;
+        let fence = if slot == 0 {
+            self.fence
+        } else {
+            self.pipe_slot.as_ref().unwrap().fence
+        };
+        unsafe {
+            let submit = vk::SubmitInfo {
+                command_buffer_count: 1,
+                p_command_buffers: &cmd,
+                ..Default::default()
+            };
+            self.device
+                .queue_submit(self.queue, &[submit], fence)
+                .map_err(|e| format!("vkQueueSubmit failed: {e:?}"))?;
+        }
+        if slot == 0 {
+            self.in_flight_n = Some(n);
+            self.in_flight_qp = active_qp;
+        } else {
+            self.pipe_slot.as_mut().unwrap().in_flight_n = Some(n);
+        }
+        Ok(())
+    }
+
+    fn slot_ready(&self, slot: usize) -> bool {
+        let (in_flight, fence) = if slot == 0 {
+            (self.in_flight_n, self.fence)
+        } else if let Some(ps) = self.pipe_slot.as_ref() {
+            (ps.in_flight_n, ps.fence)
+        } else {
+            return true;
+        };
+        match in_flight {
+            None | Some(0) => true,
+            Some(_) => matches!(unsafe { self.device.get_fence_status(fence) }, Ok(true)),
+        }
+    }
+
+    fn wait_slot_fence(&mut self, slot: usize) -> Result<usize, String> {
+        let (n_opt, fence, active_qp) = if slot == 0 {
+            (
+                self.in_flight_n.take(),
+                self.fence,
+                self.in_flight_qp.take(),
+            )
+        } else if let Some(ps) = self.pipe_slot.as_mut() {
+            (ps.in_flight_n.take(), ps.fence, None)
+        } else {
+            (None, vk::Fence::null(), None)
+        };
+        let n = match n_opt {
+            None => {
+                return Err(format!(
+                    "collect_slot({slot}) called with no in-flight batch"
+                ))
+            }
+            Some(0) => return Ok(0),
+            Some(n) => n,
+        };
+        unsafe {
+            let spin_deadline = std::time::Instant::now() + std::time::Duration::from_micros(1500);
+            let wait_res: Result<(), String> = loop {
+                match self.device.get_fence_status(fence) {
+                    Ok(true) => break Ok(()),
+                    Ok(false) => {
+                        if std::time::Instant::now() >= spin_deadline {
+                            break self
+                                .device
+                                .wait_for_fences(&[fence], true, u64::MAX)
+                                .map_err(|e| format!("vkWaitForFences failed: {e:?}"));
+                        }
+                        std::hint::spin_loop();
+                    }
+                    Err(e) => break Err(format!("vkGetFenceStatus failed: {e:?}")),
+                }
+            };
+            if let Err(err) = wait_res {
+                let _ = self.device.device_wait_idle();
+                let _ = self.device.reset_fences(&[fence]);
+                return Err(err);
+            }
+            self.device
+                .reset_fences(&[fence])
+                .map_err(|e| format!("vkResetFences failed: {e:?}"))?;
+            if let Some(qp) = active_qp {
+                let mut raw = vec![0u64; self.query_count as usize];
+                self.device
+                    .get_query_pool_results(
+                        qp,
+                        0,
+                        &mut raw,
+                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                    )
+                    .map_err(|e| format!("get_query_pool_results failed: {e:?}"))?;
+                self.profile_ms.clear();
+                let ts_mask = if self.timestamp_valid_bits >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << self.timestamp_valid_bits) - 1
+                };
+                for i in 0..self.op_names.len() {
+                    let ticks = raw[i + 1].wrapping_sub(raw[i]) & ts_mask;
+                    let dt = ticks as f64 * self.timestamp_period as f64 / 1.0e6;
+                    self.profile_ms.push((self.op_names[i].clone(), dt));
+                }
+            }
+        }
+        Ok(n)
+    }
+
+    fn collect_slot_raw(&mut self, slot: usize) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let n = self.wait_slot_fence(slot)?;
+        if n == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let out_logits_len = n * 81;
+        let out_total_len = n * 82;
+        let mut logits = vec![0.0f32; out_logits_len];
+        let mut values = vec![0.0f32; n];
+        unsafe {
+            let rt = if slot == 0 {
+                &self.runtime
+            } else {
+                &self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let out_buf = if rt.direct_out {
+                &rt.bufs.out
+            } else {
+                &rt.staging_out
+            };
+            let ptr = out_buf.map_ptr as *const f32;
+            if ptr.is_null() {
+                return Err(String::from("output buffer is not mapped"));
+            }
+            let src = std::slice::from_raw_parts(ptr, out_total_len);
+            logits.copy_from_slice(&src[..out_logits_len]);
+            values.copy_from_slice(&src[out_logits_len..]);
+        }
+        Ok((logits, values))
+    }
+
+    fn collect_slot_rows(&mut self, slot: usize) -> Result<crate::worker::NetRows, String> {
+        let n = self.wait_slot_fence(slot)?;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let out_logits_len = n * 81;
+        let out_total_len = n * 82;
+        let mut rows = Vec::with_capacity(n);
+        unsafe {
+            let rt = if slot == 0 {
+                &self.runtime
+            } else {
+                &self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let out_buf = if rt.direct_out {
+                &rt.bufs.out
+            } else {
+                &rt.staging_out
+            };
+            let ptr = out_buf.map_ptr as *const f32;
+            if ptr.is_null() {
+                return Err(String::from("output buffer is not mapped"));
+            }
+            let src = std::slice::from_raw_parts(ptr, out_total_len);
+            for i in 0..n {
+                let mut arr = [0.0f32; 81];
+                arr.copy_from_slice(&src[i * 81..(i + 1) * 81]);
+                rows.push((arr, src[out_logits_len + i]));
+            }
+        }
+        Ok(rows)
+    }
+
+    fn get_or_record_slot_cmd(
+        &mut self,
+        slot: usize,
+        n: usize,
+    ) -> Result<(vk::CommandBuffer, Option<vk::QueryPool>), String> {
+        let active_qp = if slot == 0 && self.profile_enabled && self.timestamp_supported {
+            self.query_pool
+        } else {
+            None
+        };
+        if active_qp.is_some() {
+            let cmd = self.cmd_buf;
+            self.record_slot_cmd(&self.runtime, cmd, n, active_qp, true)?;
+            return Ok((cmd, active_qp));
+        }
+        let existing = {
+            let cache = if slot == 0 {
+                &mut self.cmd_cache
+            } else {
+                &mut self.pipe_slot.as_mut().unwrap().cmd_cache
+            };
+            if let Some(pos) = cache.iter().position(|&(k, _)| k == n) {
+                let entry = cache.remove(pos);
+                cache.push(entry);
+                Some(entry.1)
+            } else {
+                None
+            }
+        };
+        if let Some(cmd) = existing {
+            return Ok((cmd, None));
+        }
+        let cmd = {
+            let cache = if slot == 0 {
+                &mut self.cmd_cache
+            } else {
+                &mut self.pipe_slot.as_mut().unwrap().cmd_cache
+            };
+            if cache.len() >= CMD_CACHE_CAP {
+                cache.remove(0).1
+            } else {
+                unsafe {
+                    self.device
+                        .allocate_command_buffers(&vk::CommandBufferAllocateInfo {
+                            command_pool: self.cmd_pool,
+                            level: vk::CommandBufferLevel::PRIMARY,
+                            command_buffer_count: 1,
+                            ..Default::default()
+                        })
+                        .map_err(|e| format!("vkAllocateCommandBuffers(cache) failed: {e:?}"))?
+                        .remove(0)
+                }
+            }
+        };
+        let rt = if slot == 0 {
+            &self.runtime
+        } else {
+            &self.pipe_slot.as_ref().unwrap().runtime
+        };
+        if let Err(e) = self.record_slot_cmd(rt, cmd, n, None, false) {
+            unsafe { self.device.free_command_buffers(self.cmd_pool, &[cmd]) };
+            return Err(e);
+        }
+        let cache = if slot == 0 {
+            &mut self.cmd_cache
+        } else {
+            &mut self.pipe_slot.as_mut().unwrap().cmd_cache
+        };
+        cache.push((n, cmd));
+        Ok((cmd, None))
+    }
+
+    fn check_dispatch(&self, gx: u32, gy: u32, gz: u32) -> Result<(), String> {
+        let lim = self.max_compute_work_group_count;
+        if gx > lim[0] || gy > lim[1] || gz > lim[2] {
+            return Err(format!(
+                "Vulkan dispatch ({gx}, {gy}, {gz}) exceeds device maxComputeWorkGroupCount ({}, {}, {})",
+                lim[0], lim[1], lim[2]
+            ));
+        }
+        Ok(())
+    }
+
+    fn record_slot_cmd(
+        &self,
+        runtime: &RuntimeState,
+        cmd: vk::CommandBuffer,
+        n: usize,
+        active_qp: Option<vk::QueryPool>,
+        one_time: bool,
+    ) -> Result<(), String> {
+        let total_m_usize = n
+            .checked_mul(81)
+            .ok_or_else(|| format!("batch size {n} overflows total_m"))?;
+        let total_m = u32::try_from(total_m_usize)
+            .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
+        let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
+        let use_coop_tower = self.cooperative_matrix() && n > COOP_MIN_BATCH;
+        let split_small = !use_coop_tower && self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
+        // Pre-validate every actual compute dispatch dimension against device limits
+        // before resetting/recording the command buffer.
+        for op in &self.plan.ops {
+            match op.kind {
+                OpKind::Pack => {
+                    if !use_coop_tower {
+                        self.check_dispatch(ceil_div(total_m, 256), 1, 1)?;
+                    }
+                }
+                OpKind::ConvGeneric { cout_pad, .. } => {
+                    if use_coop_tower {
+                        self.check_dispatch(n_u32, 1, 1)?;
+                    } else {
+                        let elems = total_m.checked_mul(cout_pad).ok_or_else(|| {
+                            format!("batch size {n} overflows ConvGeneric work size")
+                        })?;
+                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                    }
+                }
+                OpKind::ConvFast { .. } if split_small => {
+                    self.check_dispatch(
+                        ceil_div(total_m, SPLIT_TILE_M),
+                        ceil_div(128, SPLIT_TILE_N),
+                        1,
+                    )?;
+                    let total_vec4 = total_m.checked_mul(32).ok_or_else(|| {
+                        format!("batch size {n} overflows split-K reduce vec4 count")
+                    })?;
+                    self.check_dispatch(ceil_div(total_vec4, 64), 1, 1)?;
+                }
+                OpKind::ConvFast { .. } => {
+                    if use_coop_tower && op.w16_off != 0 {
+                        self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 2, 1)?;
+                    } else if let Some((tile_m, tile_n, _)) = self.choose_fast_variant(n) {
+                        self.check_dispatch(ceil_div(total_m, tile_m), ceil_div(128, tile_n), 1)?;
+                    } else {
+                        let elems = total_m.checked_mul(128).ok_or_else(|| {
+                            format!("batch size {n} overflows ConvGeneric fallback")
+                        })?;
+                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                    }
+                }
+                OpKind::Head { .. } => {
+                    if use_coop_tower || self.pipelines.head_c128.is_some() {
+                        self.check_dispatch(ceil_div(total_m, 16), 1, 1)?;
+                    } else {
+                        let elems = total_m
+                            .checked_mul(8)
+                            .ok_or_else(|| format!("batch size {n} overflows Head work size"))?;
+                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                    }
+                }
+                OpKind::PolFc => self.check_dispatch(n_u32, 1, 1)?,
+                OpKind::ValFc => self.check_dispatch(n_u32, 1, 1)?,
+            }
+        }
         let out_offset = total_m;
         unsafe {
             self.device
@@ -999,12 +1518,16 @@ impl VulkanNet {
                 .begin_command_buffer(
                     cmd,
                     &vk::CommandBufferBeginInfo {
-                        flags: vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT,
+                        flags: if one_time {
+                            vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+                        } else {
+                            vk::CommandBufferUsageFlags::empty()
+                        },
                         ..Default::default()
                     },
                 )
                 .map_err(|e| format!("vkBeginCommandBuffer failed: {e:?}"))?;
-            if self.runtime.direct_io {
+            if runtime.direct_in {
                 self.device.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::HOST,
@@ -1035,8 +1558,8 @@ impl VulkanNet {
                 let in_bytes = (n * 324 * 4) as vk::DeviceSize;
                 self.device.cmd_copy_buffer(
                     cmd,
-                    self.runtime.staging_in.buffer,
-                    self.runtime.bufs.input.buffer,
+                    runtime.staging_in.buffer,
+                    runtime.bufs.input.buffer,
                     &[vk::BufferCopy {
                         src_offset: 0,
                         dst_offset: 0,
@@ -1058,19 +1581,29 @@ impl VulkanNet {
                 );
             }
 
-            if self.profile_enabled {
+            if let Some(qp) = active_qp {
                 self.device
-                    .cmd_reset_query_pool(cmd, self.query_pool, 0, self.query_count);
-                self.device.cmd_write_timestamp(
-                    cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    self.query_pool,
-                    0,
-                );
+                    .cmd_reset_query_pool(cmd, qp, 0, self.query_count);
+                self.device
+                    .cmd_write_timestamp(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, qp, 0);
             }
             let n_ops = self.plan.ops.len();
-            let split_small = self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
             for (idx, op) in self.plan.ops.iter().enumerate() {
+                if use_coop_tower
+                    && (matches!(op.kind, OpKind::Pack)
+                        || (matches!(op.kind, OpKind::Head { .. })
+                            && matches!(op.dst, BufId::ValHead)))
+                {
+                    if let Some(qp) = active_qp {
+                        self.device.cmd_write_timestamp(
+                            cmd,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            qp,
+                            idx as u32 + 1,
+                        );
+                    }
+                    continue;
+                }
                 if split_small {
                     if let OpKind::ConvFast { relu, residual } = op.kind {
                         let sp = self.pipelines.split.unwrap();
@@ -1085,7 +1618,7 @@ impl VulkanNet {
                             vk::PipelineBindPoint::COMPUTE,
                             self.pipelines.layout,
                             0,
-                            &[self.runtime.desc_sets[n_ops + idx]],
+                            &[runtime.desc_sets[n_ops + idx]],
                             &[],
                         );
                         for tap in 0..SPLIT_TAPS {
@@ -1140,7 +1673,7 @@ impl VulkanNet {
                             vk::PipelineBindPoint::COMPUTE,
                             self.pipelines.layout,
                             0,
-                            &[self.runtime.desc_sets[2 * n_ops + idx]],
+                            &[runtime.desc_sets[2 * n_ops + idx]],
                             &[],
                         );
                         self.device.cmd_push_constants(
@@ -1168,20 +1701,21 @@ impl VulkanNet {
                                 &[],
                             );
                         }
-                        if self.profile_enabled {
+                        if let Some(qp) = active_qp {
                             self.device.cmd_write_timestamp(
                                 cmd,
                                 vk::PipelineStageFlags::COMPUTE_SHADER,
-                                self.query_pool,
+                                qp,
                                 idx as u32 + 1,
                             );
                         }
                         continue;
                     }
                 }
-                let (pipeline, gx, gy, pc) = match op.kind {
+                let (pipeline, desc_set, gx, gy, pc) = match op.kind {
                     OpKind::Pack => (
                         self.pipelines.pack,
+                        runtime.desc_sets[idx],
                         ceil_div(total_m, 256),
                         1,
                         [total_m, 0, 0, 0, 0, 0, 0, 0],
@@ -1192,52 +1726,101 @@ impl VulkanNet {
                         cout_pad,
                         relu,
                         residual,
-                    } => (
-                        self.pipelines.conv_generic,
-                        ceil_div(total_m * cout_pad, 64),
-                        1,
-                        [
-                            op.w_off,
-                            op.b_off,
-                            n as u32,
-                            cin_pad,
-                            cout_real,
-                            cout_pad,
-                            (relu as u32) | ((residual as u32) << 1),
-                            0,
-                        ],
-                    ),
-                    OpKind::ConvFast { relu, residual } => {
-                        let flags = (relu as u32) | ((residual as u32) << 1);
-                        match self.pipelines.conv_coop {
-                            Some(cp) if n > COOP_MIN_BATCH && op.w16_off != 0 => (
-                                cp,
-                                ceil_div(total_m, COOP_TILE_M),
+                    } => {
+                        if use_coop_tower && idx == 1 {
+                            (
+                                self.pipelines.conv_in_f16.unwrap(),
+                                runtime.desc_sets[3 * n_ops],
+                                n_u32,
                                 1,
-                                [op.w16_off, op.b_off, total_m, flags, 0, 0, 0, 0],
-                            ),
-                            _ => {
-                                let (tile_m, tile_n, op_pipeline) = self.choose_fast_variant(n)?;
+                                [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
+                            )
+                        } else {
+                            (
+                                self.pipelines.conv_generic,
+                                runtime.desc_sets[idx],
+                                ceil_div(total_m * cout_pad, 64),
+                                1,
+                                [
+                                    op.w_off,
+                                    op.b_off,
+                                    n as u32,
+                                    cin_pad,
+                                    cout_real,
+                                    cout_pad,
+                                    (relu as u32) | ((residual as u32) << 1),
+                                    0,
+                                ],
+                            )
+                        }
+                    }
+                    OpKind::ConvFast { relu, residual } => {
+                        if use_coop_tower && op.w16_off != 0 {
+                            let cp = if residual {
+                                self.pipelines.conv_coop_res.unwrap()
+                            } else {
+                                self.pipelines.conv_coop_plain.unwrap()
+                            };
+                            (
+                                cp,
+                                runtime.desc_sets[idx],
+                                ceil_div(total_m, COOP_TILE_M),
+                                2,
+                                [op.w16_off, op.b_off, total_m, 0, 0, 0, 0, 0],
+                            )
+                        } else {
+                            let flags = (relu as u32) | ((residual as u32) << 1);
+                            if let Some((tile_m, tile_n, op_pipeline)) = self.choose_fast_variant(n)
+                            {
                                 (
                                     op_pipeline,
+                                    runtime.desc_sets[idx],
                                     ceil_div(total_m, tile_m),
                                     ceil_div(128, tile_n),
                                     [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
+                                )
+                            } else {
+                                (
+                                    self.pipelines.conv_generic,
+                                    runtime.desc_sets[idx],
+                                    ceil_div(total_m * 128, 64),
+                                    1,
+                                    [op.w_off, op.b_off, n as u32, 128, 128, 128, flags, 0],
                                 )
                             }
                         }
                     }
                     OpKind::Head { cin_pad } => {
-                        if let Some(hp) = self.pipelines.head_c128 {
+                        if use_coop_tower && matches!(op.dst, BufId::PolHead) {
+                            let val_op = &self.plan.ops[idx + 1];
+                            (
+                                self.pipelines.head_dual_f16.unwrap(),
+                                runtime.desc_sets[3 * n_ops + 1],
+                                ceil_div(total_m, 16),
+                                1,
+                                [
+                                    op.w_off,
+                                    op.b_off,
+                                    n_u32,
+                                    val_op.w_off,
+                                    val_op.b_off,
+                                    0,
+                                    0,
+                                    0,
+                                ],
+                            )
+                        } else if let Some(hp) = self.pipelines.head_c128 {
                             (
                                 hp,
-                                n as u32,
+                                runtime.desc_sets[idx],
+                                ceil_div(total_m, 16),
                                 1,
                                 [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
                             )
                         } else {
                             (
                                 self.pipelines.head,
+                                runtime.desc_sets[idx],
                                 ceil_div(total_m * 8, 64),
                                 1,
                                 [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
@@ -1246,15 +1829,17 @@ impl VulkanNet {
                     }
                     OpKind::PolFc => (
                         self.pipelines.pol_fc,
-                        ceil_div(total_m, 64),
+                        runtime.desc_sets[idx],
+                        n_u32,
                         1,
-                        [op.w_off, op.b_off, n as u32, 0, 0, 0, 0, 0],
+                        [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
                     ),
                     OpKind::ValFc => (
                         self.pipelines.val_fc,
-                        n as u32,
+                        runtime.desc_sets[idx],
+                        n_u32,
                         1,
-                        [op.w_off, op.b_off, n as u32, out_offset, 0, 0, 0, 0],
+                        [op.w_off, op.b_off, n_u32, out_offset, 0, 0, 0, 0],
                     ),
                 };
                 self.device
@@ -1264,7 +1849,7 @@ impl VulkanNet {
                     vk::PipelineBindPoint::COMPUTE,
                     self.pipelines.layout,
                     0,
-                    &[self.runtime.desc_sets[idx]],
+                    &[desc_set],
                     &[],
                 );
                 self.device.cmd_push_constants(
@@ -1276,11 +1861,15 @@ impl VulkanNet {
                 );
                 self.device.cmd_dispatch(cmd, gx, gy, 1);
                 // The final op is followed by the compute->transfer/host barrier
-                // below. Independent pairs (PolHead+ValHead, PolFc+ValFc) read
-                // read-only/disjoint buffers and write disjoint ranges, so they
-                // can overlap without a pipeline barrier when not profiling.
+                // below. Independent pairs (PolHead+ValHead on FP32 path,
+                // PolFc+ValFc) read read-only/disjoint buffers and write disjoint
+                // ranges, so they can overlap without a pipeline barrier when not
+                // profiling. When `use_coop_tower` is active, PolHead runs the
+                // fused dual head (ValHead is skipped), so it MUST barrier before
+                // PolFc/ValFc.
                 let needs_barrier = idx + 1 < self.plan.ops.len()
                     && (self.profile_enabled
+                        || (use_coop_tower && matches!(op.kind, OpKind::Head { .. }))
                         || !matches!(
                             (op.kind, self.plan.ops[idx + 1].kind),
                             (OpKind::Head { .. }, OpKind::Head { .. })
@@ -1302,16 +1891,16 @@ impl VulkanNet {
                         &[],
                     );
                 }
-                if self.profile_enabled {
+                if let Some(qp) = active_qp {
                     self.device.cmd_write_timestamp(
                         cmd,
                         vk::PipelineStageFlags::COMPUTE_SHADER,
-                        self.query_pool,
+                        qp,
                         idx as u32 + 1,
                     );
                 }
             }
-            if self.runtime.direct_io {
+            if runtime.direct_out {
                 self.device.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::COMPUTE_SHADER,
@@ -1341,8 +1930,8 @@ impl VulkanNet {
                 );
                 self.device.cmd_copy_buffer(
                     cmd,
-                    self.runtime.bufs.out.buffer,
-                    self.runtime.staging_out.buffer,
+                    runtime.bufs.out.buffer,
+                    runtime.staging_out.buffer,
                     &[vk::BufferCopy {
                         src_offset: 0,
                         dst_offset: 0,
@@ -1367,70 +1956,23 @@ impl VulkanNet {
             self.device
                 .end_command_buffer(cmd)
                 .map_err(|e| format!("vkEndCommandBuffer failed: {e:?}"))?;
-            let submit = vk::SubmitInfo {
-                command_buffer_count: 1,
-                p_command_buffers: &cmd,
-                ..Default::default()
-            };
-            self.device
-                .queue_submit(self.queue, &[submit], self.fence)
-                .map_err(|e| format!("vkQueueSubmit failed: {e:?}"))?;
-            // Poll the fence for a short window before falling back to a
-            // blocking wait: on Windows the blocking wait can sleep far longer
-            // than the GPU takes (~0.5 ms wake latency), which dominates the
-            // small-batch / serve round trip where the kernels themselves are
-            // well under 0.5 ms.
-            let spin_deadline = std::time::Instant::now() + std::time::Duration::from_micros(1500);
-            loop {
-                match self.device.get_fence_status(self.fence) {
-                    Ok(true) => break,
-                    Ok(false) => {
-                        if std::time::Instant::now() >= spin_deadline {
-                            self.device
-                                .wait_for_fences(&[self.fence], true, u64::MAX)
-                                .map_err(|e| format!("vkWaitForFences failed: {e:?}"))?;
-                            break;
-                        }
-                        std::hint::spin_loop();
-                    }
-                    Err(e) => return Err(format!("vkGetFenceStatus failed: {e:?}")),
-                }
-            }
-            self.device
-                .reset_fences(&[self.fence])
-                .map_err(|e| format!("vkResetFences failed: {e:?}"))?;
-            if self.profile_enabled {
-                let mut raw = vec![0u64; self.query_count as usize];
-                self.device
-                    .get_query_pool_results(
-                        self.query_pool,
-                        0,
-                        &mut raw,
-                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                    )
-                    .map_err(|e| format!("get_query_pool_results failed: {e:?}"))?;
-                self.profile_ms.clear();
-                for i in 0..self.op_names.len() {
-                    let dt = raw[i + 1].saturating_sub(raw[i]) as f64
-                        * self.timestamp_period as f64
-                        / 1.0e6;
-                    self.profile_ms.push((self.op_names[i].clone(), dt));
-                }
-            }
         }
         Ok(())
     }
 
-    fn choose_fast_variant(&self, n: usize) -> Result<(u32, u32, vk::Pipeline), String> {
-        let (large, small) = match (&self.pipelines.fast_large, &self.pipelines.fast_small) {
-            (Some(a), Some(b)) => (a, b),
-            _ => return Err(String::from("vulkan: channels=128 pipelines not built")),
-        };
+    fn choose_fast_variant(&self, n: usize) -> Option<(u32, u32, vk::Pipeline)> {
         let small_tile = n <= 16;
-        if small_tile {
-            Ok((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, *small))
-        } else {
-            Ok((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, *large))
+        match (self.pipelines.fast_large, self.pipelines.fast_small) {
+            (Some(large), Some(small)) => {
+                if small_tile {
+                    Some((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small))
+                } else {
+                    Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large))
+                }
+            }
+            (None, Some(small)) => Some((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small)),
+            (Some(large), None) => Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large)),
+            (None, None) => None,
         }
     }
 }
@@ -1440,6 +1982,10 @@ impl Drop for VulkanNet {
         unsafe {
             let _ = self.device.device_wait_idle();
             destroy_runtime(&self.device, &self.runtime);
+            if let Some(ps) = &self.pipe_slot {
+                destroy_runtime(&self.device, &ps.runtime);
+                self.device.destroy_fence(ps.fence, None);
+            }
             let p = &self.pipelines;
             for pipe in [
                 Some(p.pack),
@@ -1452,7 +1998,10 @@ impl Drop for VulkanNet {
                 Some(p.val_fc),
                 p.split,
                 p.reduce,
-                p.conv_coop,
+                p.conv_coop_plain,
+                p.conv_coop_res,
+                p.conv_in_f16,
+                p.head_dual_f16,
             ]
             .into_iter()
             .flatten()
@@ -1467,7 +2016,9 @@ impl Drop for VulkanNet {
             destroy_buffer(&self.device, &self.weights_buf);
             destroy_buffer(&self.device, &self.weights_f16_buf);
             self.device.destroy_command_pool(self.cmd_pool, None);
-            self.device.destroy_query_pool(self.query_pool, None);
+            if let Some(qp) = self.query_pool {
+                self.device.destroy_query_pool(qp, None);
+            }
             self.device.destroy_fence(self.fence, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
@@ -1592,11 +2143,15 @@ struct TempCmdGuard<'a> {
     device: &'a ash::Device,
     pool: vk::CommandPool,
     fence: Option<vk::Fence>,
+    submitted: bool,
 }
 
 impl Drop for TempCmdGuard<'_> {
     fn drop(&mut self) {
         unsafe {
+            if self.submitted {
+                let _ = self.device.device_wait_idle();
+            }
             if let Some(fence) = self.fence.take() {
                 self.device.destroy_fence(fence, None);
             }
@@ -1628,18 +2183,19 @@ unsafe fn destroy_buffer(device: &ash::Device, b: &GpuBuffer) {
     }
 }
 
-/// True when the cooperative-matrix conv path can run on `pd`: the
-/// VK_KHR_cooperative_matrix + VK_KHR_shader_float16_int8 extensions are
-/// advertised, the 16-bit storage / f16 / cooperative-matrix features exist,
-/// the subgroup size is 64 (one RDNA wave = one subgroup, as the shader
-/// assumes) and a 16x16x16 f16*f16->f32 subgroup-scoped shape is supported.
+/// Returns `Some(subgroup_size)` when the cooperative-matrix conv path can run
+/// on `pd`: the VK_KHR_cooperative_matrix + VK_KHR_shader_float16_int8
+/// extensions are advertised, the 16-bit storage / f16 / cooperative-matrix
+/// features exist, the subgroup size is 32 (NVIDIA warp32 / Intel / Apple) or
+/// 64 (AMD RDNA wave64) and a 16x16x16 f16*f16->f32 subgroup-scoped shape is
+/// supported.
 unsafe fn detect_coopmat(
     entry: &ash::Entry,
     instance: &ash::Instance,
     pd: vk::PhysicalDevice,
-) -> bool {
+) -> Option<u32> {
     let Ok(exts) = instance.enumerate_device_extension_properties(pd) else {
-        return false;
+        return None;
     };
     let (mut has_cm, mut has_f16) = (false, false);
     for e in &exts {
@@ -1648,13 +2204,13 @@ unsafe fn detect_coopmat(
         has_f16 |= n == "VK_KHR_shader_float16_int8";
     }
     if !has_cm || !has_f16 {
-        return false;
+        return None;
     }
     let mut sub = vk::PhysicalDeviceSubgroupProperties::default();
     let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut sub);
     instance.get_physical_device_properties2(pd, &mut p2);
-    if sub.subgroup_size != 64 {
-        return false;
+    if sub.subgroup_size != 32 && sub.subgroup_size != 64 {
+        return None;
     }
     let mut f16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
     let mut s16 = vk::PhysicalDevice16BitStorageFeatures::default();
@@ -1666,13 +2222,13 @@ unsafe fn detect_coopmat(
     instance.get_physical_device_features2(pd, &mut f2);
     if f16.shader_float16 == 0 || s16.storage_buffer16_bit_access == 0 || cm.cooperative_matrix == 0
     {
-        return false;
+        return None;
     }
     let loader = ash::khr::cooperative_matrix::Instance::new(entry, instance);
     let Ok(props) = loader.get_physical_device_cooperative_matrix_properties(pd) else {
-        return false;
+        return None;
     };
-    props.iter().any(|p| {
+    let ok = props.iter().any(|p| {
         p.m_size == 16
             && p.n_size == 16
             && p.k_size == 16
@@ -1681,15 +2237,44 @@ unsafe fn detect_coopmat(
             && p.c_type == vk::ComponentTypeKHR::FLOAT32
             && p.result_type == vk::ComponentTypeKHR::FLOAT32
             && p.scope == vk::ScopeKHR::SUBGROUP
-    })
+    });
+    ok.then_some(sub.subgroup_size)
+}
+
+fn pipeline_cache_dir() -> std::path::PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+        if !xdg.is_empty() {
+            return std::path::PathBuf::from(xdg).join("sba");
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if !local.is_empty() {
+            return std::path::PathBuf::from(local).join("sba");
+        }
+    }
+    #[cfg(not(windows))]
+    if let Some(home) = std::env::var_os("HOME") {
+        if !home.is_empty() {
+            return std::path::PathBuf::from(home).join(".cache").join("sba");
+        }
+    }
+    std::env::temp_dir()
 }
 
 fn pipeline_cache_path(props: &vk::PhysicalDeviceProperties) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "sba_vk_cache_{:04x}_{:04x}_{:08x}.bin",
+    let mut uuid_hex = String::with_capacity(props.pipeline_cache_uuid.len() * 2);
+    for b in props.pipeline_cache_uuid {
+        use std::fmt::Write as _;
+        let _ = write!(&mut uuid_hex, "{b:02x}");
+    }
+    pipeline_cache_dir().join(format!(
+        "sba_vk_cache_{:04x}_{:04x}_{:08x}_{uuid_hex}.bin",
         props.vendor_id, props.device_id, props.driver_version
     ))
 }
+
+static CACHE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 unsafe fn save_pipeline_cache(
     device: &ash::Device,
@@ -1698,7 +2283,11 @@ unsafe fn save_pipeline_cache(
 ) {
     if let Ok(bytes) = device.get_pipeline_cache_data(cache) {
         if !bytes.is_empty() {
-            let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let seq = CACHE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
             if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
                 let _ = std::fs::remove_file(&tmp);
             }
@@ -1712,6 +2301,22 @@ unsafe fn create_pipeline(
     cache: vk::PipelineCache,
     spv: &[u8],
 ) -> Result<vk::Pipeline, String> {
+    create_pipeline_spec(device, layout, cache, spv, &[])
+}
+
+unsafe fn create_pipeline_spec(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    cache: vk::PipelineCache,
+    spv: &[u8],
+    spec_u32s: &[u32],
+) -> Result<vk::Pipeline, String> {
+    if !spv.len().is_multiple_of(4) {
+        return Err(format!(
+            "SPIR-V byte length {} is not a multiple of 4",
+            spv.len()
+        ));
+    }
     let words: Vec<u32> = spv
         .as_chunks::<4>()
         .0
@@ -1719,17 +2324,36 @@ unsafe fn create_pipeline(
         .map(|c| u32::from_le_bytes(*c))
         .collect();
     let smci = vk::ShaderModuleCreateInfo {
-        code_size: spv.len(),
+        code_size: words.len() * 4,
         p_code: words.as_ptr(),
         ..Default::default()
     };
     let module = device
         .create_shader_module(&smci, None)
         .map_err(|e| format!("vkCreateShaderModule failed: {e:?}"))?;
+    let map_entries: Vec<vk::SpecializationMapEntry> = (0..spec_u32s.len())
+        .map(|i| vk::SpecializationMapEntry {
+            constant_id: i as u32,
+            offset: (i * 4) as u32,
+            size: 4,
+        })
+        .collect();
+    let spec_info = vk::SpecializationInfo {
+        map_entry_count: map_entries.len() as u32,
+        p_map_entries: map_entries.as_ptr(),
+        data_size: std::mem::size_of_val(spec_u32s),
+        p_data: spec_u32s.as_ptr() as *const std::ffi::c_void,
+        ..Default::default()
+    };
     let stage = vk::PipelineShaderStageCreateInfo {
         stage: vk::ShaderStageFlags::COMPUTE,
         module,
         p_name: c"main".as_ptr(),
+        p_specialization_info: if spec_u32s.is_empty() {
+            std::ptr::null()
+        } else {
+            &spec_info
+        },
         ..Default::default()
     };
     let cpci = vk::ComputePipelineCreateInfo {
@@ -1883,6 +2507,7 @@ unsafe fn upload_bytes(
         device,
         pool,
         fence: None,
+        submitted: false,
     };
     let cmd = device
         .allocate_command_buffers(&vk::CommandBufferAllocateInfo {
@@ -1927,9 +2552,11 @@ unsafe fn upload_bytes(
         device
             .queue_submit(queue, &[submit], fence)
             .map_err(|e| format!("weight upload submit failed: {e:?}"))?;
+        cmd_guard.submitted = true;
         device
             .wait_for_fences(&[fence], true, u64::MAX)
             .map_err(|e| format!("weight upload wait failed: {e:?}"))?;
+        cmd_guard.submitted = false;
         Ok(())
     })()
 }
@@ -1944,10 +2571,12 @@ unsafe fn build_runtime(
     weights_f16_buf: vk::Buffer,
     weights_f16_size: vk::DeviceSize,
     capacity: usize,
+    max_storage_range: u64,
 ) -> Result<RuntimeState, String> {
     let mut rt = RuntimeState {
         capacity,
-        direct_io: false,
+        direct_in: false,
+        direct_out: false,
         bufs: RuntimeBuffers {
             input: GpuBuffer::null(),
             packed: GpuBuffer::null(),
@@ -1971,6 +2600,7 @@ unsafe fn build_runtime(
         weights_f16_buf,
         weights_f16_size,
         capacity,
+        max_storage_range,
         &mut rt,
     ) {
         destroy_runtime(device, &rt);
@@ -1989,27 +2619,58 @@ unsafe fn fill_runtime(
     weights_f16_buf: vk::Buffer,
     weights_f16_size: vk::DeviceSize,
     capacity: usize,
+    max_storage_range: u64,
     rt: &mut RuntimeState,
 ) -> Result<(), String> {
-    let cap = capacity as vk::DeviceSize;
     let cpad = plan.channels.div_ceil(4) * 4;
+    let floats_to_bytes = |floats: usize, storage: bool| -> Result<vk::DeviceSize, String> {
+        let bytes = (floats as u64)
+            .checked_mul(4)
+            .ok_or_else(|| format!("buffer byte size overflow for {floats} floats"))?;
+        if storage && bytes > max_storage_range {
+            return Err(format!(
+                "storage buffer size {bytes} bytes exceeds device maxStorageBufferRange ({max_storage_range} bytes)"
+            ));
+        }
+        Ok(bytes as vk::DeviceSize)
+    };
+    let in_floats = capacity
+        .checked_mul(324)
+        .ok_or_else(|| format!("capacity {capacity} overflows input buffer size"))?;
+    let out_floats = capacity
+        .checked_mul(82)
+        .ok_or_else(|| format!("capacity {capacity} overflows output buffer size"))?;
+    let packed_floats = capacity
+        .checked_mul(81 * 4)
+        .ok_or_else(|| format!("capacity {capacity} overflows packed buffer size"))?;
+    let head_floats = capacity
+        .checked_mul(648)
+        .ok_or_else(|| format!("capacity {capacity} overflows head buffer size"))?;
+    let act_floats = capacity
+        .checked_mul(81)
+        .and_then(|v| v.checked_mul(cpad))
+        .ok_or_else(|| format!("capacity {capacity} overflows activation buffer size"))?;
+    let in_bytes = floats_to_bytes(in_floats, true)?;
+    let out_bytes = floats_to_bytes(out_floats, true)?;
     let dev_usage = vk::BufferUsageFlags::STORAGE_BUFFER
         | vk::BufferUsageFlags::TRANSFER_DST
         | vk::BufferUsageFlags::TRANSFER_SRC;
     let mk_dev = |floats: usize| -> Result<GpuBuffer, String> {
+        let bytes = floats_to_bytes(floats, true)?;
         create_buffer(
             device,
             mem_props,
-            (floats as vk::DeviceSize) * 4,
+            bytes,
             dev_usage,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
         )
     };
     let mk_host = |floats: usize, usage: vk::BufferUsageFlags| -> Result<GpuBuffer, String> {
+        let bytes = floats_to_bytes(floats, false)?;
         let b = create_buffer(
             device,
             mem_props,
-            (floats as vk::DeviceSize) * 4,
+            bytes,
             usage,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
@@ -2019,81 +2680,93 @@ unsafe fn fill_runtime(
         }
         Ok(b)
     };
-    let act_floats = (cap as usize) * 81 * cpad;
-    let rebar_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
+    let try_rebar = std::env::var_os("SBA_VK_NO_REBAR").is_none();
+    let rebar_write_flags = vk::MemoryPropertyFlags::DEVICE_LOCAL
         | vk::MemoryPropertyFlags::HOST_VISIBLE
         | vk::MemoryPropertyFlags::HOST_COHERENT;
-    let try_direct = std::env::var_os("SBA_VK_NO_REBAR").is_none();
-    let direct_pair = if try_direct {
-        match (
-            create_buffer(
-                device,
-                mem_props,
-                (cap * 324 * 4) as vk::DeviceSize,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                rebar_flags,
-            ),
-            create_buffer(
-                device,
-                mem_props,
-                (cap * 82 * 4) as vk::DeviceSize,
-                vk::BufferUsageFlags::STORAGE_BUFFER,
-                rebar_flags,
-            ),
-        ) {
-            (Ok(mut bi), Ok(mut bo)) => {
-                if map_persistent(device, &mut bi).is_ok()
-                    && map_persistent(device, &mut bo).is_ok()
-                {
-                    Some((bi, bo))
-                } else {
-                    destroy_buffer(device, &bi);
-                    destroy_buffer(device, &bo);
-                    None
-                }
-            }
-            (Ok(bi), Err(_)) => {
+    let uma_cached_flags = rebar_write_flags | vk::MemoryPropertyFlags::HOST_CACHED;
+
+    // Input is CPU write-only: write-combined ReBAR memory avoids staging copy cleanly.
+    let direct_in_buf = if try_rebar {
+        create_buffer(
+            device,
+            mem_props,
+            in_bytes,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            rebar_write_flags,
+        )
+        .ok()
+        .and_then(|mut bi| {
+            if map_persistent(device, &mut bi).is_ok() {
+                Some(bi)
+            } else {
                 destroy_buffer(device, &bi);
                 None
             }
-            (Err(_), Ok(bo)) => {
-                destroy_buffer(device, &bo);
-                None
-            }
-            (Err(_), Err(_)) => None,
-        }
+        })
     } else {
         None
     };
-
-    if let Some((bi, bo)) = direct_pair {
-        rt.direct_io = true;
+    if let Some(bi) = direct_in_buf {
+        rt.direct_in = true;
         rt.bufs.input = bi;
+    } else {
+        rt.direct_in = false;
+        rt.bufs.input = mk_dev(in_floats)?;
+        rt.staging_in = mk_host(in_floats, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        map_persistent(device, &mut rt.staging_in)?;
+    }
+
+    // Output is CPU read-back: ONLY map directly on HOST_CACHED unified memory (APU/UMA).
+    // On discrete GPUs, reading uncached write-combined PCIe BAR memory is 10-50x slower
+    // than DMA-copying into a HOST_CACHED staging buffer in system RAM.
+    let direct_out_buf = if try_rebar {
+        create_buffer(
+            device,
+            mem_props,
+            out_bytes,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            uma_cached_flags,
+        )
+        .ok()
+        .and_then(|mut bo| {
+            if map_persistent(device, &mut bo).is_ok() {
+                Some(bo)
+            } else {
+                destroy_buffer(device, &bo);
+                None
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(bo) = direct_out_buf {
+        rt.direct_out = true;
         rt.bufs.out = bo;
     } else {
-        rt.direct_io = false;
-        rt.bufs.input = mk_dev(cap as usize * 324)?;
-        rt.bufs.out = mk_dev(cap as usize * 82)?;
-        rt.staging_in = mk_host(cap as usize * 324, vk::BufferUsageFlags::TRANSFER_SRC)?;
-        rt.staging_out = mk_host(
-            cap as usize * 82,
-            vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
-        )?;
-        map_persistent(device, &mut rt.staging_in)?;
+        rt.direct_out = false;
+        rt.bufs.out = mk_dev(out_floats)?;
+        let out_usage = vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC;
+        let cached_host_flags = vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT
+            | vk::MemoryPropertyFlags::HOST_CACHED;
+        rt.staging_out = create_buffer(device, mem_props, out_bytes, out_usage, cached_host_flags)
+            .or_else(|_| mk_host(out_floats, out_usage))?;
         map_persistent(device, &mut rt.staging_out)?;
     }
-    rt.bufs.packed = mk_dev(cap as usize * 81 * 4)?;
+    rt.bufs.packed = mk_dev(packed_floats)?;
     rt.bufs.act[0] = mk_dev(act_floats)?;
     rt.bufs.act[1] = mk_dev(act_floats)?;
     rt.bufs.act[2] = mk_dev(act_floats)?;
-    rt.bufs.pol_head = mk_dev(cap as usize * 648)?;
-    rt.bufs.val_head = mk_dev(cap as usize * 648)?;
+    rt.bufs.pol_head = mk_dev(head_floats)?;
+    rt.bufs.val_head = mk_dev(head_floats)?;
     rt.bufs.partial = mk_dev(SPLIT_TAPS as usize * SPLIT_MAX_BATCH * 81 * cpad)?;
     // Three descriptor sets per op: main (src/dst/res), split-slice
     // (src/partial) and reduce (partial/dst/res). Only ConvFast ops use the
     // latter two; filling every op keeps the indexing flat.
     let n_ops = plan.ops.len();
-    let n_sets = n_ops * 3;
+    // +2 extra descriptor sets: [3*n_ops] fused conv_in_f16, [3*n_ops+1] fused head_dual_f16.
+    let n_sets = n_ops * 3 + 2;
     let pool_sizes = [vk::DescriptorPoolSize {
         ty: vk::DescriptorType::STORAGE_BUFFER,
         descriptor_count: n_sets as u32 * 5,
@@ -2173,6 +2846,46 @@ unsafe fn fill_runtime(
         write_desc(device, rset, 3, weights_buf, weights_size);
         write_desc(device, rset, 4, weights_f16_buf, weights_f16_size);
     }
+    // Extra set [3*n_ops]: fused conv_in_f16 (input -> act[0]).
+    let in_set = rt.desc_sets[3 * n_ops];
+    write_desc(device, in_set, 0, rt.bufs.input.buffer, rt.bufs.input.size);
+    write_desc(
+        device,
+        in_set,
+        1,
+        rt.bufs.act[0].buffer,
+        rt.bufs.act[0].size,
+    );
+    write_desc(device, in_set, 2, rt.bufs.input.buffer, rt.bufs.input.size);
+    write_desc(device, in_set, 3, weights_buf, weights_size);
+    write_desc(device, in_set, 4, weights_f16_buf, weights_f16_size);
+
+    // Extra set [3*n_ops + 1]: fused head_dual_f16 (last_act -> pol_head + val_head).
+    let head_src = plan
+        .ops
+        .iter()
+        .find(|o| matches!(o.kind, OpKind::Head { .. }) && matches!(o.dst, BufId::PolHead))
+        .map(|o| o.src)
+        .unwrap_or(BufId::Act0);
+    let (hsb, hssz) = get_buf(head_src);
+    let hd_set = rt.desc_sets[3 * n_ops + 1];
+    write_desc(device, hd_set, 0, hsb.buffer, hssz);
+    write_desc(
+        device,
+        hd_set,
+        1,
+        rt.bufs.pol_head.buffer,
+        rt.bufs.pol_head.size,
+    );
+    write_desc(
+        device,
+        hd_set,
+        2,
+        rt.bufs.val_head.buffer,
+        rt.bufs.val_head.size,
+    );
+    write_desc(device, hd_set, 3, weights_buf, weights_size);
+    write_desc(device, hd_set, 4, weights_f16_buf, weights_f16_size);
     Ok(())
 }
 
@@ -2275,5 +2988,26 @@ impl crate::worker::BatchNet for VulkanNet {
                 (arr, values[i])
             })
             .collect())
+    }
+
+    fn supports_pipeline(&self) -> bool {
+        true
+    }
+
+    fn submit_slot(&mut self, slot: usize, planes: &[[f32; 324]]) -> Result<(), String> {
+        let n = planes.len();
+        self.submit_slot_with(slot, n, |dst| {
+            for (i, p) in planes.iter().enumerate() {
+                dst[i * 324..(i + 1) * 324].copy_from_slice(p);
+            }
+        })
+    }
+
+    fn slot_ready(&self, slot: usize) -> bool {
+        VulkanNet::slot_ready(self, slot)
+    }
+
+    fn collect_slot(&mut self, slot: usize) -> Result<crate::worker::NetRows, String> {
+        self.collect_slot_rows(slot)
     }
 }

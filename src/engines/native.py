@@ -18,12 +18,13 @@ import ctypes
 import json
 import logging
 import os
+import sys
 import threading
 
 log = logging.getLogger("sba.native")
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_LIB_SUFFIX = ".dll" if os.name == "nt" else ".so"
+_LIB_SUFFIX = ".dll" if os.name == "nt" else (".dylib" if sys.platform == "darwin" else ".so")
 _ENGINE_LIB = os.path.join(_ROOT, "bin", "sba_engine" + _LIB_SUFFIX)
 ABI = 2
 
@@ -290,13 +291,15 @@ def move(
     }
 
 
-def analyze(game, budget=2000, *, opts=None, tree_reuse=True):
+def analyze(game, budget=2000, *, opts=None, tree_reuse=True, multithreaded=False, workers=8):
     """(items, rates) for `game`: top moves with reasons + (X, draw, O)."""
     payload = {
         "op": "analyze",
         "game": game_payload(game),
         "budget": int(budget),
         "tree_reuse": bool(tree_reuse),
+        "multithreaded": bool(multithreaded),
+        "workers": int(workers),
         "opts": opts
         if opts is not None
         else {
@@ -473,3 +476,26 @@ def rollout(game, *, seed=None, opts=None, trace=False):
     seq = resp.get("trace")
     moves = None if seq is None else [(int(m[0]), int(m[1])) for m in seq]
     return resp.get("result"), moves
+
+
+# ---------------------------------------------------------------------------
+# Shared runtime ops (config, i18n, eventlog) owned by sba-engine
+# ---------------------------------------------------------------------------
+
+
+def config_load():
+    """Load config.toml via sba-engine's canonical TOML parser."""
+    resp = request({"op": "config_load"})
+    return resp.get("config"), resp.get("path")
+
+
+def i18n_tr(lang, key):
+    """Translate one locale key via sba-engine's embedded locale catalogs."""
+    resp = request({"op": "i18n_tr", "lang": str(lang), "key": str(key)})
+    return str(resp.get("text", key))
+
+
+def eventlog_append(record, *, enabled=True):
+    """Append a structured JSONL event record through sba-engine's canonical log sink."""
+    resp = request({"op": "eventlog_append", "enabled": bool(enabled), "record": dict(record)})
+    return bool(resp.get("written", False))

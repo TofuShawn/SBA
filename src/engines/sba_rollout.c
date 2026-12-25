@@ -259,19 +259,13 @@ int32_t sba_rollout_bb(const SbaBB *bb_in, int32_t player, int32_t active,
                        uint64_t seed) {
     SbaBB b = *bb_in;
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
+    if (player != 1 && player != 2) return -2;
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
-
-    int32_t cur = (player == 1) ? 0 : (player == 2 ? 1 : -1);
+    int32_t cur = (player == 1) ? 0 : 1;
     for (;;) {
         uint16_t macros = sba_bb_active_macros(&b, active);
-        int32_t pick;
-        if (cur >= 0) {
-            pick = bb_select_heuristic(&b, macros, cur, &rng);
-        } else {
-            pick = bb_pick_legal_nth(&b, macros, 0);
-            cur = 0;
-        }
+        int32_t pick = bb_select_heuristic(&b, macros, cur, &rng);
         if (pick < 0) return 3;
 
         int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
@@ -284,9 +278,9 @@ int32_t sba_rollout_pattern_bb(const SbaBB *bb_in, int32_t player,
                                int32_t active, uint64_t seed) {
     SbaBB b = *bb_in;
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
+    if (player != 1 && player != 2) return -2;
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
-
     int32_t cur = (player == 2) ? 1 : 0;
     for (;;) {
         uint16_t macros = sba_bb_active_macros(&b, active);
@@ -310,9 +304,9 @@ int32_t sba_rollout_trace_bb(const SbaBB *bb_in, int32_t player, int32_t active,
     int32_t random_policy = opts ? !opts->rollout_heuristic : 0;
 
     if (out_len) *out_len = 0;
+    if (player != 1 && player != 2) return -2;
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
-
     int32_t cur = (player == 2) ? 1 : 0;
     int32_t n_out = 0;
 
@@ -338,8 +332,10 @@ int32_t sba_rollout_trace_bb(const SbaBB *bb_in, int32_t player, int32_t active,
         }
         if (pick < 0) break;
 
-        if (out_moves && n_out < 256) out_moves[n_out] = pick;
-        n_out++;
+        if (n_out < 256) {
+            if (out_moves) out_moves[n_out] = pick;
+            n_out++;
+        }
 
         int32_t done = sba_bb_apply(&b, pick / 9, pick % 9, cur, &active);
         if (done) {
@@ -356,9 +352,9 @@ int32_t sba_rollout_random_bb(const SbaBB *bb_in, int32_t player,
                               int32_t active, uint64_t seed) {
     SbaBB b = *bb_in;
     uint64_t rng = seed ? seed : 0x9E3779B97F4A7C15ULL;
+    if (player != 1 && player != 2) return -2;
     int32_t terminal = sba_bb_result(&b);
     if (terminal) return terminal;
-
     int32_t cur = (player == 2) ? 1 : 0;
     for (;;) {
         uint16_t macros = sba_bb_active_macros(&b, active);
@@ -382,6 +378,8 @@ int32_t sba_rollout_random_bb(const SbaBB *bb_in, int32_t player,
 /* Public __stdcall exports (ABI pinned in sba_ultt.h). */
 int32_t __stdcall sba_rollout(const int32_t *cells_in, const int32_t *macro_in,
                               int32_t player, int32_t active, uint64_t seed) {
+    if (!cells_in || !macro_in) return -2;
+    if (player != 1 && player != 2) return -2;
     SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;
@@ -392,6 +390,8 @@ int32_t __stdcall sba_rollout_pattern(const int32_t *cells_in,
                                       const int32_t *macro_in,
                                       int32_t player, int32_t active,
                                       uint64_t seed) {
+    if (!cells_in || !macro_in) return -2;
+    if (player != 1 && player != 2) return -2;
     SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;
@@ -403,8 +403,10 @@ int32_t __stdcall sba_rollout_trace(const int32_t *cells_in,
                                     int32_t active, uint64_t seed,
                                     int32_t *out_moves, int32_t *out_len,
                                     const SbaSearchOpts *opts) {
-    SbaBB b;
     if (out_len) *out_len = 0;
+    if (!cells_in || !macro_in) return -2;
+    if (player != 1 && player != 2) return -2;
+    SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;
     return sba_rollout_trace_bb(&b, player, active, seed, out_moves, out_len, opts);
@@ -413,6 +415,8 @@ int32_t __stdcall sba_rollout_trace(const int32_t *cells_in,
 int32_t __stdcall sba_rollout_random(const int32_t *cells_in,
                                      const int32_t *macro_in, int32_t player,
                                      int32_t active, uint64_t seed) {
+    if (!cells_in || !macro_in) return -2;
+    if (player != 1 && player != 2) return -2;
     SbaBB b;
     int32_t terminal = sba_bb_init(&b, cells_in, macro_in);
     if (terminal) return terminal;

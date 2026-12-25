@@ -24,11 +24,14 @@ Maintenance notes:
 """
 
 import argparse
+import contextlib
 import importlib
 import logging
 import math
 import os
 import sys
+
+import eventlog
 
 try:
     from PySide6.QtCore import QPointF, QPropertyAnimation, QRectF, QSettings, Qt
@@ -58,10 +61,11 @@ try:
         QStackedWidget,
         QWidget,
     )
-except ImportError:
-    print("PySide6 is not installed for this Python interpreter.")
-    print("Install the desktop UI with:  python -m pip install -r requirements.txt")
-    raise SystemExit(1) from None
+except ImportError as exc:
+    raise ImportError(
+        "PySide6 is not installed for this Python interpreter. "
+        "Install the desktop UI with: python -m pip install -r requirements.txt"
+    ) from exc
 
 from core.game import X
 from engines import native
@@ -142,12 +146,15 @@ def _blur_pixmap(pm, radius):
     blur.setBlurRadius(radius)
     item.setGraphicsEffect(blur)
     scene.addItem(item)
+    dpr = pm.devicePixelRatio()
     out = QImage(pm.size(), QImage.Format_ARGB32_Premultiplied)
     out.fill(Qt.transparent)
     rp = QPainter(out)
     scene.render(rp, QRectF(), QRectF(0, 0, pm.width(), pm.height()))
     rp.end()
-    return QPixmap.fromImage(out)
+    res = QPixmap.fromImage(out)
+    res.setDevicePixelRatio(dpr)
+    return res
 
 
 # Role-based typography (review): DISPLAY = Inter Black, tight tracking, for
@@ -833,10 +840,13 @@ def __dir__():
 # ---------------------------------------------------------------------------
 
 
+_ORPHAN_WORKERS = []
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Ultimate Tic Tac Toe — 終極井字棋")
+        self.setWindowTitle(t("Ultimate Tic Tac Toe", "終極井字棋"))
         load_app_font()
         # the window's own sheet outranks the application's — set_theme
         # moves this one too
@@ -875,6 +885,7 @@ class MainWindow(QMainWindow):
         report = board_report(session.get("game_type"))
         if report is not None:
             log.error("cannot start the game: %s", " ".join(report["missing"]))
+            eventlog.log_error("qt", category="native", message=report["summary"])
             _show_native_failure(self, report["text"])
             return
         # 2. The engines that cannot run without the native engine. This is
@@ -885,6 +896,7 @@ class MainWindow(QMainWindow):
             report = engine_dependency_report(session)
             if report is not None:
                 log.error("cannot start the game: %s", " ".join(report["missing"]))
+                eventlog.log_error("qt", category="native", message=report["summary"])
                 _show_engine_unavailable(self, report)
                 return
         # 3. AlphaZero, which needs torch and a checkpoint rather than a
@@ -893,6 +905,7 @@ class MainWindow(QMainWindow):
         report = _az_engine_unavailable(session)
         if report is not None:
             log.error("cannot start the game: %s", " ".join(report["missing"]))
+            eventlog.log_error("qt", category="alphazero", message=report["summary"])
             _show_engine_unavailable(self, report)
             return
         try:
@@ -903,6 +916,7 @@ class MainWindow(QMainWindow):
             # packaged user never sees — the menu just sits there looking
             # broken. native_report() names the file and the way out.
             log.error("cannot start the game: %s", exc)
+            eventlog.log_error("qt", category="native", message=str(exc))
             _show_native_failure(self, str(exc))
             return
         self._switch_page(self.game_page)
@@ -926,11 +940,25 @@ class MainWindow(QMainWindow):
         self._switch_page(self.lab_page)
 
     def closeEvent(self, event):
+        # Terminate any in-flight native AZ IPC subprocess so blocked workers unblock fast.
+        with contextlib.suppress(Exception):
+            from az import rustinfer
+
+            rustinfer.reset()
+        self.settings_page.stop()
         self.lab_page.stop()
         self.game_page.stop_timers()
         for w in list(self.game_page.workers):
             if w.isRunning():
-                w.wait(2000)
+                w.requestInterruption()
+                if not w.wait(3000):
+                    with contextlib.suppress(RuntimeError, TypeError):
+                        w.disconnect()
+                    w.setParent(None)
+                    _ORPHAN_WORKERS.append(w)
+                    w.finished.connect(
+                        lambda t=w: _ORPHAN_WORKERS.remove(t) if t in _ORPHAN_WORKERS else None
+                    )
         super().closeEvent(event)
 
     def _switch_page(self, page):
@@ -988,9 +1016,9 @@ def main(argv=None):
     )
     parser.add_argument("--train-az", action="store_true", help="alias for: alphazero.py train")
     parser.add_argument("--eval-az", action="store_true", help="alias for: alphazero.py eval")
-    parser.add_argument("--tui", action="store_true", help="start the Textual terminal app instead")
-    parser.add_argument("--bench-tui", action="store_true", help="interactive benchmark dashboard")
-    parser.add_argument("--train-tui", action="store_true", help="interactive training dashboard")
+    parser.add_argument(
+        "--tui", action="store_true", help="start the native Rust terminal app (sba_tui)"
+    )
     args = parser.parse_args(argv)
     if args.debug:
         log.setLevel(logging.DEBUG)

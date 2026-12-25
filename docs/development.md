@@ -36,7 +36,7 @@ flags so you do not have to maintain separate command lines.
 | Task | Description |
 |---|---|
 | `build` | Compile `bin/sba_engine.dll`/`.so` (C), `bin/sba_game.dll`/`.so` (Rust state), and `sba-core` binaries |
-| `check` | Run all 10 pre-commit gates in order (`lint` → `self-test`, fail-fast) |
+| `check` | Run all 12 pre-commit gates in order (`lint` → `self-test`, fail-fast) |
 | `clean` | Remove `bin/` build artifacts |
 | `test` | Run `pytest tests -q` (forwards extra arguments) |
 | `self-test` | Run headless CLI smoke check (`sba.py --self-test`) |
@@ -46,15 +46,18 @@ flags so you do not have to maintain separate command lines.
 | `fmt` | Check Rust formatting (`cargo fmt --all -- --check`; `fmt-write` fixes) |
 | `mypy` | Type-check FFI boundary modules (`src/engines/native.py`, `src/az/rustbridge.py`) |
 | `clippy` | Run `cargo clippy -D warnings` on `sba_game` |
-| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` + native Vulkan features) |
-| `cgate` | Check all five C files with `-std=c11 -Wall -Wextra -Werror` |
+| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default native Vulkan feature) |
+| `clippy-tui` | Run `cargo clippy -D warnings` on `sba-tui` (the native Rust terminal UI crate) |
+| `cgate` | Check all eight C files with `-std=c11 -Wall -Wextra -Werror` |
+| `report` | Check every `docs/*_Technical_Report.html` (scores, citations, figure numbering, verbatim code blocks) — the same gates CI and Release run |
 | `complexity` | Print warn-only `C901` (`src/ui/`) and >50-line function report (`src/`) |
 | `coverage` | Run `pytest --cov` (minimum 65% configured in `pyproject.toml`) |
 
 Before committing, run `python dev.py check` (which executes `lint`, `format`,
-`fmt`, `mypy`, `cgate`, `clippy`, `clippy-core`, `test-rust`, `test`, and
-`self-test` in order and stops on the first failure). `clippy-core` compiles
-the default `wgpu` + native Vulkan features without needing a GPU, and `test-rust` already
+`fmt`, `mypy`, `cgate`, `report`, `clippy`, `clippy-core`, `clippy-tui`,
+`test-rust`, `test`, and `self-test` in order and stops on the first failure).
+`clippy-core` compiles
+the default native Vulkan feature (`vulkan`) without needing a GPU, and `test-rust` already
 switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,
 `sba_selfplay`, `bench_burn`) for exe-dependent `pytest` tests, pass
@@ -71,7 +74,7 @@ With the default features, `sba_debug`, `bench_burn`, and `sba_selfplay`
 (via `worker::BatchNet`, D77) all run on the native Vulkan engine. Pass
 `--no-default-features --features cpu` for a CPU-only build (free of `ash` /
 Vulkan, used by headless CI), or `--no-default-features --features wgpu` for
-burn/wgpu-only. On devices exposing `VK_KHR_cooperative_matrix` (subgroup 64,
+burn/wgpu-only. On devices exposing `VK_KHR_cooperative_matrix` (subgroup 32 or 64,
 16×16×16 fp16→fp32) the channels=128 3×3 convs run on cooperative matrices;
 other devices keep the fp32 kernels, and `SBA_VK_FP32_CONV=1` forces the fp32
 path at runtime for parity checks.
@@ -102,8 +105,9 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
 - `src/az/`: AlphaZero training/self-play (`alphazero.py`), Rust self-play runner
   (`rustselfplay.py`), persistent Rust inference client (`rustinfer.py`), and
   ctypes state wrapper (`rustbridge.py`) for `bin/sba_game.dll`/`.so`
-- `src/ui/`: PySide6 desktop app (`qtui.py`), Textual TUI (`tui.py`,
-  `tui_tools.py`), and console output helper (`cli_output.py`)
+- `src/ui/`: PySide6 desktop app (`qtui.py`, `qt_game.py`, `qt_lab.py`) and
+  console output helper (`cli_output.py`)
+- `src/sba-tui/`: Standalone native Rust terminal app (`ratatui` + `crossterm`)
 - `src/session/`: Session state and entry routing (`SBA.py`, wrapped by root
   `sba.py`)
 - `src/sba-game/`, `src/sba-core/`, `src/sba-engine/`: Workspace Cargo crates
@@ -114,7 +118,6 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
 - `src/tools/`: Build script (`build.py`) and benchmark/parity/golden harnesses
 - `tests/`: Pytest suite (native-library tests skip cleanly when binaries are
   not built)
-- `docs/`: Decision log (`decisions.md`), future engineering proposals (`PROPOSAL.md`),
-  environment guides (`rocm-wsl2.md`), release notes (`releases/`), and technical
-  report
+- `docs/`: Decision log (`decisions.md`), release notes (`releases/`), and
+  technical reports (`*_Technical_Report.html`)
 - `logs/`: Gitignored scratch outputs and benchmark logs

@@ -53,8 +53,17 @@ def crate_task(crate, cargo_args):
 
 
 def wsl_gcc_check():
-    """The CI C-warnings gate, mirrored locally: -Werror on all five C files."""
-    files = ["sba_ultt.c", "sba_rollout.c", "sba_mcts.c", "sba_rave.c", "sba_minimax.c"]
+    """The CI C-warnings gate, mirrored locally: -Werror on all eight C files."""
+    files = [
+        "sba_ultt.c",
+        "sba_rollout.c",
+        "sba_mcts.c",
+        "sba_rave.c",
+        "sba_mcps.c",
+        "sba_ubfm.c",
+        "sba_hybrid.c",
+        "sba_minimax.c",
+    ]
     for f in files:
         r = subprocess.run(
             [
@@ -75,7 +84,7 @@ def wsl_gcc_check():
         if r.returncode:
             print(f"{f}: FAIL\n{r.stderr[-600:]}")
             return 1
-    print("C gate: green (5 files, -Wall -Wextra -Werror)")
+    print(f"C gate: green ({len(files)} files, -Wall -Wextra -Werror)")
     return 0
 
 
@@ -122,14 +131,33 @@ def task_clean(_args):
     return 0
 
 
+def task_report(_args):
+    """Report gates (mirrors CI lint + Release): scores / citations / figure
+    numbering and verbatim code blocks for every docs/*_Technical_Report.html.
+    Stdlib only — no venv packages are imported by the two checkers."""
+    docs = os.path.join(ROOT, "docs")
+    reports = sorted(
+        os.path.join("docs", f) for f in os.listdir(docs) if f.endswith("_Technical_Report.html")
+    )
+    for report in reports:
+        for script in ("check-report.py", "check-report-blocks.py"):
+            rc = venv([os.path.join("docs", "static-build", script), report])
+            if rc:
+                return rc
+    print(f"report gates ok: {len(reports)} report(s)")
+    return 0
+
+
 CHECK_STEPS = (
     "lint",
     "format",
     "fmt",
     "mypy",
     "cgate",
+    "report",
     "clippy",
     "clippy-core",
+    "clippy-tui",
     "test-rust",
     "test",
     "self-test",
@@ -150,7 +178,7 @@ def task_check(_args):
 
 TASKS = {
     "build": ("compile every native (C DLL + Rust cdylib + sba-core bench)", task_build),
-    "check": ("run all 10 pre-commit gates in order (fail-fast)", task_check),
+    "check": ("run all 12 pre-commit gates in order (fail-fast)", task_check),
     "clean": ("delete bin/ (every compiled artifact lives there)", task_clean),
     "test": (
         "pytest suite (args forwarded: dev.py test tests/test_ai.py -q)",
@@ -191,10 +219,18 @@ TASKS = {
         ),
     ),
     "clippy-core": (
-        "cargo clippy -D warnings on sba-core (CI Linux gate, default wgpu+vulkan)",
+        "cargo clippy -D warnings on sba-core (CI Linux gate, default vulkan)",
         lambda a: crate_task("sba-core", ["clippy", "--release", "--", "-D", "warnings"]),
     ),
+    "clippy-tui": (
+        "cargo clippy -D warnings on sba-tui (Rust TUI, CI Linux gate)",
+        lambda a: crate_task("sba-tui", ["clippy", "--", "-D", "warnings", *a]),
+    ),
     "cgate": ("C warnings gate (-Wall -Wextra -Werror, mirrors CI)", lambda a: wsl_gcc_check()),
+    "report": (
+        "report gates: scores/citations + verbatim code blocks for docs/*_Technical_Report.html",
+        task_report,
+    ),
     "coverage": (
         "pytest with coverage; the floor lives in pyproject [tool.coverage.report]",
         lambda a: venv(["-m", "pytest", "tests", "-q", "--cov", *a]),

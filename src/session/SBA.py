@@ -17,12 +17,13 @@ Run:
 Maintenance notes:
 - The desktop app is the default entry.
 - Session state lives here; the module is aliased as 'session.SBA' so
-  ui/qtui.py and ui/tui.py reuse it instead of importing a second copy.
+  ui/qtui.py reuses it instead of importing a second copy.
 """
 
 import logging
 import os
 import random
+import subprocess
 import sys
 
 # direct `python src/session/SBA.py` invocation: put src/ (the package root)
@@ -45,8 +46,9 @@ from az import rustbridge, rustinfer  # noqa: E402
 from az.rustbridge import RustUltimateGame  # noqa: E402
 from engines import native  # noqa: E402
 from engines.ai import (  # noqa: E402
-    get_ai_move,
+    cfg_engine,
     cfg_session,
+    get_ai_move,
     position_win_rates,
 )
 
@@ -56,7 +58,7 @@ log = logging.getLogger("SBA")
 def _configure_logging(debug=False):
     """Set up the console handler for a real CLI run.
 
-    Deliberately NOT done at import time: qtui.py, tui.py and every test
+    Deliberately NOT done at import time: qtui.py and every test
     import this module, and `logging.basicConfig` on import would take over
     the root logger for the whole process — the desktop app would get
     timestamped INFO lines on stderr it never asked for, and a test that
@@ -144,35 +146,68 @@ def is_ai_turn(s):
 
 
 # ============================================================
-# Shared UI helpers (imported by tui.py)
+# Shared UI helpers (imported by qtui.py)
 # ============================================================
 
-AI_OPTIONS = {
-    "AlphaZero": "AlphaZero — Neural MCTS（神經網路MCTS）",
-    "Random": "Random — 隨機",
-    "Basic": "Basic — 基礎",
-    "Minimax": "Minimax — 極小化極大",
-    "Minimax Pro": "Minimax Pro — 進階極小化極大（置換表加速）",
-    "Solver": "Solver — 完美解（Normal 讀持久化解表，Ultimate 為 MCTS）",
-    "MCTS": "MCTS — 蒙地卡羅",
-    "MCTS+GRAVE": "MCTS+GRAVE — 蒙地卡羅+GRAVE",
-    # MCTS+RAVE and Flat MCTS stay out of the menu: GRAVE supersedes RAVE, and
-    # Flat is a research baseline. Both remain reachable via get_ai_move.
+_AI_OPTION_PAIRS = {
+    "AlphaZero": ("AlphaZero — Neural MCTS", "AlphaZero — 神經網路 MCTS"),
+    "Random": ("Random", "Random — 隨機"),
+    "Basic": ("Basic", "Basic — 基礎"),
+    "Minimax": ("Minimax", "Minimax — 極小化極大"),
+    "Minimax Pro": ("Minimax Pro (TT + ID)", "Minimax Pro — 進階極小化極大（置換表加速）"),
+    "Solver": ("Solver (3×3 tablebase)", "Solver — 完美解（3×3 殘局表）"),
+    "MCTS": ("MCTS", "MCTS — 蒙地卡羅"),
+    "MCTS+GRAVE": ("MCTS+GRAVE", "MCTS+GRAVE — 蒙地卡羅+GRAVE"),
 }
+
+# Research / experimental engines gated behind [engine].experimental_engines
+# (default False) so the standard menu stays focused while keeping them
+# one toggle away in Settings and always reachable via get_ai_move / bench.
+_EXPERIMENTAL_AI_OPTION_PAIRS = {
+    "MCTS+Hybrid": (
+        "MCTS+Hybrid (experimental)",
+        "MCTS+Hybrid — 隱式極小化極大+GRAVE+Solver（實驗性）",
+    ),
+    "MCTS+MCPS": ("MCTS+MCPS (experimental)", "MCTS+MCPS — 蒙地卡羅+MCPS（實驗性置換搜尋）"),
+    "UBFM": ("UBFM (experimental)", "UBFM — 最佳優先極小化極大（實驗性）"),
+    "Descent": ("Descent (experimental)", "Descent — 深度下降極小化極大（實驗性）"),
+    "MCTS+RAVE": ("MCTS+RAVE (experimental)", "MCTS+RAVE — 蒙地卡羅+RAVE（實驗性）"),
+    "Flat MCTS": ("Flat MCTS (experimental baseline)", "Flat MCTS — 扁平蒙地卡羅（實驗性基線）"),
+}
+
+AI_OPTIONS = {k: v[0] for k, v in _AI_OPTION_PAIRS.items()}
+EXPERIMENTAL_AI_OPTIONS = {k: v[0] for k, v in _EXPERIMENTAL_AI_OPTION_PAIRS.items()}
 
 # the removal's capability matrix (D65): the MCTS family has no Normal
 # backend — the C kernels serialize Ultimate layouts only — and
 # AlphaZero-on-Normal has no trained model to serve. The menu helpers keep
 # the UIs from offering a combination that get_ai_move would reject.
-_NORMAL_EXCLUDED = ("AlphaZero", "MCTS", "MCTS+GRAVE")
+_NORMAL_EXCLUDED = (
+    "AlphaZero",
+    "MCTS+GRAVE",
+    "MCTS+Hybrid",
+    "MCTS+MCPS",
+    "UBFM",
+    "Descent",
+    "MCTS+RAVE",
+    "Flat MCTS",
+)
+
+# Solver on Ultimate is an alias to MCTS (no 9x9 tablebase exists), so hide it
+# from Ultimate menus while keeping it callable directly for backward compat.
+_ULTIMATE_EXCLUDED = ("Solver",)
 
 
 def ai_options_for(game_type):
-    """The engine menu for a board size. Ultimate offers everything;
-    Normal drops the MCTS family and AlphaZero (see _NORMAL_EXCLUDED)."""
+    """The engine menu for a board size. Ultimate offers all Ultimate engines
+    except Solver (plus EXPERIMENTAL_AI_OPTIONS when [engine].experimental_engines
+    is enabled); Normal offers Random/Basic/Minimax/Minimax Pro/Solver/MCTS."""
     if game_type == "ultimate":
-        return dict(AI_OPTIONS)
-    return {k: v for k, v in AI_OPTIONS.items() if k not in _NORMAL_EXCLUDED}
+        opts = {k: t(*pair) for k, pair in _AI_OPTION_PAIRS.items() if k not in _ULTIMATE_EXCLUDED}
+        if cfg_engine("experimental_engines"):
+            opts.update({k: t(*pair) for k, pair in _EXPERIMENTAL_AI_OPTION_PAIRS.items()})
+        return opts
+    return {k: t(*pair) for k, pair in _AI_OPTION_PAIRS.items() if k not in _NORMAL_EXCLUDED}
 
 
 def az_engines_in(session):
@@ -221,10 +256,7 @@ def ai_options_annotated(game_type):
         return opts
     key = "AlphaZero"
     if key in opts:
-        # Append a parenthesised tag rather than another t() pair: the label
-        # is already "EN — ZH", so t()'s em-dash join would read as a third
-        # language slot.
-        opts[key] = opts[key] + " (unavailable / 不可用)"
+        opts[key] = f"{opts[key]} ({t('unavailable', '不可用')})"
     return opts
 
 
@@ -242,6 +274,10 @@ _ENGINE_DEPENDENT = frozenset(
         "MCTS",
         "MCTS+RAVE",
         "MCTS+GRAVE",
+        "MCTS+Hybrid",
+        "MCTS+MCPS",
+        "UBFM",
+        "Descent",
         "Flat MCTS",
     }
 )
@@ -319,8 +355,7 @@ def engine_dependency_report(session):
     }
 
 
-def t(en: str, zh: str) -> str:
-    return f"{en} — {zh}"
+from i18n import t  # noqa: E402,F401 - re-exported for UI callers
 
 
 # ---------------------------------------------------------------- native layer
@@ -593,12 +628,12 @@ def alphazero_benchmark(sims=800):
 
 def aznet_flops_per_sample(channels=128, blocks=5):
     """Analytic FLOPs of one 9x9 AzNet forward (one multiply-add = 2 FLOPs):
-    4->ch conv_in, `blocks` x two ch->ch 3x3 convs, two ch->ch 1x1 heads, and
+    4->ch conv_in, `blocks` x two ch->ch 3x3 convs, two ch->8 1x1 heads, and
     the three linear layers (648->81, 648->64, 64->1)."""
     ch = int(channels)
     flops = 81 * 2 * 4 * ch * 9  # conv_in (3x3, 4 -> ch)
     flops += 2 * int(blocks) * 81 * 2 * ch * ch * 9  # backbone 3x3 convs
-    flops += 2 * 81 * 2 * ch * ch  # pol_conv + val_conv (1x1)
+    flops += 2 * 81 * 2 * ch * 8  # pol_conv + val_conv (1x1, ch -> 8)
     flops += 2 * 81 * 648  # pol_fc
     flops += 2 * 64 * 648  # val_fc1
     flops += 2 * 64  # val_fc2
@@ -610,7 +645,7 @@ def aznet_param_count(channels=128, blocks=5):
     ch = int(channels)
     n = 4 * ch * 9 + ch  # conv_in
     n += 2 * int(blocks) * (ch * ch * 9 + ch)  # two 3x3 convs per block
-    n += 2 * (ch * ch + ch)  # pol_conv + val_conv
+    n += 2 * (8 * ch + 8)  # pol_conv + val_conv (1x1, ch -> 8)
     n += (81 * 648 + 81) + (64 * 648 + 64) + (64 + 1)  # pol_fc, val_fc1, val_fc2
     return n
 
@@ -661,7 +696,7 @@ def alphazero_telemetry(sims=800, batches=(1, 16, 64, 256), profile_batch=256):
 def side_label(kind):
     if kind == "Human":
         return t("Human (You)", "玩家 (你)")
-    return f"Computer ({kind}) — 電腦 ({kind})"
+    return t(f"Computer ({kind})", f"電腦 ({kind})")
 
 
 # Assistant move reasons: code -> bilingual label. Codes come from
@@ -719,6 +754,10 @@ BENCH_AI_NAMES = (
     "MCTS",
     "MCTS+RAVE",
     "MCTS+GRAVE",
+    "MCTS+Hybrid",
+    "MCTS+MCPS",
+    "UBFM",
+    "Descent",
     "Flat MCTS",
     "Solver",
     "AlphaZero",
@@ -773,11 +812,10 @@ def bench(
                     file=sys.stderr,
                 )
                 return 2
-            if game_type == "normal" and name in ("MCTS", "MCTS+RAVE", "MCTS+GRAVE", "Flat MCTS"):
+            if game_type == "normal" and name in _NORMAL_EXCLUDED:
                 print(
-                    f"{name!r} has no Normal backend (the C kernels serialize"
-                    " Ultimate layouts only) — pick Minimax/Minimax Pro/Solver/"
-                    "Basic/Random, or --game-type ultimate",
+                    f"{name!r} has no Normal backend — pick Minimax/Minimax Pro/MCTS/Solver/"
+                    "Basic/Random, or omit --normal for Ultimate",
                     file=sys.stderr,
                 )
                 return 2
@@ -798,38 +836,91 @@ def bench(
     rows = []
     total_games = games * len(matchups)
     played = 0
-    for a, b in matchups:
-        aw = dw = bw = 0
-        for k in range(games):
-            a_first = k % 2 == 0  # alternate who moves first per game
-            x_ai, o_ai = (a, b) if a_first else (b, a)
-            r = _play_match(x_ai, o_ai, game_type, iterations, depth)
-            if (r == X and a_first) or (r == O and not a_first):
-                aw += 1
-            elif r == "D":
-                dw += 1
-            else:
-                bw += 1
-            played += 1
-            if on_progress:
-                on_progress(
-                    {
-                        "a": a,
-                        "b": b,
-                        "game": played,
-                        "total": total_games,
-                        "aw": aw,
-                        "dw": dw,
-                        "bw": bw,
-                        "pct": 100.0 * (aw + 0.5 * dw) / (k + 1),
-                    }
+    progress_ctx = None
+    progress_task = None
+    if not quiet and on_progress is None:
+        try:
+            from ui import cli_output
+
+            if cli_output.have_rich():
+                from rich.progress import (
+                    BarColumn,
+                    MofNCompleteColumn,
+                    Progress,
+                    SpinnerColumn,
+                    TextColumn,
+                    TimeElapsedColumn,
+                    TimeRemainingColumn,
                 )
-        pct = 100.0 * (aw + 0.5 * dw) / games
-        pct_cell = (
-            f"{pct:.1f}%",
-            "bold green" if pct > 55 else ("bold red" if pct < 45 else "bold"),
-        )
-        rows.append([a, b, str(aw), str(dw), str(bw), pct_cell])
+
+                progress_ctx = Progress(
+                    SpinnerColumn(),
+                    TextColumn("[bold]{task.description}"),
+                    BarColumn(bar_width=24),
+                    MofNCompleteColumn(),
+                    TextColumn("{task.fields[live]}"),
+                    TimeElapsedColumn(),
+                    TimeRemainingColumn(),
+                    console=cli_output.console(),
+                    transient=True,
+                )
+        except ImportError:
+            progress_ctx = None
+
+    def _run_matchups():
+        nonlocal played
+        for a, b in matchups:
+            aw = dw = bw = 0
+            for k in range(games):
+                a_first = k % 2 == 0  # alternate who moves first per game
+                x_ai, o_ai = (a, b) if a_first else (b, a)
+                r = _play_match(x_ai, o_ai, game_type, iterations, depth)
+                if (r == X and a_first) or (r == O and not a_first):
+                    aw += 1
+                elif r == "D":
+                    dw += 1
+                elif (r == O and a_first) or (r == X and not a_first):
+                    bw += 1
+                else:
+                    raise RuntimeError(f"Match aborted without terminal result: {r!r}")
+                played += 1
+                live_pct = 100.0 * (aw + 0.5 * dw) / (k + 1)
+                if progress_ctx is not None and progress_task is not None:
+                    progress_ctx.update(
+                        progress_task,
+                        advance=1,
+                        description=f"{a} vs {b}",
+                        live=f"[cyan]{aw}W-{dw}D-{bw}L ({live_pct:.1f}%)[/cyan]",
+                    )
+                if on_progress:
+                    on_progress(
+                        {
+                            "a": a,
+                            "b": b,
+                            "game": played,
+                            "total": total_games,
+                            "aw": aw,
+                            "dw": dw,
+                            "bw": bw,
+                            "pct": live_pct,
+                        }
+                    )
+            pct = 100.0 * (aw + 0.5 * dw) / games
+            pct_cell = (
+                f"{pct:.1f}%",
+                "bold green" if pct > 55 else ("bold red" if pct < 45 else "bold"),
+            )
+            rows.append([a, b, str(aw), str(dw), str(bw), pct_cell])
+
+    if progress_ctx is not None:
+        with progress_ctx:
+            first_a, first_b = matchups[0]
+            progress_task = progress_ctx.add_task(
+                f"{first_a} vs {first_b}", total=total_games, live=""
+            )
+            _run_matchups()
+    else:
+        _run_matchups()
     try:
         from ui import cli_output
 
@@ -903,8 +994,7 @@ def main(argv=None):
     argv defaults to sys.argv[1:]; the root sba.py shim forwards its own
     argv, so `python sba.py ...` and `python src/session/SBA.py ...` are the same
     surface: --tui / --bench / --build-tables / --self-test /
-    --train-az / --eval-az / --bench-tui / --train-tui, default = the
-    PySide6 desktop app.
+    --train-az / --eval-az, default = the PySide6 desktop app.
     """
     args = list(sys.argv[1:] if argv is None else argv)
     _configure_logging("--debug" in args)
@@ -935,17 +1025,18 @@ def main(argv=None):
 
         sys.exit(alphazero.main(["eval"] + [a for a in args if a != "--eval-az"]))
     if "--tui" in args:
-        from ui import tui
+        from az import rustselfplay
 
-        sys.exit(tui.main())
-    if "--bench-tui" in args:
-        from ui import tui_tools
-
-        sys.exit(tui_tools.run_bench(args))
-    if "--train-tui" in args:
-        from ui import tui_tools
-
-        sys.exit(tui_tools.run_train(args))
+        exe = rustselfplay.find_exe(name="sba_tui", root=ROOT)
+        if exe is None:
+            print(
+                "Native Rust TUI (sba_tui) is not built.\n"
+                "Build it with: python dev.py build  (or: cargo build --release -p sba-tui)",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        forwarded = [a for a in args if a != "--tui"]
+        sys.exit(subprocess.run([exe, *forwarded], cwd=ROOT).returncode)
     if "--bench" in args:
         game_type = "normal" if "--normal" in args else "ultimate"
         # Ultimate needs both libraries before the first position exists. On
@@ -954,7 +1045,7 @@ def main(argv=None):
         # surfaces as the usual clear RuntimeError on the first move.
         if game_type == "ultimate" and (not rustbridge.available() or not native.available()):
             print(native_report()["text"], file=sys.stderr)
-            return 2
+            sys.exit(2)
         sys.exit(
             bench(
                 games=_flag_value("--games", 20, args),
@@ -963,14 +1054,19 @@ def main(argv=None):
                 ai_a=_flag_arg("--ai-a", args),
                 ai_b=_flag_arg("--ai-b", args),
                 depth=_flag_value("--depth", 4, args),
+                seed=_flag_value("--seed", 12345, args),
             )
         )
     # When session/SBA.py is the entry script it is '__main__'; register it
-    # under the canonical package name so ui/qtui.py / ui/tui.py reuse this
+    # under the canonical package name so ui/qtui.py reuses this
     # module instead of importing a second copy.
     sys.modules.setdefault("session.SBA", sys.modules["__main__"])
     # Default entry (also explicit via --qt): PySide6 desktop app.
-    from ui import qtui
+    try:
+        from ui import qtui
+    except ImportError as exc:
+        print(exc)
+        sys.exit(1)
 
     qtui.main(args)
 

@@ -96,7 +96,7 @@ fn sample_move_from_target(counts: &[(i32, f32)], target: &[f32], rng: &mut dyn 
     let mut picked = counts.len() - 1;
     for (j, (k, _)) in counts.iter().enumerate() {
         acc += target[*k as usize] as f64;
-        if r <= acc {
+        if r < acc {
             picked = j;
             break;
         }
@@ -346,6 +346,7 @@ mod tests {
             c_puct: 1.5,
             dirichlet_eps: 0.0,
             batch_size: 1, // serial mode
+            fpu_reduction: crate::wave::DEFAULT_FPU_REDUCTION,
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
         // We need replies popped in LIFO order; push them reversed.
@@ -373,6 +374,7 @@ mod tests {
                 c_puct: 1.5,
                 dirichlet_eps: 0.0,
                 batch_size: 1, // serial mode: the adapted determinism pin
+                fpu_reduction: crate::wave::DEFAULT_FPU_REDUCTION,
             };
             let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
             play_game(SbaGame::fresh(), &mut e, &limits, 1.0, &mut rng)

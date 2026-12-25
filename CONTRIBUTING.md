@@ -49,14 +49,14 @@ Run all pre-commit gates in order (stopping at the first failure):
 python dev.py check
 ```
 
-This runs `lint`, `format`, `fmt`, `mypy`, `cgate`, `clippy`, `clippy-core`,
-`test-rust`, `test`, and `self-test` sequentially (see
-[`docs/development.md`](docs/development.md) to run individual tasks or forward
-extra flags).
+This runs `lint`, `format`, `fmt`, `mypy`, `cgate`, `report`, `clippy`,
+`clippy-core`, `clippy-tui`, `test-rust`, `test`, and `self-test` sequentially
+(see [`docs/development.md`](docs/development.md) to run individual tasks or
+forward extra flags).
 
 **CPU-only / headless environments:**
 
-- `clippy-core` checks the default `wgpu` + native Vulkan features at compile
+- `clippy-core` checks the default native Vulkan feature (`vulkan`) at compile
   time and needs no GPU device.
 - `test-rust` already passes `--no-default-features --features cpu` to
   `sba-core`, so Cargo tests run on CPU without Vulkan/DX12.
@@ -70,8 +70,8 @@ extra flags).
   ```
 
   When those binaries are absent, `pytest` skips the exe-dependent tests; if
-  they were built with the default `wgpu` backend (via `python dev.py build`),
-  executing them requires a working GPU runtime.
+  they were built with the default native Vulkan backend (via `python dev.py build`),
+  executing them requires a working Vulkan driver.
 
 CI runs these checks across Linux and Windows, along with `pip-audit` and
 `pytest --cov` (65% minimum floor in [`pyproject.toml`](pyproject.toml)).
@@ -82,7 +82,7 @@ This repository uses a split license recorded in [`NOTICE`](NOTICE):
 
 - **Code and engineering records** (`src/`, `tests/`, C and Rust crates, root
   build/CI scripts, `docs/decisions.md`, `docs/development.md`, `CONTRIBUTING.md`,
-  `docs/releases/*.md`, `docs/rocm-wsl2.md`): **GPL-3.0-or-later**
+  `docs/releases/*.md`): **GPL-3.0-or-later**
   ([`LICENSE`](LICENSE)).
 - **Authored documents and artwork** (`docs/AlphaZero_UTTT_Technical_Report.html`,
   `docs/tutorial-zh*.md`, `static/backgrounds/*.svg`): **CC BY-NC 4.0**
