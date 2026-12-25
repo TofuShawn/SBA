@@ -246,7 +246,8 @@ def test_settings_inference_card_shows_engine_then_live_measurement(_vulkan_ui):
     page = qt_pages.SettingsPage()
     assert _VULKAN_LABEL in page.nn_engine_label.text()
     assert page.nn_bench_btn.isEnabled()
-    assert "not yet" in page.nn_measured_label.text()
+    measured_init = page.nn_measured_label.text()
+    assert "not yet" in measured_init or "尚未量測" in measured_init or "尚未量测" in measured_init
 
     page._on_nn_bench_done(
         {"priors_ms": 0.5, "search_ms": 10.68, "sims": 800, "priors_runs": 15, "search_runs": 3}
@@ -497,7 +498,8 @@ def test_lab_page_apply_telemetry_fills_stats_ops_and_stack(monkeypatch):
     assert min(b.fraction() for b in page._op_bars) < 0.02
     # the stack card picks up the live dispatch count
     assert "6 dispatches / forward" in page._stack_rows[2][1].text()
-    assert "measured" in page.status_lbl.text()
+    st_lbl = page.status_lbl.text()
+    assert "measured" in st_lbl or "量測於" in st_lbl or "量测于" in st_lbl
 
 
 def test_lab_page_unavailable_worker_disables_profile(monkeypatch):

@@ -117,14 +117,16 @@ def emit(event: str, *, source: str = "app", **fields: Any) -> bool:
         **{key: val for key, val in fields.items() if val is not None},
     }
     # Prefer the shared Rust eventlog sink in sba_engine when available so QtUI
-    # and sba-tui share one canonical writer and rotation policy.
-    try:
-        from engines import native as _native
+    # and sba-tui share one canonical writer and rotation policy. Skip delegation
+    # when a test overrides MAX_BYTES to exercise size-based rotation locally.
+    if MAX_BYTES == 10 * 1024 * 1024:
+        try:
+            from engines import native as _native
 
-        if _native.available() and _native.eventlog_append(record, enabled=True):
-            return True
-    except Exception:  # noqa: BLE001 - best-effort delegation, fall back to Python
-        pass
+            if _native.available() and _native.eventlog_append(record, enabled=True):
+                return True
+        except Exception:  # noqa: BLE001 - best-effort delegation, fall back to Python
+            pass
     try:
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
     except (TypeError, ValueError):

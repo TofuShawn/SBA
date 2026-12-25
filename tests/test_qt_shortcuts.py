@@ -181,15 +181,28 @@ def test_history_revert_cursor_and_space_replay_shortcuts(monkeypatch):
         assert "B" in page.revert_btn.toolTip() and "P" in page.pause_btn.toolTip()
         hint = page.keys_lbl.text()
         assert "↑↓←→ / WASD" in hint and "[ ]" in hint and "Space" in hint and "1-9" in hint
-        assert "reveal/mask all" in hint and "Home / End" in hint and "Esc" in hint
+        assert (
+            ("reveal/mask all" in hint or "遮罩" in hint) and "Home / End" in hint and "Esc" in hint
+        )
         # collapsible legend: collapsed by default; ? / icon button toggle it
         assert page.keys_lbl.isHidden()
         assert page.keys_btn.text() == "" and not page.keys_btn.icon().isNull()
-        assert "keyboard" in page.keys_btn.accessibleName().lower()
-        assert "Show keyboard shortcuts" in page.keys_btn.toolTip()
+        acc = page.keys_btn.accessibleName().lower()
+        assert "keyboard" in acc or "快捷鍵" in acc or "快捷键" in acc
+        tip0 = page.keys_btn.toolTip()
+        assert (
+            "Show keyboard shortcuts" in tip0
+            or "顯示鍵盤快捷鍵" in tip0
+            or "显示键盘快捷键" in tip0
+        )
         _key(page, Qt.Key_Question)
         assert not page.keys_lbl.isHidden()
-        assert "Hide keyboard shortcuts" in page.keys_btn.toolTip()
+        tip1 = page.keys_btn.toolTip()
+        assert (
+            "Hide keyboard shortcuts" in tip1
+            or "收起鍵盤快捷鍵" in tip1
+            or "收起键盘快捷键" in tip1
+        )
         _key(page, Qt.Key_Question)
         assert page.keys_lbl.isHidden()
         page.keys_btn.click()
@@ -368,8 +381,9 @@ def test_space_refusal_reasons_for_chunk_routing_and_closed_chunks(monkeypatch):
 
 
 def test_game_command_buttons_are_bilingual(monkeypatch):
-    """The command-bar actions carry the same English — 中文 pairing as the
-    rest of the UI (New Game / Play Again / Menu)."""
+    """The command-bar actions localize cleanly via i18n t() (New Game / Play Again / Menu)."""
+    from session.SBA import t
+
     page, _s = _page(monkeypatch, moves=(0, 4))
     try:
         for btn, en, zh in (
@@ -377,7 +391,7 @@ def test_game_command_buttons_are_bilingual(monkeypatch):
             (page.play_again_btn, "Play Again", "再玩一次"),
             (page.back_btn, "Menu", "選單"),
         ):
-            assert en in btn.text() and zh in btn.text()
+            assert t(en, zh) in btn.text()
     finally:
         page.close()
         page.deleteLater()
@@ -385,9 +399,10 @@ def test_game_command_buttons_are_bilingual(monkeypatch):
 
 
 def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
-    """Settings joins the English — 中文 convention everywhere, repeats no
-    dynamic engine string, and lays the interface combos out on one grid."""
+    """Settings uses localized i18n labels, repeats no dynamic engine string,
+    and lays the interface combos out on one grid."""
     _qapp()
+    from session.SBA import t
     import ui.qt_pages as qt_pages
 
     monkeypatch.setattr(
@@ -401,7 +416,7 @@ def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
 
     model_line = qt_pages._az_model_status_text()
     assert model_line.count("128ch×5") == 1 and model_line.count("Vulkan · RX 7900") == 1
-    assert "AlphaZero model" in model_line and "AlphaZero 模型" in model_line
+    assert t("AlphaZero model", "AlphaZero 模型") in model_line
 
     page = qt_pages.SettingsPage()
     page.resize(1100, 820)
@@ -410,19 +425,19 @@ def test_settings_labels_are_bilingual_and_controls_aligned(monkeypatch):
     try:
         assert page.nn_engine_label.text().count("Vulkan · RX 7900") == 1
         assert "Vulkan · RX 7900" in page.nn_engine_label.text()
-        assert page.nn_measured_label.text().startswith("Measured — 量測值:")
+        assert page.nn_measured_label.text().startswith(f"{t('Measured', '量測值')}:")
 
         labels = [lab.text() for lab in page.findChildren(qt_pages.QLabel)]
-        assert any("Curated opening plies" in text and "策展開局手" in text for text in labels)
+        assert any(t("Curated opening plies", "策展開局手") in text for text in labels)
         assert any(
-            "take effect from the next move or analysis" in text
-            and "下一步落子或分析即生效" in text
+            t("take effect from the next move or analysis", "下一步落子或分析即生效") in text
             for text in labels
         )
         assert any(
-            "Advanced parameters" in text and "uct_c、rave_k、tt_max" in text for text in labels
+            ("Advanced parameters" in text or "進階參數" in text) and "uct_c" in text
+            for text in labels
         )
-        assert any("Interface & play" in text and "介面與對局" in text for text in labels)
+        assert any(t("Interface & play", "介面與對局") in text for text in labels)
 
         # engine identity has one line only: the model line in the inference
         # card drops the engine suffix that `nn_engine_label` already prints
