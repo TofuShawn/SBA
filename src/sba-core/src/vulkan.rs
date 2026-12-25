@@ -33,6 +33,7 @@ const VAL_FC_SPV: &[u8] = include_bytes!("../shaders/val_fc.spv");
 const CONV_SPLIT_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_splitk.spv");
 const CONV_REDUCE_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_reduce.spv");
 const CONV_COOP_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop.spv");
+const CONV_COOP_W32_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop_w32.spv");
 const CONV_IN_F16_SPV: &[u8] = include_bytes!("../shaders/conv_in_c4_to_c128_f16.spv");
 const HEAD_DUAL_F16_SPV: &[u8] = include_bytes!("../shaders/head_dual_c128_f16.spv");
 
@@ -641,9 +642,12 @@ impl VulkanNet {
         // without them silently keeps the fp32 conv kernels.
         // SBA_VK_FP32_CONV=1 forces the exact fp32 conv kernels (A/B and
         // parity checks against the reference without rebuilding).
-        let coopmat = plan.channels == 128
-            && std::env::var_os("SBA_VK_FP32_CONV").is_none()
-            && detect_coopmat(&entry, instance, physical_device);
+        let coopmat_sg = if plan.channels == 128 && std::env::var_os("SBA_VK_FP32_CONV").is_none() {
+            detect_coopmat(&entry, instance, physical_device)
+        } else {
+            None
+        };
+        let coopmat = coopmat_sg.is_some();
         let mut f16_features = vk::PhysicalDeviceShaderFloat16Int8Features::default();
         let mut storage16_features = vk::PhysicalDevice16BitStorageFeatures::default();
         let mut cm_features = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
@@ -851,15 +855,19 @@ impl VulkanNet {
         } else {
             (None, None)
         };
-        const CONV_COOP_SHMEM: u32 = 22_016;
+        let (coop_spv, conv_coop_shmem) = if coopmat_sg == Some(32) {
+            (CONV_COOP_W32_SPV, 24_064u32)
+        } else {
+            (CONV_COOP_SPV, 22_016u32)
+        };
         const HEAD_DUAL_SHMEM: u32 = 16_384;
         let (conv_coop_plain, conv_coop_res, conv_in_f16, head_dual_f16) =
-            if fast && coopmat && max_shmem >= CONV_COOP_SHMEM && max_shmem >= HEAD_DUAL_SHMEM {
+            if fast && coopmat && max_shmem >= conv_coop_shmem && max_shmem >= HEAD_DUAL_SHMEM {
                 let p_plain =
-                    create_pipeline_spec(device, layout, pipeline_cache, CONV_COOP_SPV, &[1, 0])?;
+                    create_pipeline_spec(device, layout, pipeline_cache, coop_spv, &[1, 0])?;
                 guard.pipelines.push(p_plain);
                 let p_res =
-                    create_pipeline_spec(device, layout, pipeline_cache, CONV_COOP_SPV, &[1, 1])?;
+                    create_pipeline_spec(device, layout, pipeline_cache, coop_spv, &[1, 1])?;
                 guard.pipelines.push(p_res);
                 let p_in = create_pipeline(device, layout, pipeline_cache, CONV_IN_F16_SPV)?;
                 guard.pipelines.push(p_in);
@@ -2175,18 +2183,19 @@ unsafe fn destroy_buffer(device: &ash::Device, b: &GpuBuffer) {
     }
 }
 
-/// True when the cooperative-matrix conv path can run on `pd`: the
-/// VK_KHR_cooperative_matrix + VK_KHR_shader_float16_int8 extensions are
-/// advertised, the 16-bit storage / f16 / cooperative-matrix features exist,
-/// the subgroup size is 64 (one RDNA wave = one subgroup, as the shader
-/// assumes) and a 16x16x16 f16*f16->f32 subgroup-scoped shape is supported.
+/// Returns `Some(subgroup_size)` when the cooperative-matrix conv path can run
+/// on `pd`: the VK_KHR_cooperative_matrix + VK_KHR_shader_float16_int8
+/// extensions are advertised, the 16-bit storage / f16 / cooperative-matrix
+/// features exist, the subgroup size is 32 (NVIDIA warp32 / Intel / Apple) or
+/// 64 (AMD RDNA wave64) and a 16x16x16 f16*f16->f32 subgroup-scoped shape is
+/// supported.
 unsafe fn detect_coopmat(
     entry: &ash::Entry,
     instance: &ash::Instance,
     pd: vk::PhysicalDevice,
-) -> bool {
+) -> Option<u32> {
     let Ok(exts) = instance.enumerate_device_extension_properties(pd) else {
-        return false;
+        return None;
     };
     let (mut has_cm, mut has_f16) = (false, false);
     for e in &exts {
@@ -2195,13 +2204,13 @@ unsafe fn detect_coopmat(
         has_f16 |= n == "VK_KHR_shader_float16_int8";
     }
     if !has_cm || !has_f16 {
-        return false;
+        return None;
     }
     let mut sub = vk::PhysicalDeviceSubgroupProperties::default();
     let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut sub);
     instance.get_physical_device_properties2(pd, &mut p2);
-    if sub.subgroup_size != 64 {
-        return false;
+    if sub.subgroup_size != 32 && sub.subgroup_size != 64 {
+        return None;
     }
     let mut f16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
     let mut s16 = vk::PhysicalDevice16BitStorageFeatures::default();
@@ -2213,13 +2222,13 @@ unsafe fn detect_coopmat(
     instance.get_physical_device_features2(pd, &mut f2);
     if f16.shader_float16 == 0 || s16.storage_buffer16_bit_access == 0 || cm.cooperative_matrix == 0
     {
-        return false;
+        return None;
     }
     let loader = ash::khr::cooperative_matrix::Instance::new(entry, instance);
     let Ok(props) = loader.get_physical_device_cooperative_matrix_properties(pd) else {
-        return false;
+        return None;
     };
-    props.iter().any(|p| {
+    let ok = props.iter().any(|p| {
         p.m_size == 16
             && p.n_size == 16
             && p.k_size == 16
@@ -2228,7 +2237,8 @@ unsafe fn detect_coopmat(
             && p.c_type == vk::ComponentTypeKHR::FLOAT32
             && p.result_type == vk::ComponentTypeKHR::FLOAT32
             && p.scope == vk::ScopeKHR::SUBGROUP
-    })
+    });
+    ok.then_some(sub.subgroup_size)
 }
 
 fn pipeline_cache_dir() -> std::path::PathBuf {

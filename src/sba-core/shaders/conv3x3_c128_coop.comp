@@ -71,7 +71,11 @@ layout(push_constant) uniform Params {
 
 shared float16_t sA[2][A_BUF];
 shared float16_t sB[2][B_BUF];
-shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup
+#ifdef WAVE32
+shared float sC[4][256]; // epilogue scratch, one 16x16 f32 tile per subgroup (4x wave32)
+#else
+shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup (2x wave64)
+#endif
 
 #define LOAD_A(KB, R0, R1, R2, R3)                                         \
     {                                                                      \
@@ -112,6 +116,20 @@ shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup
         sA[(BUF)][a_s + 15u] = (R3).w;             \
     }
 
+#ifdef WAVE32
+#define WMMA_STEP(BUF, A_OFF, B_OFF)                                                     \
+    {                                                                                    \
+        coopMatLoad(ma0, sA[(BUF)], (A_OFF), A_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb0, sB[(BUF)], (B_OFF) + 0u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb1, sB[(BUF)], (B_OFF) + 16u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb2, sB[(BUF)], (B_OFF) + 32u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb3, sB[(BUF)], (B_OFF) + 48u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        c00 = coopMatMulAdd(ma0, mb0, c00);                                              \
+        c01 = coopMatMulAdd(ma0, mb1, c01);                                              \
+        c02 = coopMatMulAdd(ma0, mb2, c02);                                              \
+        c03 = coopMatMulAdd(ma0, mb3, c03);                                              \
+    }
+#else
 #define WMMA_STEP(BUF, A_OFF, B_OFF)                                                     \
     {                                                                                    \
         coopMatLoad(ma0, sA[(BUF)], (A_OFF), A_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
@@ -129,11 +147,17 @@ shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup
         c12 = coopMatMulAdd(ma1, mb2, c12);                                              \
         c13 = coopMatMulAdd(ma1, mb3, c13);                                              \
     }
+#endif
 
 void main() {
     uint tid = gl_LocalInvocationIndex;
+#ifdef WAVE32
+    uint sg = tid >> 5; // subgroup 0..3 (wave32)
+    uint lane = tid & 31u;
+#else
     uint sg = tid >> 6; // subgroup 0/1 (wave64)
     uint lane = tid & 63u;
+#endif
     uint wg_m = gl_WorkGroupID.x * M_TILE;
     uint gy = gl_WorkGroupID.y; // 0 => ch 0..63, 1 => ch 64..127
 
@@ -174,11 +198,15 @@ void main() {
     barrier();
 
     MatC c00 = MatC(0.0), c01 = MatC(0.0), c02 = MatC(0.0), c03 = MatC(0.0);
+#ifndef WAVE32
     MatC c10 = MatC(0.0), c11 = MatC(0.0), c12 = MatC(0.0), c13 = MatC(0.0);
-
     MatA ma0, ma1;
-    MatB mb0, mb1, mb2, mb3;
     uint a_off = sg * (32u * A_STRIDE);
+#else
+    MatA ma0;
+    uint a_off = sg * (16u * A_STRIDE);
+#endif
+    MatB mb0, mb1, mb2, mb3;
 
     for (uint kb = 0u; kb < K_STEPS; ++kb) {
         uint buf = kb & 1u;
@@ -214,11 +242,38 @@ void main() {
         barrier();
     }
 
-    // Epilogue: 8 tiles (half of the N_TILE=128 version) via per-subgroup sC.
+    // Epilogue via per-subgroup sC.
     uint e_row = lane >> 2;
     uint e_colv = lane & 3u;
     uint wb4 = pc.p1 >> 2;
     uint gy_cv = gy * 16u;
+#ifdef WAVE32
+#define EPI(ACC, COLB)                                                                  \
+    {                                                                                   \
+        coopMatStore(ACC, sC[sg], 0u, 16, gl_CooperativeMatrixLayoutRowMajor);          \
+        subgroupMemoryBarrierShared();                                                  \
+        subgroupBarrier();                                                              \
+        uint e_cv = gy_cv + (COLB) * 4u + e_colv;                                       \
+        vec4 bias_v = w4[wb4 + e_cv];                                                   \
+        for (uint r = 0u; r < 2u; ++r) {                                                \
+            uint row = e_row + r * 8u;                                                  \
+            uint e_mg = wg_m + sg * 16u + row;                                          \
+            if (e_mg < pc.p2) {                                                         \
+                uint e_idx = row * 4u + e_colv;                                         \
+                vec4 v = vec4(sC[sg][e_idx * 4u + 0u], sC[sg][e_idx * 4u + 1u],         \
+                              sC[sg][e_idx * 4u + 2u], sC[sg][e_idx * 4u + 3u]);        \
+                v += bias_v;                                                            \
+                uint gidx = e_mg * 32u + e_cv;                                          \
+                if (SPEC_RESIDUAL) v += vec4(res_h4[gidx]);                             \
+                if (SPEC_RELU) v = max(v, vec4(0.0));                                   \
+                dst_h4[gidx] = f16vec4(v);                                              \
+            }                                                                           \
+        }                                                                               \
+        subgroupMemoryBarrierShared();                                                  \
+        subgroupBarrier();                                                              \
+    }
+    EPI(c00, 0u) EPI(c01, 1u) EPI(c02, 2u) EPI(c03, 3u)
+#else
 #define EPI(ACC, ROWB, COLB)                                                    \
     {                                                                           \
         coopMatStore(ACC, sC[sg], 0u, 16, gl_CooperativeMatrixLayoutRowMajor);  \
@@ -241,4 +296,5 @@ void main() {
     }
     EPI(c00, 0u, 0u) EPI(c01, 0u, 1u) EPI(c02, 0u, 2u) EPI(c03, 0u, 3u)
     EPI(c10, 1u, 0u) EPI(c11, 1u, 1u) EPI(c12, 1u, 2u) EPI(c13, 1u, 3u)
+#endif
 }
