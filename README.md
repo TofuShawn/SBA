@@ -109,7 +109,7 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 | [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html) | Native Vulkan compute backend & Cooperative Matrix deep dive |
 | [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html) | AlphaZero UTTT training recipe, ablations & equal-budget evaluation |
 | [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) / [`docs/tutorial-zh.md`](docs/tutorial-zh.md) | From-zero codebase walkthrough (Traditional / Simplified Chinese) |
-| [`docs/decisions.md`](docs/decisions.md) | Engineering decision log (`D1`–`D98+`) |
+| [`docs/decisions.md`](docs/decisions.md) | Engineering decision log (`D1`–`D106`) |
 | [`docs/development.md`](docs/development.md) & [`CONTRIBUTING.md`](CONTRIBUTING.md) | `dev.py` task runner, branch model, CI gates, and PR guidelines |
 
 ---
@@ -119,23 +119,27 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 - [Qt for Python (PySide6)](https://github.com/qtproject/pyside-pyside-setup) — Desktop UI framework
 - [Ratatui](https://github.com/ratatui/ratatui) + [Crossterm](https://github.com/crossterm-rs/crossterm) — Zero-Python native Rust terminal UI
 - [ash](https://github.com/ash-rs/ash) — Rust Vulkan bindings powering the native AlphaZero compute backend
+- [Khronos Vulkan & `VK_KHR_cooperative_matrix`](https://registry.khronos.org/vulkan/specs/latest/man/html/VK_KHR_cooperative_matrix.html) + [glslang](https://github.com/KhronosGroup/glslang) — Vulkan 1.3 compute specification, cross-vendor FP16 cooperative matrix extension (`wave64` / `wave32`), and GLSL-to-SPIR-V shader compilation
 - [Rich](https://github.com/Textualize/rich) — CLI progress bars, tables, and gauges
 - [PyTorch](https://github.com/pytorch/pytorch) & [NumPy](https://github.com/numpy/numpy) — Optional AlphaZero training & evaluation
 - [safetensors](https://github.com/huggingface/safetensors) — Cross-language weights & self-play record format
 - [burn](https://github.com/tracel-ai/burn) — Optional `cpu` / `wgpu` / `train` backend for `sba-core`
 - Supporting Rust crates: [clap](https://github.com/clap-rs/clap), [rand / rand_distr](https://github.com/rust-random/rand), [serde / serde_json](https://github.com/serde-rs/json), [toml](https://github.com/toml-rs/toml), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
+- Dev, QA & report build tooling: [pytest](https://github.com/pytest-dev/pytest), [Ruff](https://github.com/astral-sh/ruff), [mypy](https://github.com/python/mypy), [pip-audit](https://github.com/pypa/pip-audit), [highlight.js](https://github.com/highlightjs/highlight.js), [MathJax 3](https://github.com/mathjax/MathJax), [fonttools](https://github.com/fonttools/fonttools), [pypdf](https://github.com/py-pdf/pypdf)
 
 ### Algorithm sources
 
 The engines reimplement these published methods:
 
-- [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018: neural-guided MCTS with policy and value heads, trained by self-play
+- [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018 & [ResNet](https://arxiv.org/abs/1512.03385) — He et al., CVPR 2016: residual dual-head network (`AZNet`) with neural-guided PUCT MCTS trained by self-play
 - [MCTS](https://link.springer.com/chapter/10.1007/978-3-540-75538-8_7) — Coulom 2006: Monte-Carlo tree search with efficient selectivity and backup operators
 - [UCT](https://link.springer.com/chapter/10.1007/11871842_29) — Kocsis & Szepesvári 2006: UCB1-based tree policy
-- [RAVE](https://doi.org/10.1145/1273496.1273531) — Gelly & Silver 2007, ICML: all-moves-as-first statistics inside UCT
+- [RAVE](https://doi.org/10.1145/1273496.1273531) — Gelly & Silver 2007, ICML: all-moves-as-first (AMAF) statistics inside UCT
 - [GRAVE](https://www.ijcai.org/proceedings/2015/0112.pdf) — Cazenave 2015, IJCAI: AMAF statistics shared through reference nodes
-- [Descent / UBFM](https://arxiv.org/abs/2008.01188) — Cohen-Solal 2020: best-first minimax search variants
-- [Alpha-beta pruning](https://doi.org/10.1016/0004-3702(75)90019-3) — Knuth & Moore 1975: minimax search backbone
+- [MCPS](https://arxiv.org/abs/2510.06381) — Cazenave 2025: Monte Carlo Permutation Search combining MC, GRAVE AMAF, and cyclic permutation priors
+- [Implicit Minimax Backups](https://arxiv.org/abs/1406.0486) — Lanctot et al., IEEE CIG 2014 ([DOI](https://doi.org/10.1109/CIG.2014.6932903)) & [MCTS-Solver](https://link.springer.com/chapter/10.1007/978-3-540-87608-3_3) — Winands, Björnsson & Saito 2008: heuristic minimax backups and exact proof propagation (`MCTS+Hybrid`)
+- [Descent & UBFM](https://arxiv.org/abs/2008.01188) — Cohen-Solal 2020 / Cohen-Solal & Cazenave 2023: Unbounded Best-First Minimax and Descent search
+- [Minimax](https://doi.org/10.1080/14786445008521796) — Claude E. Shannon 1950 & [Alpha-Beta Pruning](https://doi.org/10.1016/0004-3702%2875%2990019-3) — Knuth & Moore 1975: negamax alpha-beta backbone, extended in `Minimax Pro` with Zobrist hashing (Zobrist 1970), iterative deepening, killer moves, aspiration windows, and Late Move Reductions (LMR)
 
 ---
 

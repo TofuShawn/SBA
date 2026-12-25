@@ -6,7 +6,7 @@
  *
  * Combines three proven MCTS enhancements in a single C11 bitboard engine:
  *   1. GRAVE (Cazenave 2015) ancestor AMAF priors for fast value generalization.
- *   2. Implicit Minimax Backups (Lanctot et al., AAAI 2014): each node stores
+ *   2. Implicit Minimax Backups (Lanctot et al., IEEE CIG 2014): each node stores
  *      a negamax-backed heuristic value initialized from SBA's bitboard static
  *      evaluator + 3x3 micro tablebase (`sba_eval_ultt_bb`), blended with the
  *      empirical GRAVE value during selection (alpha = 0.25).

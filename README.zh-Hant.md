@@ -109,7 +109,7 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 | [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html) | 原生 Vulkan 計算後端與 Cooperative Matrix 深度技術報告 |
 | [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html) | AlphaZero 終極井字棋訓練配方、消融實驗與同預算評估 |
 | [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) / [`docs/tutorial-zh.md`](docs/tutorial-zh.md) | 從零上手原始碼導讀（繁體／簡體中文） |
-| [`docs/decisions.md`](docs/decisions.md) | 工程決策日誌（`D1`–`D98+`） |
+| [`docs/decisions.md`](docs/decisions.md) | 工程決策日誌（`D1`–`D106`） |
 | [`docs/development.md`](docs/development.md) & [`CONTRIBUTING.md`](CONTRIBUTING.md) | `dev.py` 任務入口、分支模型、CI 閘門與貢獻規範 |
 
 ---
@@ -119,21 +119,25 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 - [Qt for Python (PySide6)](https://github.com/qtproject/pyside-pyside-setup) — 桌面版 UI 框架
 - [Ratatui](https://github.com/ratatui/ratatui) + [Crossterm](https://github.com/crossterm-rs/crossterm) — 零 Python 原生 Rust 終端機 UI
 - [ash](https://github.com/ash-rs/ash) — 驅動原生 Vulkan AlphaZero 計算後端的 Rust 綁定
+- [Khronos Vulkan 與 `VK_KHR_cooperative_matrix`](https://registry.khronos.org/vulkan/specs/latest/man/html/VK_KHR_cooperative_matrix.html) + [glslang](https://github.com/KhronosGroup/glslang) — Vulkan 1.3 計算規範、跨廠商 FP16 Cooperative Matrix 擴充（`wave64` / `wave32`）與 GLSL→SPIR-V 著色器編譯器
 - [Rich](https://github.com/Textualize/rich) — CLI 即時進度條、表格與量測儀表
 - [PyTorch](https://github.com/pytorch/pytorch) & [NumPy](https://github.com/numpy/numpy) — 選用 AlphaZero 訓練與評估
 - [safetensors](https://github.com/huggingface/safetensors) — 跨語言權重與自對弈記錄格式
 - [burn](https://github.com/tracel-ai/burn) — `sba-core` 選用的 `cpu` / `wgpu` / `train` 後端
 - 基礎 Rust crates：[clap](https://github.com/clap-rs/clap)、[rand / rand_distr](https://github.com/rust-random/rand)、[serde / serde_json](https://github.com/serde-rs/json)、[toml](https://github.com/toml-rs/toml)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
+- 開發、測試與報告建置工具：[pytest](https://github.com/pytest-dev/pytest)、[Ruff](https://github.com/astral-sh/ruff)、[mypy](https://github.com/python/mypy)、[pip-audit](https://github.com/pypa/pip-audit)、[highlight.js](https://github.com/highlightjs/highlight.js)、[MathJax 3](https://github.com/mathjax/MathJax)、[fonttools](https://github.com/fonttools/fonttools)、[pypdf](https://github.com/py-pdf/pypdf)
 
 ### 演算法論文來源
 
-- [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018：雙頭神經網路引導 MCTS 與自對弈訓練
+- [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018 & [ResNet](https://arxiv.org/abs/1512.03385) — He et al., CVPR 2016：殘差雙頭網路（`AZNet`）引導 PUCT MCTS 與自對弈訓練
 - [MCTS](https://link.springer.com/chapter/10.1007/978-3-540-75538-8_7) — Coulom 2006：蒙地卡羅樹搜尋
 - [UCT](https://link.springer.com/chapter/10.1007/11871842_29) — Kocsis & Szepesvári 2006：基於 UCB1 的樹選擇策略
 - [RAVE](https://doi.org/10.1145/1273496.1273531) — Gelly & Silver 2007, ICML：AMAF 統計量加速 UCT
 - [GRAVE](https://www.ijcai.org/proceedings/2015/0112.pdf) — Cazenave 2015, IJCAI：參考節點共享 AMAF 統計
-- [Descent / UBFM](https://arxiv.org/abs/2008.01188) — Cohen-Solal 2020：最佳優先極小化極大搜尋變體
-- [Alpha-beta pruning](https://doi.org/10.1016/0004-3702(75)90019-3) — Knuth & Moore 1975：Minimax 剪枝骨幹
+- [MCPS](https://arxiv.org/abs/2510.06381) — Cazenave 2025：Monte Carlo Permutation Search（結合 MC、GRAVE AMAF 與滑動置換先驗）
+- [Implicit Minimax Backups](https://arxiv.org/abs/1406.0486) — Lanctot et al., IEEE CIG 2014（[DOI](https://doi.org/10.1109/CIG.2014.6932903)）& [MCTS-Solver](https://link.springer.com/chapter/10.1007/978-3-540-87608-3_3) — Winands, Björnsson & Saito 2008：隱式極小化極大回傳與精確勝負證明（`MCTS+Hybrid`）
+- [Descent & UBFM](https://arxiv.org/abs/2008.01188) — Cohen-Solal 2020 / Cohen-Solal & Cazenave 2023：無界最佳優先極小化極大與 Descent 搜尋
+- [Minimax](https://doi.org/10.1080/14786445008521796) — Claude E. Shannon 1950 & [Alpha-Beta 剪枝](https://doi.org/10.1016/0004-3702%2875%2990019-3) — Knuth & Moore 1975：Negamax Alpha-Beta 骨幹；`Minimax Pro` 並整合 Zobrist 雜湊置換表（Zobrist 1970）、疊代加深、殺手棋啟發、期望視窗與 Late Move Reductions（LMR）
 
 ---
 
