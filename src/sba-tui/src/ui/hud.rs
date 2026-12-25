@@ -36,7 +36,6 @@ pub struct SidebarHitboxes {
     pub history_rows: Vec<(Rect, usize)>,
     pub cvc_speed_minus: Option<Rect>,
     pub cvc_speed_plus: Option<Rect>,
-    pub cvc_auto_toggle: Option<Rect>,
 }
 
 fn display_width(s: &str) -> u16 {
@@ -330,7 +329,7 @@ pub fn draw_sidebar(
     let is_ult = matches!(app.current_snapshot(), GameSnapshot::Ultimate(_));
     let info_h = if is_ult { 7 } else { 6 };
     let assist_h = if app.assistant_enabled { 11 } else { 3 };
-    let cvc_h = if is_cvc { 5 } else { 0 };
+    let cvc_h = if is_cvc { 3 } else { 0 };
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -640,8 +639,8 @@ pub fn draw_sidebar(
     frame.render_widget(Paragraph::new(hist_lines), hist_inner);
 
     // ---- Card 4: CvC Controls (only in CvC mode) ------------------------
-    let (mut cvc_speed_minus, mut cvc_speed_plus, mut cvc_auto_toggle) = (None, None, None);
-    if is_cvc && chunks[3].height >= 4 {
+    let (mut cvc_speed_minus, mut cvc_speed_plus) = (None, None);
+    if is_cvc && chunks[3].height >= 3 {
         let cvc_block = pal.panel_block(tr(app.lang, "game.cvc_title"), false);
         let cvc_inner = cvc_block.inner(chunks[3]);
         frame.render_widget(cvc_block, chunks[3]);
@@ -697,25 +696,6 @@ pub fn draw_sidebar(
         );
         cvc_speed_minus = Some(speed_cols[1]);
         cvc_speed_plus = Some(speed_cols[3]);
-
-        let auto_row = Rect::new(cvc_inner.x, cvc_inner.y + 1, cvc_inner.width, 1);
-        let auto_lbl = if app.cvc_auto { "[ ON  ]" } else { "[ OFF ]" };
-        let auto_st = if app.cvc_auto {
-            Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(pal.muted)
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!("{}  ", tr(app.lang, "menu.cvc_auto")),
-                    Style::default().fg(pal.muted),
-                ),
-                Span::styled(auto_lbl, auto_st),
-            ])),
-            auto_row,
-        );
-        cvc_auto_toggle = Some(auto_row);
     }
 
     SidebarHitboxes {
@@ -725,7 +705,6 @@ pub fn draw_sidebar(
         history_rows,
         cvc_speed_minus,
         cvc_speed_plus,
-        cvc_auto_toggle,
     }
 }
 

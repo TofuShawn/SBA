@@ -498,7 +498,7 @@ impl AppState {
         self.highlight_move = None;
         self.analysis = AnalysisState::default();
         self.ai_thinking = false;
-        self.cvc_paused = false;
+        self.cvc_paused = self.play_mode == PlayMode::CvC && !self.cvc_auto;
         self.history_paused = false;
         self.failed_turn = None;
         self.next_ai_due = None;

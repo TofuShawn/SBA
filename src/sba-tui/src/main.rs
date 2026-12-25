@@ -246,7 +246,7 @@ fn maybe_drive_ai(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
     if app.is_human_turn() {
         return;
     }
-    if app.play_mode == PlayMode::CvC && (app.cvc_paused || !app.cvc_auto) {
+    if app.play_mode == PlayMode::CvC && app.cvc_paused {
         return;
     }
     if app.play_mode == PlayMode::PvC && app.history_paused {
@@ -533,14 +533,14 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
                 app.cvc_paused = !app.cvc_paused;
                 app.status_is_error = false;
                 app.status_line = if app.cvc_paused {
-                    String::from("CvC 已暫停（按 P 繼續）")
+                    format!("CvC: {} (P)", i18n::tr(app.lang, "game.paused"))
                 } else {
-                    String::from("CvC 繼續對弈")
+                    format!("CvC: {}", i18n::tr(app.lang, "game.btn_resume"))
                 };
             } else if app.play_mode == PlayMode::PvC && app.history_paused {
                 app.history_paused = false;
                 app.status_is_error = false;
-                app.status_line = String::from("已恢復 AI 自動行棋");
+                app.status_line = i18n::tr(app.lang, "game.btn_resume").to_string();
             }
         }
         KeyCode::Char('r') | KeyCode::Char('R') => {
@@ -765,14 +765,14 @@ fn handle_mouse(
                 app.cvc_paused = !app.cvc_paused;
                 app.status_is_error = false;
                 app.status_line = if app.cvc_paused {
-                    String::from("CvC 已暫停 (按 P 繼續)")
+                    format!("CvC: {} (P)", i18n::tr(app.lang, "game.paused"))
                 } else {
-                    String::from("CvC 繼續對弈")
+                    format!("CvC: {}", i18n::tr(app.lang, "game.btn_resume"))
                 };
             } else if app.play_mode == PlayMode::PvC && app.history_paused {
                 app.history_paused = false;
                 app.status_is_error = false;
-                app.status_line = String::from("已恢復 AI 自動行棋");
+                app.status_line = i18n::tr(app.lang, "game.btn_resume").to_string();
             }
             return;
         }
@@ -805,10 +805,6 @@ fn handle_mouse(
         }
         if hb.cvc_speed_plus.is_some_and(|r| rect_hit(r, x, y)) {
             app.cvc_delay_ms = (app.cvc_delay_ms + 100).min(1000);
-            return;
-        }
-        if hb.cvc_auto_toggle.is_some_and(|r| rect_hit(r, x, y)) {
-            app.cvc_auto = !app.cvc_auto;
             return;
         }
         // Clicking a sealed (won/drawn) Ultimate micro-board toggles reveal (matches Textual/Qt)

@@ -38,7 +38,6 @@ pub struct GameHitboxes {
     pub history_rows: Vec<(Rect, usize)>,
     pub cvc_speed_minus: Option<Rect>,
     pub cvc_speed_plus: Option<Rect>,
-    pub cvc_auto_toggle: Option<Rect>,
 }
 
 /// Render the active screen and return clickable hitboxes.
@@ -118,7 +117,6 @@ pub fn draw(frame: &mut Frame, app: &AppState) -> UiHitboxes {
                 history_rows: side.history_rows,
                 cvc_speed_minus: side.cvc_speed_minus,
                 cvc_speed_plus: side.cvc_speed_plus,
-                cvc_auto_toggle: side.cvc_auto_toggle,
             })
         }
     }
