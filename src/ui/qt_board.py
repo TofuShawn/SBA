@@ -833,6 +833,10 @@ class BoardWidget(QWidget):
             # accent-highlight the connected winning X/O marks — shown only
             # after clicking (reveal)
             self._paint_won_macro_inner_line(painter, m, cell, ox, oy, blend)
+            # dashed owner-colored border on revealed sealed chunks so ownership
+            # stays unmistakable once the opaque mask is hidden
+            if blend > 0 and not connected:
+                self._paint_revealed_macro_border(painter, rect, state, cell, blend)
             # accent outline marks the chunks that make the macro win line
             if connected:
                 self._paint_won_macro_outline(painter, rect, cell, mb)
@@ -884,6 +888,22 @@ class BoardWidget(QWidget):
             col = mc * 3 + idx % 3
             crect = self._cell_rect(row, col, cell, ox, oy)
             self._paint_mark(painter, crect, cmark, conn)
+
+    def _paint_revealed_macro_border(self, painter, rect, state, cell, blend):
+        """Dashed owner-colored border around a revealed sealed chunk (X / O / Draw)."""
+        if state == X:
+            color = QColor(qtui.PAL["x"])
+        elif state == O:
+            color = QColor(qtui.PAL["o"])
+        else:
+            color = QColor(qtui.PAL["win_fill_d"])
+        color.setAlpha(int(210 * blend))
+        pen = QPen(color, max(1.8, cell * 0.045), Qt.DashLine)
+        pen.setDashPattern([5.0, 3.0])
+        pen.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(rect.adjusted(1.0, 1.0, -1.0, -1.0))
 
     def _paint_won_macro_outline(self, painter, rect, cell, mb):
         """Accent outline on the chunks that make up the macro winning line."""
