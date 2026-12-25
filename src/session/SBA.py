@@ -17,7 +17,7 @@ Run:
 Maintenance notes:
 - The desktop app is the default entry.
 - Session state lives here; the module is aliased as 'session.SBA' so
-  ui/qtui.py and ui/tui.py reuse it instead of importing a second copy.
+  ui/qtui.py reuses it instead of importing a second copy.
 """
 
 import logging
@@ -58,7 +58,7 @@ log = logging.getLogger("SBA")
 def _configure_logging(debug=False):
     """Set up the console handler for a real CLI run.
 
-    Deliberately NOT done at import time: qtui.py, tui.py and every test
+    Deliberately NOT done at import time: qtui.py and every test
     import this module, and `logging.basicConfig` on import would take over
     the root logger for the whole process — the desktop app would get
     timestamped INFO lines on stderr it never asked for, and a test that
@@ -146,7 +146,7 @@ def is_ai_turn(s):
 
 
 # ============================================================
-# Shared UI helpers (imported by tui.py)
+# Shared UI helpers (imported by qtui.py)
 # ============================================================
 
 _AI_OPTION_PAIRS = {
@@ -1045,7 +1045,7 @@ def main(argv=None):
         # surfaces as the usual clear RuntimeError on the first move.
         if game_type == "ultimate" and (not rustbridge.available() or not native.available()):
             print(native_report()["text"], file=sys.stderr)
-            return 2
+            sys.exit(2)
         sys.exit(
             bench(
                 games=_flag_value("--games", 20, args),
@@ -1058,7 +1058,7 @@ def main(argv=None):
             )
         )
     # When session/SBA.py is the entry script it is '__main__'; register it
-    # under the canonical package name so ui/qtui.py / ui/tui.py reuse this
+    # under the canonical package name so ui/qtui.py reuses this
     # module instead of importing a second copy.
     sys.modules.setdefault("session.SBA", sys.modules["__main__"])
     # Default entry (also explicit via --qt): PySide6 desktop app.

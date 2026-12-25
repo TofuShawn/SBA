@@ -3,11 +3,10 @@
 
 """rich console shared by the CLI tools (train / bench / --build-tables).
 
-rich ships as a dependency of textual (the TUI front end) and is now also
-an explicit requirement — the CLI tools use it for tables and live
-progress. Everything degrades: when rich is missing the call sites fall
-back to plain prints, so a bare checkout still works, and on a
-non-terminal (CI logs, pipes) rich strips the styling itself."""
+rich is an explicit runtime requirement — the CLI tools use it for tables and
+live progress. Everything degrades: when rich is missing the call sites fall
+back to plain prints, so a bare checkout still works, and on a non-terminal
+(CI logs, pipes) rich strips the styling itself."""
 
 try:
     from rich.console import Console

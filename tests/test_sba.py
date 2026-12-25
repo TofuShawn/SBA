@@ -406,11 +406,13 @@ def test_native_report_names_the_missing_library_and_the_way_out(monkeypatch):
     not require a compiler. Before this, a missing sba_game surfaced as a
     RuntimeError inside a Qt slot: stderr only, menu left looking frozen."""
     from az import rustbridge
+    from engines import native
     from session import SBA
 
     monkeypatch.setattr(rustbridge, "_LIB_PATHS", ("Z:/nope/sba_game.dll",))
     monkeypatch.setattr(rustbridge, "_TRIED", False)
     monkeypatch.setattr(rustbridge, "_LIB", None)
+    monkeypatch.setattr(native, "available", lambda: True)
 
     # source checkout: point at dev.py
     monkeypatch.setattr(SBA, "_is_checkout", lambda: True)
@@ -450,12 +452,14 @@ def test_native_report_is_none_when_both_libraries_load(monkeypatch):
 def test_bench_refuses_ultimate_without_the_native_layer(monkeypatch, capsys):
     """--bench defaults to Ultimate. Refuse with rc=2 and the diagnosis on
     stderr instead of dying on the first RustUltimateGame()."""
+    import pytest
     from az import rustbridge
     from session import SBA
 
     monkeypatch.setattr(rustbridge, "available", lambda: False)
-    rc = SBA.main(["--bench", "--games", "1", "--iters", "8"])
-    assert rc == 2
+    with pytest.raises(SystemExit) as ei:
+        SBA.main(["--bench", "--games", "1", "--iters", "8"])
+    assert ei.value.code == 2
     assert "sba_game" in capsys.readouterr().err
 
 

@@ -51,7 +51,7 @@ jobs:
         run: mypy --check-untyped-defs src/engines/native.py src/az/rustbridge.py
 
       # Scoped C901 gate on src/ui/ (graduated after the H2 GamePage split —
-      # qtui.py 3,529 -> 804 lines, _paint_won_macros and tui._build cleared).
+      # qtui.py 3,529 -> 804 lines, _paint_won_macros cleared).
       # func_len.py remains warn-only across src/ until larger modules split.
       - name: Complexity (C901 gate on src/ui/)
         run: |
