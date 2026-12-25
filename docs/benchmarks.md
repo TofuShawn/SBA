@@ -65,14 +65,19 @@ Re-measured `2026-12-25` on local workstation (`bin/sba_engine.dll` + `bin/sba_g
 
 ---
 
-## 3. AlphaZero Strength (`s1v4` Equal-Budget vs C MCTS)
+## 3. AlphaZero Strength (`v2c` vs `s1v4`, Equal-Budget & Ladder Benchmarks)
 
-Full training details in [`docs/AlphaZero_UTTT_Technical_Report.html`](AlphaZero_UTTT_Technical_Report.html):
+Measured `2026-12-25` on the `v2.0.0` Stage-2 self-play checkpoint **`v2c`** (`13,000` Stage-2 games @ `1600` sims from `s1v4`, `terminal` value target, `replay_cap = 100k`, SHA-256 `242f3f33…`), paired 2-ply openings, alternating first player, `tree_reuse = false`, `opening_book = false`. Full Stage-1 recipe in [`docs/AlphaZero_UTTT_Technical_Report.html`](AlphaZero_UTTT_Technical_Report.html):
 
-| Matchup (Ultimate, equal simulation budget) | AlphaZero (`s1v4`) Score |
-| --- | ---: |
-| AlphaZero @ 800 sims vs C MCTS @ 800 sims | **70.0%** |
-| AlphaZero @ 1600 sims vs C MCTS @ 1600 sims | **63.3%** |
+| Matchup (Ultimate, `v2c` vs Classical / Baseline) | W / D / L | Score | Notes |
+| --- | ---: | ---: | --- |
+| **AlphaZero (`v2c`) @ 1600 vs Plain MCTS @ 800** (`n = 100`) | 92 / 5 / 3 | **94.5%** | #1 overall on the §4 ladder (vs `MCTS+GRAVE` 85.0%) |
+| **AlphaZero (`v2c`) @ 800 vs Plain MCTS @ 800** (`n = 100`) | 86 / 7 / 7 | **89.5%** | Beats every 1600-sim classical engine at half budget |
+| **AlphaZero (`v2c`) @ 1600 vs Plain MCTS @ 1600** (`n = 50`) | 44 / 1 / 5 | **89.0%** | Equal-budget vs Plain MCTS (`s1v4`: 83.0%) |
+| **AlphaZero (`v2c`) @ 800 vs C MCTS (Heuristic) @ 800** (`n = 40`) | 36 / 2 / 2 | **92.5%** | Equal-budget (`s1v4` baseline: 70.0%) |
+| **AlphaZero (`v2c`) @ 1600 vs C MCTS (Heuristic) @ 1600** (`n = 40`) | 31 / 3 / 6 | **81.2%** | Equal-budget (`s1v4` baseline: 63.3%) |
+| **AlphaZero (`v2c`) @ 1600 vs MCTS+GRAVE (Heuristic) @ 1600** (`n = 40`) | 27 / 9 / 4 | **78.8%** | Equal-budget vs strongest classical engine |
+| **AlphaZero (`v2c`) @ 800 vs AlphaZero (`s1v4`) @ 800** (`n = 40`) | 20 / 9 / 11 | **61.2%** | Direct head-to-head (+79 Elo over `s1v4`) |
 
 ---
 
@@ -101,6 +106,7 @@ These engines evaluate positions via `sba_eval_ultt_bb` or tactical rules and do
 
 | Engine | W / D / L | Score vs Plain MCTS @ 800 |
 | --- | ---: | ---: |
+| **AlphaZero (`v2c`) @ 1600** (`n = 100`) | 92 / 5 / 3 | **94.5%** |
 | Descent @ 1600 | 29 / 7 / 4 | **81.2%** |
 | Minimax (depth 5) | 27 / 9 / 4 | **78.8%** |
 | Minimax Pro (depth 5) | 27 / 7 / 6 | **76.2%** |

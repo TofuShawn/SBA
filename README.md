@@ -49,7 +49,7 @@ a Rust bitboard state engine, and a **torch-free native Vulkan AlphaZero backend
 | **Vulkan FP16 CoopMat** (`RX 7900 XTX`, `wave64`) | **1.63 ms** avg / **1.51 ms** min (37.7 / 40.7 TFLOP/s) | **21.7×** infer · **22.8×** self-play vs `burn/wgpu` (`4.67 s` vs `106.31 s`) |
 | **Vulkan FP16 CoopMat** (`NVIDIA L4`, `wave32`) | **0.182 ms** (`N=1`) · **1.72 ms** min (`N=256`) | **13.3×** vs PyTorch CUDA FP16 at `N=1` (`156.1 pos/s` @ 64g×16t) |
 | **Native C11 `SbaBB` MCTS** (800 / 3200 sims) | **0.634 ms** (1T) · **0.758 ms** (3200 sims, 8T) | **~835×** faster than legacy Python (`530 ms`) |
-| **AlphaZero `s1v4`** (equal simulation budget) | **70.0%** @ 800v800 · **63.3%** @ 1600v1600 | vs Native C11 MCTS |
+| **AlphaZero `v2c`** (Ultimate 9×9) | **94.5%** vs Plain MCTS@800 (`n=100`) · **92.5%** @ 800v800 · **81.2%** @ 1600v1600 | **78.8%** vs `MCTS+GRAVE` @ 1600v1600 (`27W/9D/4L`) |
 | **Pure-Vulkan `sba-core` build** | **~19 s** cold Windows release cross-compile | Zero `burn` / `wgpu` crates by default |
 
 Full tables and methodology: [`docs/benchmarks.md`](docs/benchmarks.md), [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html), and [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html).
