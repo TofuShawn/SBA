@@ -834,40 +834,91 @@ def bench(
     rows = []
     total_games = games * len(matchups)
     played = 0
-    for a, b in matchups:
-        aw = dw = bw = 0
-        for k in range(games):
-            a_first = k % 2 == 0  # alternate who moves first per game
-            x_ai, o_ai = (a, b) if a_first else (b, a)
-            r = _play_match(x_ai, o_ai, game_type, iterations, depth)
-            if (r == X and a_first) or (r == O and not a_first):
-                aw += 1
-            elif r == "D":
-                dw += 1
-            elif (r == O and a_first) or (r == X and not a_first):
-                bw += 1
-            else:
-                raise RuntimeError(f"Match aborted without terminal result: {r!r}")
-            played += 1
-            if on_progress:
-                on_progress(
-                    {
-                        "a": a,
-                        "b": b,
-                        "game": played,
-                        "total": total_games,
-                        "aw": aw,
-                        "dw": dw,
-                        "bw": bw,
-                        "pct": 100.0 * (aw + 0.5 * dw) / (k + 1),
-                    }
+    progress_ctx = None
+    progress_task = None
+    if not quiet and on_progress is None:
+        try:
+            from ui import cli_output
+
+            if cli_output.have_rich():
+                from rich.progress import (
+                    BarColumn,
+                    MofNCompleteColumn,
+                    Progress,
+                    SpinnerColumn,
+                    TextColumn,
+                    TimeElapsedColumn,
+                    TimeRemainingColumn,
                 )
-        pct = 100.0 * (aw + 0.5 * dw) / games
-        pct_cell = (
-            f"{pct:.1f}%",
-            "bold green" if pct > 55 else ("bold red" if pct < 45 else "bold"),
-        )
-        rows.append([a, b, str(aw), str(dw), str(bw), pct_cell])
+
+                progress_ctx = Progress(
+                    SpinnerColumn(),
+                    TextColumn("[bold]{task.description}"),
+                    BarColumn(bar_width=24),
+                    MofNCompleteColumn(),
+                    TextColumn("{task.fields[live]}"),
+                    TimeElapsedColumn(),
+                    TimeRemainingColumn(),
+                    console=cli_output.console(),
+                    transient=True,
+                )
+        except ImportError:
+            progress_ctx = None
+
+    def _run_matchups():
+        nonlocal played
+        for a, b in matchups:
+            aw = dw = bw = 0
+            for k in range(games):
+                a_first = k % 2 == 0  # alternate who moves first per game
+                x_ai, o_ai = (a, b) if a_first else (b, a)
+                r = _play_match(x_ai, o_ai, game_type, iterations, depth)
+                if (r == X and a_first) or (r == O and not a_first):
+                    aw += 1
+                elif r == "D":
+                    dw += 1
+                elif (r == O and a_first) or (r == X and not a_first):
+                    bw += 1
+                else:
+                    raise RuntimeError(f"Match aborted without terminal result: {r!r}")
+                played += 1
+                live_pct = 100.0 * (aw + 0.5 * dw) / (k + 1)
+                if progress_ctx is not None and progress_task is not None:
+                    progress_ctx.update(
+                        progress_task,
+                        advance=1,
+                        description=f"{a} vs {b}",
+                        live=f"[cyan]{aw}W-{dw}D-{bw}L ({live_pct:.1f}%)[/cyan]",
+                    )
+                if on_progress:
+                    on_progress(
+                        {
+                            "a": a,
+                            "b": b,
+                            "game": played,
+                            "total": total_games,
+                            "aw": aw,
+                            "dw": dw,
+                            "bw": bw,
+                            "pct": live_pct,
+                        }
+                    )
+            pct = 100.0 * (aw + 0.5 * dw) / games
+            pct_cell = (
+                f"{pct:.1f}%",
+                "bold green" if pct > 55 else ("bold red" if pct < 45 else "bold"),
+            )
+            rows.append([a, b, str(aw), str(dw), str(bw), pct_cell])
+
+    if progress_ctx is not None:
+        with progress_ctx:
+            first_a, first_b = matchups[0]
+            progress_task = progress_ctx.add_task(
+                f"{first_a} vs {first_b}", total=total_games, live=""
+            )
+            _run_matchups()
+    else:
+        _run_matchups()
     try:
         from ui import cli_output
 
@@ -941,8 +992,7 @@ def main(argv=None):
     argv defaults to sys.argv[1:]; the root sba.py shim forwards its own
     argv, so `python sba.py ...` and `python src/session/SBA.py ...` are the same
     surface: --tui / --bench / --build-tables / --self-test /
-    --train-az / --eval-az / --bench-tui / --train-tui, default = the
-    PySide6 desktop app.
+    --train-az / --eval-az, default = the PySide6 desktop app.
     """
     args = list(sys.argv[1:] if argv is None else argv)
     _configure_logging("--debug" in args)
@@ -985,13 +1035,6 @@ def main(argv=None):
             sys.exit(2)
         forwarded = [a for a in args if a != "--tui"]
         sys.exit(subprocess.run([exe, *forwarded], cwd=ROOT).returncode)
-    if "--bench-tui" in args or "--train-tui" in args:
-        replacement = "--bench" if "--bench-tui" in args else "--train-az"
-        print(
-            f"The Python Textual TUI dashboards have been retired; use `python sba.py {replacement}` instead.",
-            file=sys.stderr,
-        )
-        sys.exit(2)
     if "--bench" in args:
         game_type = "normal" if "--normal" in args else "ultimate"
         # Ultimate needs both libraries before the first position exists. On

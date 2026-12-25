@@ -48,7 +48,13 @@ pub fn draw(frame: &mut Frame, app: &AppState) -> UiHitboxes {
     frame.render_widget(Block::default().style(Style::default().bg(pal.bg)), area);
 
     match app.screen {
-        Screen::Menu => UiHitboxes::Menu(menu::draw_menu(frame, area, app, pal)),
+        Screen::Menu => {
+            let mh = menu::draw_menu(frame, area, app, pal);
+            if app.show_native_info {
+                menu::draw_native_info_modal(frame, area, app, pal);
+            }
+            UiHitboxes::Menu(mh)
+        }
         Screen::Game => {
             let root = Layout::default()
                 .direction(Direction::Vertical)

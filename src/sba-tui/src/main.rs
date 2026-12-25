@@ -318,7 +318,17 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
             }
         }
         KeyCode::Enter => {
-            start_game(app, tx_req);
+            if app.show_native_info {
+                app.show_native_info = false;
+            } else {
+                start_game(app, tx_req);
+            }
+        }
+        KeyCode::Char('n' | 'N') => {
+            app.show_native_info = !app.show_native_info;
+        }
+        KeyCode::Esc if app.show_native_info => {
+            app.show_native_info = false;
         }
         KeyCode::Char('S') => match app.cfg.save_to(&app.cfg_path) {
             Ok(()) => {
@@ -567,7 +577,12 @@ fn handle_menu_mouse(
             app.menu_cursor = (app.menu_cursor + 1) % count;
             return;
         }
-        MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Down(MouseButton::Right) => {}
+        MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Down(MouseButton::Right) => {
+            if app.show_native_info {
+                app.show_native_info = false;
+                return;
+            }
+        }
         _ => return,
     }
     let delta = if matches!(me.kind, MouseEventKind::Down(MouseButton::Right)) {

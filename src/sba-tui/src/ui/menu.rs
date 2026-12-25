@@ -532,11 +532,88 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
     let footer = Paragraph::new(vec![
         Line::from(Span::styled(&app.status_line, status_st)),
         Line::from(Span::styled(
-            "W/S 選擇 | A/D 或滑鼠點擊調整 | Enter 開始 | Shift+S 儲存 config.toml | Q 離開",
+            "W/S 選擇 | A/D 或滑鼠點擊調整 | Enter 開始 | N 原生引擎資訊 | Shift+S 儲存 | Q 離開",
             Style::default().fg(pal.muted),
         )),
     ])
     .alignment(Alignment::Center);
     frame.render_widget(footer, outer[2]);
     hitboxes
+}
+
+/// Centered modal showing in-process Rust/C engine + Vulkan AlphaZero details (matching Textual `n`).
+pub fn draw_native_info_modal(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
+    let w = area.width.min(64);
+    let h = area.height.min(14);
+    let x = area.x + area.width.saturating_sub(w) / 2;
+    let y = area.y + area.height.saturating_sub(h) / 2;
+    let rect = Rect::new(x, y, w, h);
+
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    let block = pal.panel_block(" 原生引擎層詳情 (N / Esc 關閉) ", true);
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    let (az_status, az_col) = match (&app.az_info, &app.az_error) {
+        (Some(info), _) => (info.short_label(), pal.ok),
+        (None, Some(err)) => (format!("不可用: {err}"), pal.danger),
+        (None, None) => (String::from("檢查中..."), pal.muted),
+    };
+    let workers = if app.cfg.engine.multithreaded {
+        if app.cfg.engine.workers <= 0 {
+            String::from("多執行緒 (自動偵測核心數)")
+        } else {
+            format!("多執行緒 ({} 核)", app.cfg.engine.workers)
+        }
+    } else {
+        String::from("單執行緒")
+    };
+
+    let lines = vec![
+        Line::from(vec![
+            Span::styled("  狀態層 (sba-game)   : ", Style::default().fg(pal.muted)),
+            Span::styled(
+                "已內建 (in-process bitboard)",
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  搜尋引擎 (sba-engine): ", Style::default().fg(pal.muted)),
+            Span::styled(
+                "已內建 (C11 MCTS/GRAVE/Minimax + 殘局表)",
+                Style::default().fg(pal.ok).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  AlphaZero 推論      : ", Style::default().fg(pal.muted)),
+            Span::styled(
+                az_status,
+                Style::default().fg(az_col).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  C 樹根並行          : ", Style::default().fg(pal.muted)),
+            Span::styled(workers, Style::default().fg(pal.ink)),
+        ]),
+        Line::from(vec![
+            Span::styled("  設定檔              : ", Style::default().fg(pal.muted)),
+            Span::styled(
+                app.cfg_path.display().to_string(),
+                Style::default().fg(pal.ink),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  事件日誌            : ", Style::default().fg(pal.muted)),
+            Span::styled(
+                "logs/sba.jsonl (與 QtUI 共用)",
+                Style::default().fg(pal.ink),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  按 N / Esc / Enter 或點擊任意處關閉",
+            Style::default().fg(pal.muted),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines), inner);
 }

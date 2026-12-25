@@ -169,7 +169,7 @@ impl AppConfig {
         let mut root: toml::Value = if path.exists() {
             let raw = std::fs::read_to_string(path)
                 .map_err(|e| format!("read {}: {e}", path.display()))?;
-            raw.parse::<toml::Value>()
+            toml::from_str::<toml::Value>(&raw)
                 .map_err(|e| format!("refusing to overwrite broken {}: {e}", path.display()))?
         } else {
             toml::Value::Table(toml::map::Map::new())
@@ -272,5 +272,35 @@ impl AppConfig {
             "micro_tablebase": self.engine.micro_tablebase,
             "time_limit_ms": self.engine.pro_time_ms,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_to_updates_existing_toml_with_comments_and_extra_tables() {
+        let dir = std::env::temp_dir().join(format!("sba_cfg_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "# leading comment\n[engine]\nworkers = 4\n[engine.opening_book_ultimate]\n\"4,4\" = [[4, 0]]\n[session]\ntheme = \"DARK\"\n",
+        )
+        .unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.engine.workers = 12;
+        cfg.session.theme = String::from("IKB");
+        cfg.save_to(&path).expect("save_to should parse document");
+
+        let reloaded: AppConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(reloaded.engine.workers, 12);
+        assert_eq!(reloaded.session.theme, "IKB");
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("opening_book_ultimate"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

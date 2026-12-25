@@ -449,8 +449,8 @@ fn style_cell(
         }
     }
 
-    // Keyboard / mouse cursor
-    if is_cur {
+    // Keyboard / mouse cursor (only on human turns, matching Textual UI)
+    if is_cur && app.is_human_turn() {
         let cur_st = if legal {
             Style::default()
                 .fg(pal.accent_ink)

@@ -105,8 +105,9 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
 - `src/az/`: AlphaZero training/self-play (`alphazero.py`), Rust self-play runner
   (`rustselfplay.py`), persistent Rust inference client (`rustinfer.py`), and
   ctypes state wrapper (`rustbridge.py`) for `bin/sba_game.dll`/`.so`
-- `src/ui/`: PySide6 desktop app (`qtui.py`), Textual TUI (`tui.py`,
-  `tui_tools.py`), and console output helper (`cli_output.py`)
+- `src/ui/`: PySide6 desktop app (`qtui.py`, `qt_game.py`, `qt_lab.py`) and
+  console output helper (`cli_output.py`)
+- `src/sba-tui/`: Standalone native Rust terminal app (`ratatui` + `crossterm`)
 - `src/session/`: Session state and entry routing (`SBA.py`, wrapped by root
   `sba.py`)
 - `src/sba-game/`, `src/sba-core/`, `src/sba-engine/`: Workspace Cargo crates

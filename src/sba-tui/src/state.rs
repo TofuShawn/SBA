@@ -354,6 +354,7 @@ pub struct AppState {
     pub game_id: u64,
     pub game_started: Option<Instant>,
     pub show_help: bool,
+    pub show_native_info: bool,
     pub status_line: String,
     pub status_is_error: bool,
     pub last_move_note: String,
@@ -402,6 +403,7 @@ impl AppState {
             game_id: 0,
             game_started: None,
             show_help: false,
+            show_native_info: false,
             status_line: String::from(
                 "方向鍵 / WASD 移動，Enter 開始對局，Shift+S 儲存 config.toml",
             ),

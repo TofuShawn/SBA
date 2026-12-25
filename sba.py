@@ -9,7 +9,7 @@ would collide with the session/SBA.py module on case-insensitive
 filesystems (Windows) once `import SBA` resolves.
 
     python sba.py                    # PySide6 desktop app (default)
-    python sba.py --tui              # Textual terminal app
+    python sba.py --tui              # Native Rust terminal app (sba_tui)
     python sba.py --bench            # engine win-rate benchmark
     python sba.py --build-tables     # rebuild data/tt_normal.bin
     python sba.py --self-test        # headless test suite
