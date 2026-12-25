@@ -81,12 +81,18 @@ pub fn draw(frame: &mut Frame, app: &AppState) -> UiHitboxes {
                 (body[0], body[1])
             };
 
+            let is_over = app.current_snapshot().result_code() != 0;
+            let status_h = if is_over && board_area.height >= 28 {
+                3
+            } else {
+                1
+            };
             let board_col = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
-                    Constraint::Length(1), // ctrlbar: [悔棋] [暫停] [前進] 0 / 0
-                    Constraint::Length(1), // colored turn / status line
-                    Constraint::Min(15),   // 45x23 board
+                    Constraint::Length(1),        // ctrlbar: [悔棋] [暫停] [前進] 0 / 0
+                    Constraint::Length(status_h), // turn line, or 3-row Game Over banner
+                    Constraint::Min(15),          // 45x23 board
                 ])
                 .split(board_area);
 

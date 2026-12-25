@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Topbar with clickable buttons, board control bar (`[悔棋] [暫停] [前進] 0/0`),
-//! colored status line, and the 4 stacked right-side cards matching `src/ui/tui.py`:
+//! colored status / victory banner, and the 4 stacked right-side cards:
 //! Game Info, Best Moves (collapsed by default, click to toggle), History, and
 //! CvC Controls (only visible in CvC mode).
 
@@ -12,7 +12,7 @@ use crate::theme::{use_unicode_box, Palette};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 pub struct TopbarHitboxes {
@@ -181,8 +181,62 @@ pub fn draw_ctrlbar(
 
 pub fn draw_status_line(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) {
     let snap = app.current_snapshot();
+    let res = snap.result_code();
+    if res != 0 && area.height >= 3 {
+        let (badge, headline, col) = match res {
+            1 => (" ★ X ★ ", tr(app.lang, "game.win_x"), pal.x_color),
+            2 => (" ★ O ★ ", tr(app.lang, "game.win_o"), pal.o_color),
+            _ => ("  ===  ", tr(app.lang, "game.draw"), pal.accent),
+        };
+        let mut meta = format!(
+            "  {} {}/{}",
+            tr(app.lang, "game.step"),
+            app.step_idx,
+            app.history.len().saturating_sub(1)
+        );
+        if let crate::state::GameSnapshot::Ultimate(u) = snap {
+            let (_, macros, _, _) = u.to_c_parts();
+            let mx = macros.iter().filter(|&&m| m == 1).count();
+            let mo = macros.iter().filter(|&&m| m == 2).count();
+            let md = macros.iter().filter(|&&m| m == 3).count();
+            meta.push_str(&format!("  |  X:{mx} O:{mo} D:{md}"));
+        }
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(if use_unicode_box() {
+                BorderType::Double
+            } else {
+                BorderType::Plain
+            })
+            .border_style(Style::default().fg(col).add_modifier(Modifier::BOLD))
+            .style(Style::default().bg(pal.panel));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let line = Line::from(vec![
+            Span::styled(
+                badge,
+                Style::default()
+                    .fg(pal.accent_ink)
+                    .bg(col)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {headline}  "),
+                Style::default().fg(col).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(meta, Style::default().fg(pal.muted)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line)
+                .alignment(Alignment::Center)
+                .style(Style::default().bg(pal.panel)),
+            inner,
+        );
+        return;
+    }
+
     let mut spans: Vec<Span<'static>> = Vec::new();
-    match snap.result_code() {
+    match res {
         1 => {
             spans.push(Span::styled(
                 " X ",

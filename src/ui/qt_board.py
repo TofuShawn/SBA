@@ -833,7 +833,7 @@ class BoardWidget(QWidget):
             # accent-highlight the connected winning X/O marks — shown only
             # after clicking (reveal)
             self._paint_won_macro_inner_line(painter, m, cell, ox, oy, blend)
-            # dashed owner-colored border on revealed sealed chunks so ownership
+            # solid owner-colored border on revealed sealed chunks so ownership
             # stays unmistakable once the opaque mask is hidden
             if blend > 0 and not connected:
                 self._paint_revealed_macro_border(painter, rect, state, cell, blend)
@@ -890,7 +890,7 @@ class BoardWidget(QWidget):
             self._paint_mark(painter, crect, cmark, conn)
 
     def _paint_revealed_macro_border(self, painter, rect, state, cell, blend):
-        """Dashed owner-colored border around a revealed sealed chunk (X / O / Draw)."""
+        """Solid owner-colored border around a revealed sealed chunk (X / O / Draw)."""
         if state == X:
             color = QColor(qtui.PAL["x"])
         elif state == O:
@@ -898,8 +898,7 @@ class BoardWidget(QWidget):
         else:
             color = QColor(qtui.PAL["win_fill_d"])
         color.setAlpha(int(210 * blend))
-        pen = QPen(color, max(1.8, cell * 0.045), Qt.DashLine)
-        pen.setDashPattern([5.0, 3.0])
+        pen = QPen(color, max(1.8, cell * 0.045), Qt.SolidLine)
         pen.setJoinStyle(Qt.MiterJoin)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
