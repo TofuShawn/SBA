@@ -2515,7 +2515,7 @@ dependencies = [
  "burn",
  "bytemuck",
  "clap",
- "rand 0.8.8",
+ "rand 0.9.5",
  "rand_distr 0.4.3",
  "safetensors 0.8.0",
  "sba-engine",
@@ -2528,7 +2528,7 @@ dependencies = [
 name = "sba-engine"
 version = "0.1.0"
 dependencies = [
- "rand 0.8.8",
+ "rand 0.9.5",
  "sba_game",
  "serde",
  "serde_json",
