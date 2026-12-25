@@ -126,3 +126,35 @@ Re-measured `2026-12-25` on the `SbaBB` C11 engines (`D98`–`D104`, canonical d
 | --- | ---: | ---: |
 | Minimax (depth 4, D101 eval) vs MCTS @ 800 | 14 / 4 / 12 | 53.3% |
 | Minimax (depth 4, D101 eval) vs MCTS @ 2000 | 13 / 6 / 11 | 53.3% |
+
+---
+
+## 5. Rollout Policy Ablation (Plain vs Heuristic vs Pattern)
+
+Re-measured `2026-12-25` on the `SbaBB` bitboard kernels (`opening_book = false`, `tree_reuse = false`, `symmetry = true`, `micro_tablebase = true`, `seed = 12345`, `n = 40` games/pair, 1600 sims, 8 threads).
+
+### Latency by Rollout Policy (fresh Ultimate board, median of 15 runs)
+
+| Rollout Mode | Flags | Rollout (avg/500) | MCTS 800 (1T / 8T) | GRAVE 800 (1T / 8T) |
+| --- | --- | ---: | ---: | ---: |
+| **Plain** | `heuristic=false, pattern=false` | 0.0154 ms | 0.816 / 0.598 ms | 1.072 / 0.915 ms |
+| **Heuristic** (default) | `heuristic=true, pattern=false` | **0.0106 ms** | **0.662 / 0.558 ms** | **0.933 / 0.833 ms** |
+| **Pattern** | `heuristic=true, pattern=true` | **0.0105 ms** | 0.828 / 0.640 ms | 1.104 / 0.903 ms |
+
+> With `SbaBB` bitboards (D98), **Heuristic** and **Pattern** rollouts terminate faster than **Plain** random playouts (`0.0105–0.0106 ms` vs `0.0154 ms`), overturning the pre-bitboard D26 `4.4×` cost penalty.
+
+### Direct Head-to-Head MCTS Rollout Ablation (Ultimate · 40 games · 1600 sims)
+
+| A vs B | W / D / L | A Score |
+| --- | ---: | ---: |
+| MCTS (Heuristic) vs MCTS (Plain) | 17 / 8 / 15 | **52.5%** |
+| MCTS (Pattern) vs MCTS (Plain) | 26 / 5 / 9 | **71.2%** |
+| MCTS (Pattern) vs MCTS (Heuristic) | 17 / 6 / 17 | 50.0% |
+
+### Per-Mode Engine Strength (Ultimate · 40 games/pair · 1600 sims / Minimax depth 4)
+
+| Matchup | Plain | Heuristic | Pattern |
+| --- | ---: | ---: | ---: |
+| MCTS vs Minimax (depth 4) | 31.2% (11/3/26) | 42.5% (12/10/18) | **48.8%** (18/3/19) |
+| MCTS+GRAVE vs MCTS | **66.2%** (25/3/12) | **63.8%** (20/11/9) | **68.8%** (23/9/8) |
+| MCTS+Hybrid vs MCTS | 38.8% (13/5/22) | 53.8% (19/5/16) | **70.0%** (24/8/8) |
