@@ -19,13 +19,13 @@ AlphaZero 推論引擎**（`VK_KHR_cooperative_matrix`，跨 AMD `wave64` 與 NV
 
 ### 桌面版 — Endfield 暗色主題（含 AlphaZero 策略熱圖與勝率走勢圖）
 
-![SBA 桌面版 — Endfield 暗色主題](docs/images/qt-endfield.png)
+![SBA 桌面版 — Endfield 暗色主題](docs/images/qt-endfield-zh.png)
 
 ### IKB 亮色皮膚與原生 Rust TUI（`sba_tui`）
 
 | 桌面版 — IKB 亮色皮膚 | 原生 Rust TUI — Endfield 暗色 |
 | :---: | :---: |
-| ![SBA 桌面版 — IKB 亮色皮膚](docs/images/qt-ikb.png) | ![SBA 原生 Rust TUI](docs/images/tui-endfield.png) |
+| ![SBA 桌面版 — IKB 亮色皮膚](docs/images/qt-ikb-zh.png) | ![SBA 原生 Rust TUI](docs/images/tui-endfield-zh.png) |
 
 ---
 

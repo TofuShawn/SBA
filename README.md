@@ -19,13 +19,13 @@ a Rust bitboard state engine, and a **torch-free native Vulkan AlphaZero backend
 
 ### Desktop App — Endfield Dark (with AlphaZero Policy Heat Map & Win-Rate Chart)
 
-![SBA Desktop App — Endfield Dark](docs/images/qt-endfield.png)
+![SBA Desktop App — Endfield Dark](docs/images/qt-endfield-en.png)
 
 ### IKB Light Skin & Native Rust TUI (`sba_tui`)
 
 | Desktop — IKB Light | Native Rust TUI — Endfield Dark |
 | :---: | :---: |
-| ![SBA Desktop App — IKB Light](docs/images/qt-ikb.png) | ![SBA Native Rust TUI](docs/images/tui-endfield.png) |
+| ![SBA Desktop App — IKB Light](docs/images/qt-ikb-en.png) | ![SBA Native Rust TUI](docs/images/tui-endfield-en.png) |
 
 ---
 
