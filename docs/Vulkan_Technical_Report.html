@@ -1012,7 +1012,7 @@ footer {
     </table>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1581–1595 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1831–1845 行 — choose_fast_variant：依 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
   <pre><code>    <span class="code-kw">fn</span> choose_fast_variant(&amp;<span class="code-kw">self</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
         <span class="code-kw">let</span> small_tile = n &lt;= <span class="code-num">16</span>;
         <span class="code-kw">match</span> (<span class="code-kw">self</span>.pipelines.fast_large, <span class="code-kw">self</span>.pipelines.fast_small) {
@@ -1074,34 +1074,17 @@ footer {
     desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
 }</code></pre>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 980–1033 行 — forward_with：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
-  <pre><code>    fn forward_with&lt;F: FnOnce(&amp;mut [f32])&gt;(
-        &amp;mut self,
-        n: usize,
-        fill: F,
-    ) -&gt; Result&lt;(Vec&lt;f32&gt;, Vec&lt;f32&gt;), String&gt; {
-        if n == 0 {
-            return Ok((Vec::new(), Vec::new()));
-        }
-        let in_len = n
-            .checked_mul(324)
-            .ok_or_else(|| format!("batch size {n} overflows input element count"))?;
-        let out_logits_len = n
-            .checked_mul(81)
-            .ok_or_else(|| format!("batch size {n} overflows policy element count"))?;
-        let out_total_len = n
-            .checked_mul(82)
-            .ok_or_else(|| format!("batch size {n} overflows output element count"))?;
-        let _ = u32::try_from(out_logits_len)
-            .map_err(|_| format!("batch size {n} exceeds u32 element index range"))?;
-        if n &gt; self.runtime.capacity {
-            self.grow(n)?;
-        }
-        unsafe {
-            let in_buf = if self.runtime.direct_in {
-                &amp;self.runtime.bufs.input
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1134–1151、1264–1284 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <pre><code>        unsafe {
+            let rt = if slot == 0 {
+                &amp;self.runtime
             } else {
-                &amp;self.runtime.staging_in
+                &amp;self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let in_buf = if rt.direct_in {
+                &amp;rt.bufs.input
+            } else {
+                &amp;rt.staging_in
             };
             let ptr = in_buf.map_ptr as *mut f32;
             if ptr.is_null() {
@@ -1110,14 +1093,16 @@ footer {
             let dst = std::slice::from_raw_parts_mut(ptr, in_len);
             fill(dst);
         }
-        self.record_and_submit(n)?;
-        let mut logits = vec![0.0f32; out_logits_len];
-        let mut values = vec![0.0f32; n];
         unsafe {
-            let out_buf = if self.runtime.direct_out {
-                &amp;self.runtime.bufs.out
+            let rt = if slot == 0 {
+                &amp;self.runtime
             } else {
-                &amp;self.runtime.staging_out
+                &amp;self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let out_buf = if rt.direct_out {
+                &amp;rt.bufs.out
+            } else {
+                &amp;rt.staging_out
             };
             let ptr = out_buf.map_ptr as *const f32;
             if ptr.is_null() {

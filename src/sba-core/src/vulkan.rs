@@ -470,6 +470,15 @@ struct Pipelines {
     conv_coop: Option<vk::Pipeline>,
 }
 
+const CMD_CACHE_CAP: usize = 16;
+
+struct PipeSlot {
+    runtime: RuntimeState,
+    cmd_cache: Vec<(usize, vk::CommandBuffer)>,
+    fence: vk::Fence,
+    in_flight_n: Option<usize>,
+}
+
 pub struct VulkanNet {
     _entry: ash::Entry,
     instance: ash::Instance,
@@ -477,7 +486,11 @@ pub struct VulkanNet {
     queue: vk::Queue,
     cmd_pool: vk::CommandPool,
     cmd_buf: vk::CommandBuffer,
+    cmd_cache: Vec<(usize, vk::CommandBuffer)>,
     fence: vk::Fence,
+    in_flight_n: Option<usize>,
+    in_flight_qp: Option<vk::QueryPool>,
+    pipe_slot: Option<PipeSlot>,
     query_pool: Option<vk::QueryPool>,
     query_count: u32,
     timestamp_period: f32,
@@ -936,7 +949,11 @@ impl VulkanNet {
             queue,
             cmd_pool,
             cmd_buf,
+            cmd_cache: Vec::new(),
             fence,
+            in_flight_n: None,
+            in_flight_qp: None,
+            pipe_slot: None,
             query_pool,
             query_count,
             timestamp_period,
@@ -985,54 +1002,53 @@ impl VulkanNet {
         if n == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        let in_len = n
-            .checked_mul(324)
-            .ok_or_else(|| format!("batch size {n} overflows input element count"))?;
-        let out_logits_len = n
-            .checked_mul(81)
-            .ok_or_else(|| format!("batch size {n} overflows policy element count"))?;
-        let out_total_len = n
-            .checked_mul(82)
-            .ok_or_else(|| format!("batch size {n} overflows output element count"))?;
-        let _ = u32::try_from(out_logits_len)
-            .map_err(|_| format!("batch size {n} exceeds u32 element index range"))?;
-        if n > self.runtime.capacity {
-            self.grow(n)?;
-        }
-        unsafe {
-            let in_buf = if self.runtime.direct_in {
-                &self.runtime.bufs.input
-            } else {
-                &self.runtime.staging_in
-            };
-            let ptr = in_buf.map_ptr as *mut f32;
-            if ptr.is_null() {
-                return Err(String::from("input buffer is not mapped"));
-            }
-            let dst = std::slice::from_raw_parts_mut(ptr, in_len);
-            fill(dst);
-        }
-        self.record_and_submit(n)?;
-        let mut logits = vec![0.0f32; out_logits_len];
-        let mut values = vec![0.0f32; n];
-        unsafe {
-            let out_buf = if self.runtime.direct_out {
-                &self.runtime.bufs.out
-            } else {
-                &self.runtime.staging_out
-            };
-            let ptr = out_buf.map_ptr as *const f32;
-            if ptr.is_null() {
-                return Err(String::from("output buffer is not mapped"));
-            }
-            let src = std::slice::from_raw_parts(ptr, out_total_len);
-            logits.copy_from_slice(&src[..out_logits_len]);
-            values.copy_from_slice(&src[out_logits_len..]);
-        }
-        Ok((logits, values))
+        self.submit_slot_with(0, n, fill)?;
+        self.collect_slot_raw(0)
     }
 
-    fn grow(&mut self, n: usize) -> Result<(), String> {
+    fn ensure_pipe_slot(&mut self, init_cap: usize) -> Result<(), String> {
+        if self.pipe_slot.is_some() {
+            return Ok(());
+        }
+        let cap = init_cap
+            .checked_next_power_of_two()
+            .ok_or_else(|| format!("batch size {init_cap} overflows capacity rounding"))?
+            .max(64);
+        let runtime = unsafe {
+            build_runtime(
+                &self.device,
+                &self.mem_props,
+                &self.plan,
+                self.pipelines.dsl,
+                self.weights_buf.buffer,
+                self.weights_f16_buf.buffer,
+                self.weights_f16_buf.size,
+                cap,
+                self.max_storage_buffer_range,
+            )?
+        };
+        let fence = unsafe {
+            match self
+                .device
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+            {
+                Ok(f) => f,
+                Err(e) => {
+                    destroy_runtime(&self.device, &runtime);
+                    return Err(format!("vkCreateFence(pipe) failed: {e:?}"));
+                }
+            }
+        };
+        self.pipe_slot = Some(PipeSlot {
+            runtime,
+            cmd_cache: Vec::new(),
+            fence,
+            in_flight_n: None,
+        });
+        Ok(())
+    }
+
+    fn grow_slot(&mut self, slot: usize, n: usize) -> Result<(), String> {
         let new_cap = n
             .checked_next_power_of_two()
             .ok_or_else(|| format!("batch size {n} overflows capacity rounding"))?
@@ -1055,9 +1071,288 @@ impl VulkanNet {
                 self.max_storage_buffer_range,
             )?
         };
-        let old = std::mem::replace(&mut self.runtime, new_rt);
+        let (old, cache) = if slot == 0 {
+            (
+                std::mem::replace(&mut self.runtime, new_rt),
+                std::mem::take(&mut self.cmd_cache),
+            )
+        } else {
+            let ps = self.pipe_slot.as_mut().expect("pipe slot initialized");
+            (
+                std::mem::replace(&mut ps.runtime, new_rt),
+                std::mem::take(&mut ps.cmd_cache),
+            )
+        };
+        if !cache.is_empty() {
+            let bufs: Vec<vk::CommandBuffer> = cache.into_iter().map(|(_, c)| c).collect();
+            unsafe { self.device.free_command_buffers(self.cmd_pool, &bufs) };
+        }
         unsafe { destroy_runtime(&self.device, &old) };
         Ok(())
+    }
+
+    fn submit_slot_with<F: FnOnce(&mut [f32])>(
+        &mut self,
+        slot: usize,
+        n: usize,
+        fill: F,
+    ) -> Result<(), String> {
+        if slot > 1 {
+            return Err(format!("invalid Vulkan pipeline slot {slot}"));
+        }
+        if n == 0 {
+            if slot == 0 {
+                self.in_flight_n = Some(0);
+                self.in_flight_qp = None;
+            } else if let Some(ps) = self.pipe_slot.as_mut() {
+                ps.in_flight_n = Some(0);
+            }
+            return Ok(());
+        }
+        let in_len = n
+            .checked_mul(324)
+            .ok_or_else(|| format!("batch size {n} overflows input element count"))?;
+        let out_logits_len = n
+            .checked_mul(81)
+            .ok_or_else(|| format!("batch size {n} overflows policy element count"))?;
+        let _ = n
+            .checked_mul(82)
+            .ok_or_else(|| format!("batch size {n} overflows output element count"))?;
+        let _ = u32::try_from(out_logits_len)
+            .map_err(|_| format!("batch size {n} exceeds u32 element index range"))?;
+        if slot == 1 {
+            self.ensure_pipe_slot(n)?;
+        }
+        let cap = if slot == 0 {
+            self.runtime.capacity
+        } else {
+            self.pipe_slot.as_ref().unwrap().runtime.capacity
+        };
+        if n > cap {
+            self.grow_slot(slot, n)?;
+        }
+        unsafe {
+            let rt = if slot == 0 {
+                &self.runtime
+            } else {
+                &self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let in_buf = if rt.direct_in {
+                &rt.bufs.input
+            } else {
+                &rt.staging_in
+            };
+            let ptr = in_buf.map_ptr as *mut f32;
+            if ptr.is_null() {
+                return Err(String::from("input buffer is not mapped"));
+            }
+            let dst = std::slice::from_raw_parts_mut(ptr, in_len);
+            fill(dst);
+        }
+        let (cmd, active_qp) = self.get_or_record_slot_cmd(slot, n)?;
+        let fence = if slot == 0 {
+            self.fence
+        } else {
+            self.pipe_slot.as_ref().unwrap().fence
+        };
+        unsafe {
+            let submit = vk::SubmitInfo {
+                command_buffer_count: 1,
+                p_command_buffers: &cmd,
+                ..Default::default()
+            };
+            self.device
+                .queue_submit(self.queue, &[submit], fence)
+                .map_err(|e| format!("vkQueueSubmit failed: {e:?}"))?;
+        }
+        if slot == 0 {
+            self.in_flight_n = Some(n);
+            self.in_flight_qp = active_qp;
+        } else {
+            self.pipe_slot.as_mut().unwrap().in_flight_n = Some(n);
+        }
+        Ok(())
+    }
+
+    fn slot_ready(&self, slot: usize) -> bool {
+        let (in_flight, fence) = if slot == 0 {
+            (self.in_flight_n, self.fence)
+        } else if let Some(ps) = self.pipe_slot.as_ref() {
+            (ps.in_flight_n, ps.fence)
+        } else {
+            return true;
+        };
+        match in_flight {
+            None | Some(0) => true,
+            Some(_) => matches!(unsafe { self.device.get_fence_status(fence) }, Ok(true)),
+        }
+    }
+
+    fn collect_slot_raw(&mut self, slot: usize) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let (n_opt, fence, active_qp) = if slot == 0 {
+            (
+                self.in_flight_n.take(),
+                self.fence,
+                self.in_flight_qp.take(),
+            )
+        } else if let Some(ps) = self.pipe_slot.as_mut() {
+            (ps.in_flight_n.take(), ps.fence, None)
+        } else {
+            (None, vk::Fence::null(), None)
+        };
+        let n = match n_opt {
+            None => {
+                return Err(format!(
+                    "collect_slot({slot}) called with no in-flight batch"
+                ))
+            }
+            Some(0) => return Ok((Vec::new(), Vec::new())),
+            Some(n) => n,
+        };
+        unsafe {
+            let spin_deadline = std::time::Instant::now() + std::time::Duration::from_micros(1500);
+            let wait_res: Result<(), String> = loop {
+                match self.device.get_fence_status(fence) {
+                    Ok(true) => break Ok(()),
+                    Ok(false) => {
+                        if std::time::Instant::now() >= spin_deadline {
+                            break self
+                                .device
+                                .wait_for_fences(&[fence], true, u64::MAX)
+                                .map_err(|e| format!("vkWaitForFences failed: {e:?}"));
+                        }
+                        std::hint::spin_loop();
+                    }
+                    Err(e) => break Err(format!("vkGetFenceStatus failed: {e:?}")),
+                }
+            };
+            if let Err(err) = wait_res {
+                let _ = self.device.device_wait_idle();
+                let _ = self.device.reset_fences(&[fence]);
+                return Err(err);
+            }
+            self.device
+                .reset_fences(&[fence])
+                .map_err(|e| format!("vkResetFences failed: {e:?}"))?;
+            if let Some(qp) = active_qp {
+                let mut raw = vec![0u64; self.query_count as usize];
+                self.device
+                    .get_query_pool_results(
+                        qp,
+                        0,
+                        &mut raw,
+                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                    )
+                    .map_err(|e| format!("get_query_pool_results failed: {e:?}"))?;
+                self.profile_ms.clear();
+                let ts_mask = if self.timestamp_valid_bits >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << self.timestamp_valid_bits) - 1
+                };
+                for i in 0..self.op_names.len() {
+                    let ticks = raw[i + 1].wrapping_sub(raw[i]) & ts_mask;
+                    let dt = ticks as f64 * self.timestamp_period as f64 / 1.0e6;
+                    self.profile_ms.push((self.op_names[i].clone(), dt));
+                }
+            }
+        }
+        let out_logits_len = n * 81;
+        let out_total_len = n * 82;
+        let mut logits = vec![0.0f32; out_logits_len];
+        let mut values = vec![0.0f32; n];
+        unsafe {
+            let rt = if slot == 0 {
+                &self.runtime
+            } else {
+                &self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let out_buf = if rt.direct_out {
+                &rt.bufs.out
+            } else {
+                &rt.staging_out
+            };
+            let ptr = out_buf.map_ptr as *const f32;
+            if ptr.is_null() {
+                return Err(String::from("output buffer is not mapped"));
+            }
+            let src = std::slice::from_raw_parts(ptr, out_total_len);
+            logits.copy_from_slice(&src[..out_logits_len]);
+            values.copy_from_slice(&src[out_logits_len..]);
+        }
+        Ok((logits, values))
+    }
+
+    fn get_or_record_slot_cmd(
+        &mut self,
+        slot: usize,
+        n: usize,
+    ) -> Result<(vk::CommandBuffer, Option<vk::QueryPool>), String> {
+        let active_qp = if slot == 0 && self.profile_enabled && self.timestamp_supported {
+            self.query_pool
+        } else {
+            None
+        };
+        if active_qp.is_some() {
+            let cmd = self.cmd_buf;
+            self.record_slot_cmd(&self.runtime, cmd, n, active_qp, true)?;
+            return Ok((cmd, active_qp));
+        }
+        let existing = {
+            let cache = if slot == 0 {
+                &mut self.cmd_cache
+            } else {
+                &mut self.pipe_slot.as_mut().unwrap().cmd_cache
+            };
+            if let Some(pos) = cache.iter().position(|&(k, _)| k == n) {
+                let entry = cache.remove(pos);
+                cache.push(entry);
+                Some(entry.1)
+            } else {
+                None
+            }
+        };
+        if let Some(cmd) = existing {
+            return Ok((cmd, None));
+        }
+        let cmd = {
+            let cache = if slot == 0 {
+                &mut self.cmd_cache
+            } else {
+                &mut self.pipe_slot.as_mut().unwrap().cmd_cache
+            };
+            if cache.len() >= CMD_CACHE_CAP {
+                cache.remove(0).1
+            } else {
+                unsafe {
+                    self.device
+                        .allocate_command_buffers(&vk::CommandBufferAllocateInfo {
+                            command_pool: self.cmd_pool,
+                            level: vk::CommandBufferLevel::PRIMARY,
+                            command_buffer_count: 1,
+                            ..Default::default()
+                        })
+                        .map_err(|e| format!("vkAllocateCommandBuffers(cache) failed: {e:?}"))?
+                        .remove(0)
+                }
+            }
+        };
+        let rt = if slot == 0 {
+            &self.runtime
+        } else {
+            &self.pipe_slot.as_ref().unwrap().runtime
+        };
+        if let Err(e) = self.record_slot_cmd(rt, cmd, n, None, false) {
+            unsafe { self.device.free_command_buffers(self.cmd_pool, &[cmd]) };
+            return Err(e);
+        }
+        let cache = if slot == 0 {
+            &mut self.cmd_cache
+        } else {
+            &mut self.pipe_slot.as_mut().unwrap().cmd_cache
+        };
+        cache.push((n, cmd));
+        Ok((cmd, None))
     }
 
     fn check_dispatch(&self, gx: u32, gy: u32, gz: u32) -> Result<(), String> {
@@ -1071,8 +1366,14 @@ impl VulkanNet {
         Ok(())
     }
 
-    fn record_and_submit(&mut self, n: usize) -> Result<(), String> {
-        let cmd = self.cmd_buf;
+    fn record_slot_cmd(
+        &self,
+        runtime: &RuntimeState,
+        cmd: vk::CommandBuffer,
+        n: usize,
+        active_qp: Option<vk::QueryPool>,
+        one_time: bool,
+    ) -> Result<(), String> {
         let total_m_usize = n
             .checked_mul(81)
             .ok_or_else(|| format!("batch size {n} overflows total_m"))?;
@@ -1137,12 +1438,16 @@ impl VulkanNet {
                 .begin_command_buffer(
                     cmd,
                     &vk::CommandBufferBeginInfo {
-                        flags: vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT,
+                        flags: if one_time {
+                            vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT
+                        } else {
+                            vk::CommandBufferUsageFlags::empty()
+                        },
                         ..Default::default()
                     },
                 )
                 .map_err(|e| format!("vkBeginCommandBuffer failed: {e:?}"))?;
-            if self.runtime.direct_in {
+            if runtime.direct_in {
                 self.device.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::HOST,
@@ -1173,8 +1478,8 @@ impl VulkanNet {
                 let in_bytes = (n * 324 * 4) as vk::DeviceSize;
                 self.device.cmd_copy_buffer(
                     cmd,
-                    self.runtime.staging_in.buffer,
-                    self.runtime.bufs.input.buffer,
+                    runtime.staging_in.buffer,
+                    runtime.bufs.input.buffer,
                     &[vk::BufferCopy {
                         src_offset: 0,
                         dst_offset: 0,
@@ -1196,11 +1501,6 @@ impl VulkanNet {
                 );
             }
 
-            let active_qp = if self.profile_enabled {
-                self.query_pool
-            } else {
-                None
-            };
             if let Some(qp) = active_qp {
                 self.device
                     .cmd_reset_query_pool(cmd, qp, 0, self.query_count);
@@ -1223,7 +1523,7 @@ impl VulkanNet {
                             vk::PipelineBindPoint::COMPUTE,
                             self.pipelines.layout,
                             0,
-                            &[self.runtime.desc_sets[n_ops + idx]],
+                            &[runtime.desc_sets[n_ops + idx]],
                             &[],
                         );
                         for tap in 0..SPLIT_TAPS {
@@ -1278,7 +1578,7 @@ impl VulkanNet {
                             vk::PipelineBindPoint::COMPUTE,
                             self.pipelines.layout,
                             0,
-                            &[self.runtime.desc_sets[2 * n_ops + idx]],
+                            &[runtime.desc_sets[2 * n_ops + idx]],
                             &[],
                         );
                         self.device.cmd_push_constants(
@@ -1348,12 +1648,21 @@ impl VulkanNet {
                     OpKind::ConvFast { relu, residual } => {
                         let flags = (relu as u32) | ((residual as u32) << 1);
                         match self.pipelines.conv_coop {
-                            Some(cp) if n > COOP_MIN_BATCH && op.w16_off != 0 => (
-                                cp,
-                                ceil_div(total_m, COOP_TILE_M),
-                                1,
-                                [op.w16_off, op.b_off, total_m, flags, 0, 0, 0, 0],
-                            ),
+                            Some(cp) if n > COOP_MIN_BATCH && op.w16_off != 0 => {
+                                let first_conv = 2usize;
+                                let last_conv = 1 + 2 * self.plan.blocks;
+                                let in_f16 = (idx > first_conv) as u32;
+                                let out_f16 = (idx < last_conv) as u32;
+                                let res_f16 = (idx > first_conv + 1) as u32;
+                                let cflags =
+                                    flags | (in_f16 << 2) | (out_f16 << 3) | (res_f16 << 4);
+                                (
+                                    cp,
+                                    ceil_div(total_m, COOP_TILE_M),
+                                    1,
+                                    [op.w16_off, op.b_off, total_m, cflags, 0, 0, 0, 0],
+                                )
+                            }
                             _ => {
                                 if let Some((tile_m, tile_n, op_pipeline)) =
                                     self.choose_fast_variant(n)
@@ -1412,7 +1721,7 @@ impl VulkanNet {
                     vk::PipelineBindPoint::COMPUTE,
                     self.pipelines.layout,
                     0,
-                    &[self.runtime.desc_sets[idx]],
+                    &[runtime.desc_sets[idx]],
                     &[],
                 );
                 self.device.cmd_push_constants(
@@ -1459,7 +1768,7 @@ impl VulkanNet {
                     );
                 }
             }
-            if self.runtime.direct_out {
+            if runtime.direct_out {
                 self.device.cmd_pipeline_barrier(
                     cmd,
                     vk::PipelineStageFlags::COMPUTE_SHADER,
@@ -1489,8 +1798,8 @@ impl VulkanNet {
                 );
                 self.device.cmd_copy_buffer(
                     cmd,
-                    self.runtime.bufs.out.buffer,
-                    self.runtime.staging_out.buffer,
+                    runtime.bufs.out.buffer,
+                    runtime.staging_out.buffer,
                     &[vk::BufferCopy {
                         src_offset: 0,
                         dst_offset: 0,
@@ -1515,65 +1824,6 @@ impl VulkanNet {
             self.device
                 .end_command_buffer(cmd)
                 .map_err(|e| format!("vkEndCommandBuffer failed: {e:?}"))?;
-            let submit = vk::SubmitInfo {
-                command_buffer_count: 1,
-                p_command_buffers: &cmd,
-                ..Default::default()
-            };
-            self.device
-                .queue_submit(self.queue, &[submit], self.fence)
-                .map_err(|e| format!("vkQueueSubmit failed: {e:?}"))?;
-            // Poll the fence for a short window before falling back to a
-            // blocking wait: on Windows the blocking wait can sleep far longer
-            // than the GPU takes (~0.5 ms wake latency), which dominates the
-            // small-batch / serve round trip where the kernels themselves are
-            // well under 0.5 ms.
-            let spin_deadline = std::time::Instant::now() + std::time::Duration::from_micros(1500);
-            let wait_res: Result<(), String> = loop {
-                match self.device.get_fence_status(self.fence) {
-                    Ok(true) => break Ok(()),
-                    Ok(false) => {
-                        if std::time::Instant::now() >= spin_deadline {
-                            break self
-                                .device
-                                .wait_for_fences(&[self.fence], true, u64::MAX)
-                                .map_err(|e| format!("vkWaitForFences failed: {e:?}"));
-                        }
-                        std::hint::spin_loop();
-                    }
-                    Err(e) => break Err(format!("vkGetFenceStatus failed: {e:?}")),
-                }
-            };
-            if let Err(err) = wait_res {
-                let _ = self.device.device_wait_idle();
-                let _ = self.device.reset_fences(&[self.fence]);
-                return Err(err);
-            }
-            self.device
-                .reset_fences(&[self.fence])
-                .map_err(|e| format!("vkResetFences failed: {e:?}"))?;
-            if let Some(qp) = active_qp {
-                let mut raw = vec![0u64; self.query_count as usize];
-                self.device
-                    .get_query_pool_results(
-                        qp,
-                        0,
-                        &mut raw,
-                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                    )
-                    .map_err(|e| format!("get_query_pool_results failed: {e:?}"))?;
-                self.profile_ms.clear();
-                let ts_mask = if self.timestamp_valid_bits >= 64 {
-                    u64::MAX
-                } else {
-                    (1u64 << self.timestamp_valid_bits) - 1
-                };
-                for i in 0..self.op_names.len() {
-                    let ticks = raw[i + 1].wrapping_sub(raw[i]) & ts_mask;
-                    let dt = ticks as f64 * self.timestamp_period as f64 / 1.0e6;
-                    self.profile_ms.push((self.op_names[i].clone(), dt));
-                }
-            }
         }
         Ok(())
     }
@@ -1600,6 +1850,10 @@ impl Drop for VulkanNet {
         unsafe {
             let _ = self.device.device_wait_idle();
             destroy_runtime(&self.device, &self.runtime);
+            if let Some(ps) = &self.pipe_slot {
+                destroy_runtime(&self.device, &ps.runtime);
+                self.device.destroy_fence(ps.fence, None);
+            }
             let p = &self.pipelines;
             for pipe in [
                 Some(p.pack),
@@ -2520,6 +2774,35 @@ impl crate::worker::BatchNet for VulkanNet {
             return Ok(Vec::new());
         }
         let (logits, values) = self.forward_batch(planes)?;
+        Ok((0..n)
+            .map(|i| {
+                let mut arr = [0.0f32; 81];
+                arr.copy_from_slice(&logits[i * 81..(i + 1) * 81]);
+                (arr, values[i])
+            })
+            .collect())
+    }
+
+    fn supports_pipeline(&self) -> bool {
+        true
+    }
+
+    fn submit_slot(&mut self, slot: usize, planes: &[[f32; 324]]) -> Result<(), String> {
+        let n = planes.len();
+        self.submit_slot_with(slot, n, |dst| {
+            for (i, p) in planes.iter().enumerate() {
+                dst[i * 324..(i + 1) * 324].copy_from_slice(p);
+            }
+        })
+    }
+
+    fn slot_ready(&self, slot: usize) -> bool {
+        VulkanNet::slot_ready(self, slot)
+    }
+
+    fn collect_slot(&mut self, slot: usize) -> Result<crate::worker::NetRows, String> {
+        let (logits, values) = self.collect_slot_raw(slot)?;
+        let n = values.len();
         Ok((0..n)
             .map(|i| {
                 let mut arr = [0.0f32; 81];

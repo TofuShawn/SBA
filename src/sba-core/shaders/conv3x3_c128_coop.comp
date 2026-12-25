@@ -11,15 +11,16 @@
 //     the workgroup covers M_TILE = 64 rows, sharing one B (weight) tile;
 //   - K is walked in 36 blocks of 32 (tap t = kb/4, channel group g = kb%4),
 //     running two 16x16x16 WMMA sub-steps per workgroup barrier;
-//   - A (fp32 activations gathered with the 3x3 halo, converted to f16) and
-//     B (folded f16 weights, [K][128] row-major, loaded as f16vec4) are staged
-//     through shared memory with register-pipelined double buffering (26 KiB
-//     LDS total); the epilogue stages each 16x16 f32 tile through a per-
-//     subgroup scratch with subgroupBarrier() and applies bias + optional
-//     residual + optional ReLU in fp32.
+//   - A (activations gathered with the 3x3 halo) and B (folded f16 weights,
+//     [K][128] row-major, loaded as f16vec4) are staged through shared memory
+//     with register-pipelined double buffering (26 KiB LDS total);
+//   - Activation storage flags in pc.p3 allow keeping the entire residual
+//     tower in packed FP16 (bit2=in_f16, bit3=out_f16, bit4=res_f16) while
+//     accumulators, bias, residual add, and ReLU stay in FP32.
 //
 // Push constants: p0 = w16 element offset, p1 = bias float offset,
-// p2 = total_m, p3 = flags (bit0 relu, bit1 residual), p4..p7 unused.
+// p2 = total_m, p3 = flags (bit0 relu, bit1 residual, bit2 in_f16,
+// bit3 out_f16, bit4 res_f16), p4..p7 unused.
 #version 460
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
@@ -36,13 +37,13 @@ layout(local_size_x = 128) in;
 #define B_BUF 4096u // 32 k rows x 128 f16 per buffer
 
 layout(std430, set = 0, binding = 0) readonly buffer Src {
-    vec4 src4[];
+    uvec4 src_u4[];
 };
 layout(std430, set = 0, binding = 1) writeonly buffer Dst {
-    vec4 dst4[];
+    uvec2 dst_u2[];
 };
 layout(std430, set = 0, binding = 2) readonly buffer Res {
-    vec4 res4[];
+    uvec2 res_u2[];
 };
 layout(std430, set = 0, binding = 3) readonly buffer W {
     vec4 w4[];
@@ -55,7 +56,7 @@ layout(push_constant) uniform Params {
     uint p0; // f16 weight element offset (row-aligned)
     uint p1; // bias float offset (vec4 aligned)
     uint p2; // total_m = N * 81
-    uint p3; // flags: bit0 relu, bit1 residual add
+    uint p3; // flags: bit0 relu, bit1 res, bit2 in_f16, bit3 out_f16, bit4 res_f16
     uint p4;
     uint p5;
     uint p6;
@@ -70,44 +71,74 @@ shared float16_t sA[2][A_BUF];
 shared float16_t sB[2][B_BUF];
 shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup
 
-// Prefetch A for k block KB (32 channels) into four f32 vec4 registers (16 ch).
-#define LOAD_A(KB, R0, R1, R2, R3)                             \
-    {                                                          \
-        uint a_tap = (KB) >> 2u;                               \
-        uint a_g = (KB)&3u;                                    \
-        int a_tap3 = int(a_tap / 3u);                          \
-        int a_ky = a_tap3 - 1;                                 \
-        int a_kx = int(a_tap - uint(a_tap3) * 3u) - 1;         \
-        int a_iy = a_y + a_ky;                                 \
-        int a_ix = a_x + a_kx;                                 \
+// Prefetch A for k block KB (32 channels, 16 per thread half):
+//   - in_f16: 2 uvec4 (32 B, packed 16 f16) into R0..R1
+//   - fp32:   4 uvec4 (64 B, 16 f32)        into R0..R3
+#define LOAD_A(KB, R0, R1, R2, R3)                                         \
+    {                                                                      \
+        uint a_tap = (KB) >> 2u;                                           \
+        uint a_g = (KB)&3u;                                                \
+        int a_tap3 = int(a_tap / 3u);                                      \
+        int a_ky = a_tap3 - 1;                                             \
+        int a_kx = int(a_tap - uint(a_tap3) * 3u) - 1;                     \
+        int a_iy = a_y + a_ky;                                             \
+        int a_ix = a_x + a_kx;                                             \
         bool a_ok = a_row_ok && a_iy >= 0 && a_iy <= 8 && a_ix >= 0 && a_ix <= 8; \
-        uint a_base = a_n81 + uint(a_iy * 9 + a_ix);           \
-        uint a_cb = a_base * 32u + a_g * 8u + a_half * 4u;     \
-        R0 = a_ok ? src4[a_cb + 0u] : vec4(0.0);               \
-        R1 = a_ok ? src4[a_cb + 1u] : vec4(0.0);               \
-        R2 = a_ok ? src4[a_cb + 2u] : vec4(0.0);               \
-        R3 = a_ok ? src4[a_cb + 3u] : vec4(0.0);               \
+        uint a_base = a_n81 + uint(a_iy * 9 + a_ix);                       \
+        if (in_f16) {                                                      \
+            uint a_cb = a_base * 16u + a_g * 4u + a_half * 2u;             \
+            R0 = a_ok ? src_u4[a_cb + 0u] : uvec4(0u);                     \
+            R1 = a_ok ? src_u4[a_cb + 1u] : uvec4(0u);                     \
+        } else {                                                           \
+            uint a_cb = a_base * 32u + a_g * 8u + a_half * 4u;             \
+            R0 = a_ok ? src_u4[a_cb + 0u] : uvec4(0u);                     \
+            R1 = a_ok ? src_u4[a_cb + 1u] : uvec4(0u);                     \
+            R2 = a_ok ? src_u4[a_cb + 2u] : uvec4(0u);                     \
+            R3 = a_ok ? src_u4[a_cb + 3u] : uvec4(0u);                     \
+        }                                                                  \
     }
 
-#define STORE_A(BUF, ROW, HALF, R0, R1, R2, R3)                \
-    {                                                          \
-        uint a_s = (ROW) * 32u + (HALF) * 16u;                 \
-        sA[(BUF)][a_s + 0u] = float16_t((R0).x);               \
-        sA[(BUF)][a_s + 1u] = float16_t((R0).y);               \
-        sA[(BUF)][a_s + 2u] = float16_t((R0).z);               \
-        sA[(BUF)][a_s + 3u] = float16_t((R0).w);               \
-        sA[(BUF)][a_s + 4u] = float16_t((R1).x);               \
-        sA[(BUF)][a_s + 5u] = float16_t((R1).y);               \
-        sA[(BUF)][a_s + 6u] = float16_t((R1).z);               \
-        sA[(BUF)][a_s + 7u] = float16_t((R1).w);               \
-        sA[(BUF)][a_s + 8u] = float16_t((R2).x);               \
-        sA[(BUF)][a_s + 9u] = float16_t((R2).y);               \
-        sA[(BUF)][a_s + 10u] = float16_t((R2).z);              \
-        sA[(BUF)][a_s + 11u] = float16_t((R2).w);              \
-        sA[(BUF)][a_s + 12u] = float16_t((R3).x);              \
-        sA[(BUF)][a_s + 13u] = float16_t((R3).y);              \
-        sA[(BUF)][a_s + 14u] = float16_t((R3).z);              \
-        sA[(BUF)][a_s + 15u] = float16_t((R3).w);              \
+#define STORE_U_F16_PAIR(BUF, OFF, U)                      \
+    {                                                      \
+        vec2 p_ = unpackHalf2x16(U);                       \
+        sA[(BUF)][(OFF)] = float16_t(p_.x);                \
+        sA[(BUF)][(OFF) + 1u] = float16_t(p_.y);           \
+    }
+
+#define STORE_A(BUF, ROW, HALF, R0, R1, R2, R3)                            \
+    {                                                                      \
+        uint a_s = (ROW) * 32u + (HALF) * 16u;                             \
+        if (in_f16) {                                                      \
+            STORE_U_F16_PAIR((BUF), a_s + 0u, (R0).x)                      \
+            STORE_U_F16_PAIR((BUF), a_s + 2u, (R0).y)                      \
+            STORE_U_F16_PAIR((BUF), a_s + 4u, (R0).z)                      \
+            STORE_U_F16_PAIR((BUF), a_s + 6u, (R0).w)                      \
+            STORE_U_F16_PAIR((BUF), a_s + 8u, (R1).x)                      \
+            STORE_U_F16_PAIR((BUF), a_s + 10u, (R1).y)                     \
+            STORE_U_F16_PAIR((BUF), a_s + 12u, (R1).z)                     \
+            STORE_U_F16_PAIR((BUF), a_s + 14u, (R1).w)                     \
+        } else {                                                           \
+            vec4 f0 = uintBitsToFloat(R0);                                 \
+            vec4 f1 = uintBitsToFloat(R1);                                 \
+            vec4 f2 = uintBitsToFloat(R2);                                 \
+            vec4 f3 = uintBitsToFloat(R3);                                 \
+            sA[(BUF)][a_s + 0u] = float16_t(f0.x);                         \
+            sA[(BUF)][a_s + 1u] = float16_t(f0.y);                         \
+            sA[(BUF)][a_s + 2u] = float16_t(f0.z);                         \
+            sA[(BUF)][a_s + 3u] = float16_t(f0.w);                         \
+            sA[(BUF)][a_s + 4u] = float16_t(f1.x);                         \
+            sA[(BUF)][a_s + 5u] = float16_t(f1.y);                         \
+            sA[(BUF)][a_s + 6u] = float16_t(f1.z);                         \
+            sA[(BUF)][a_s + 7u] = float16_t(f1.w);                         \
+            sA[(BUF)][a_s + 8u] = float16_t(f2.x);                         \
+            sA[(BUF)][a_s + 9u] = float16_t(f2.y);                         \
+            sA[(BUF)][a_s + 10u] = float16_t(f2.z);                        \
+            sA[(BUF)][a_s + 11u] = float16_t(f2.w);                        \
+            sA[(BUF)][a_s + 12u] = float16_t(f3.x);                        \
+            sA[(BUF)][a_s + 13u] = float16_t(f3.y);                        \
+            sA[(BUF)][a_s + 14u] = float16_t(f3.z);                        \
+            sA[(BUF)][a_s + 15u] = float16_t(f3.w);                        \
+        }                                                                  \
     }
 
 #define WMMA_STEP(BUF, A_OFF, B_OFF)                                           \
@@ -145,6 +176,10 @@ void main() {
     uint sg = tid >> 6; // subgroup 0/1 (wave64)
     uint lane = tid & 63u;
     uint wg_m = gl_WorkGroupID.x * M_TILE;
+    uint flags = pc.p3;
+    bool in_f16 = (flags & 4u) != 0u;
+    bool out_f16 = (flags & 8u) != 0u;
+    bool res_f16 = (flags & 16u) != 0u;
 
     // A loader: thread -> row (0..63), channel half (0..1) of 16 channels.
     uint a_row = tid >> 1;
@@ -163,7 +198,7 @@ void main() {
     uint b_base4 = (pc.p0 >> 2) + b_row0 * 32u + b_col4;
     uint sb_base = b_row0 * N_CH + (b_col4 << 2);
 
-    vec4 ra0 = vec4(0.0), ra1 = vec4(0.0), ra2 = vec4(0.0), ra3 = vec4(0.0);
+    uvec4 ra0 = uvec4(0u), ra1 = uvec4(0u), ra2 = uvec4(0u), ra3 = uvec4(0u);
     f16vec4 rb[8];
 
     LOAD_A(0u, ra0, ra1, ra2, ra3);
@@ -229,7 +264,6 @@ void main() {
     // Each lane owns one output vec4: row = lane/4, col-vec = lane%4.
     uint e_row = lane >> 2;
     uint e_colv = lane & 3u;
-    uint flags = pc.p3;
     uint wb4 = pc.p1 >> 2;
 #define EPI(ACC, ROWB, COLB)                                                    \
     {                                                                           \
@@ -244,9 +278,23 @@ void main() {
                           sC[sg][e_idx * 4u + 2u], sC[sg][e_idx * 4u + 3u]);    \
             v += w4[wb4 + e_cv];                                                \
             uint gidx = e_mg * 32u + e_cv;                                      \
-            if ((flags & 2u) != 0u) v += res4[gidx];                           \
+            if ((flags & 2u) != 0u) {                                           \
+                if (res_f16) {                                                  \
+                    uvec2 ru = res_u2[gidx];                                    \
+                    v += vec4(unpackHalf2x16(ru.x), unpackHalf2x16(ru.y));      \
+                } else {                                                        \
+                    uvec2 r0 = res_u2[gidx * 2u + 0u];                          \
+                    uvec2 r1 = res_u2[gidx * 2u + 1u];                          \
+                    v += vec4(uintBitsToFloat(r0), uintBitsToFloat(r1));        \
+                }                                                               \
+            }                                                                   \
             if ((flags & 1u) != 0u) v = max(v, vec4(0.0));                      \
-            dst4[gidx] = v;                                                     \
+            if (out_f16) {                                                      \
+                dst_u2[gidx] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));   \
+            } else {                                                            \
+                dst_u2[gidx * 2u + 0u] = floatBitsToUint(v.xy);                 \
+                dst_u2[gidx * 2u + 1u] = floatBitsToUint(v.zw);                 \
+            }                                                                   \
         }                                                                       \
         subgroupMemoryBarrierShared();                                          \
         subgroupBarrier();                                                      \
