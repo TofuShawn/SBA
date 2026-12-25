@@ -46,7 +46,7 @@ flags so you do not have to maintain separate command lines.
 | `fmt` | Check Rust formatting (`cargo fmt --all -- --check`; `fmt-write` fixes) |
 | `mypy` | Type-check FFI boundary modules (`src/engines/native.py`, `src/az/rustbridge.py`) |
 | `clippy` | Run `cargo clippy -D warnings` on `sba_game` |
-| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default `wgpu` + native Vulkan features) |
+| `clippy-core` | Run `cargo clippy -D warnings` on `sba-core` (default native Vulkan feature) |
 | `clippy-tui` | Run `cargo clippy -D warnings` on `sba-tui` (the native Rust terminal UI crate) |
 | `cgate` | Check all eight C files with `-std=c11 -Wall -Wextra -Werror` |
 | `report` | Check every `docs/*_Technical_Report.html` (scores, citations, figure numbering, verbatim code blocks) — the same gates CI and Release run |
@@ -57,7 +57,7 @@ Before committing, run `python dev.py check` (which executes `lint`, `format`,
 `fmt`, `mypy`, `cgate`, `report`, `clippy`, `clippy-core`, `clippy-tui`,
 `test-rust`, `test`, and `self-test` in order and stops on the first failure).
 `clippy-core` compiles
-the default `wgpu` + native Vulkan features without needing a GPU, and `test-rust` already
+the default native Vulkan feature (`vulkan`) without needing a GPU, and `test-rust` already
 switches `sba-core` to `--no-default-features --features cpu`. On headless or
 GPU-less machines, if you build `sba-core` binaries (`sba_debug`,
 `sba_selfplay`, `bench_burn`) for exe-dependent `pytest` tests, pass
@@ -74,7 +74,7 @@ With the default features, `sba_debug`, `bench_burn`, and `sba_selfplay`
 (via `worker::BatchNet`, D77) all run on the native Vulkan engine. Pass
 `--no-default-features --features cpu` for a CPU-only build (free of `ash` /
 Vulkan, used by headless CI), or `--no-default-features --features wgpu` for
-burn/wgpu-only. On devices exposing `VK_KHR_cooperative_matrix` (subgroup 64,
+burn/wgpu-only. On devices exposing `VK_KHR_cooperative_matrix` (subgroup 32 or 64,
 16×16×16 fp16→fp32) the channels=128 3×3 convs run on cooperative matrices;
 other devices keep the fp32 kernels, and `SBA_VK_FP32_CONV=1` forces the fp32
 path at runtime for parity checks.

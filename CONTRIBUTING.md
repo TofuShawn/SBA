@@ -56,7 +56,7 @@ forward extra flags).
 
 **CPU-only / headless environments:**
 
-- `clippy-core` checks the default `wgpu` + native Vulkan features at compile
+- `clippy-core` checks the default native Vulkan feature (`vulkan`) at compile
   time and needs no GPU device.
 - `test-rust` already passes `--no-default-features --features cpu` to
   `sba-core`, so Cargo tests run on CPU without Vulkan/DX12.
@@ -70,8 +70,8 @@ forward extra flags).
   ```
 
   When those binaries are absent, `pytest` skips the exe-dependent tests; if
-  they were built with the default `wgpu` backend (via `python dev.py build`),
-  executing them requires a working GPU runtime.
+  they were built with the default native Vulkan backend (via `python dev.py build`),
+  executing them requires a working Vulkan driver.
 
 CI runs these checks across Linux and Windows, along with `pip-audit` and
 `pytest --cov` (65% minimum floor in [`pyproject.toml`](pyproject.toml)).

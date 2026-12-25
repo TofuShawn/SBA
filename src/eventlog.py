@@ -1,7 +1,7 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Structured JSONL event logger for SBA (shared by Qt, Python TUI, engines, and inference).
+"""Structured JSONL event logger for SBA (shared by QtUI, engines, and inference).
 
 Writes one compact JSON object per line to ``logs/sba.jsonl`` (with automatic
 size-based rotation, 10 MiB × 5 backups). The native Rust TUI (`sba-tui`)
@@ -118,8 +118,9 @@ def emit(event: str, *, source: str = "app", **fields: Any) -> bool:
     }
     # Prefer the shared Rust eventlog sink in sba_engine when available so QtUI
     # and sba-tui share one canonical writer and rotation policy. Skip delegation
-    # when a test overrides MAX_BYTES to exercise size-based rotation locally.
-    if MAX_BYTES == 10 * 1024 * 1024:
+    # when Python overrides the path or MAX_BYTES (e.g. in tests), because the
+    # Rust sink only reads $SBA_EVENT_LOG / logs/sba.jsonl.
+    if _OVERRIDE_PATH is None and MAX_BYTES == 10 * 1024 * 1024:
         try:
             from engines import native as _native
 
