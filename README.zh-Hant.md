@@ -114,7 +114,7 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 
 ---
 
-## 致謝
+## 致謝與演算法出處
 
 - [Qt for Python (PySide6)](https://github.com/qtproject/pyside-pyside-setup) — 桌面版 UI 框架
 - [Ratatui](https://github.com/ratatui/ratatui) + [Crossterm](https://github.com/crossterm-rs/crossterm) — 零 Python 原生 Rust 終端機 UI
@@ -123,3 +123,33 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 - [PyTorch](https://github.com/pytorch/pytorch) & [NumPy](https://github.com/numpy/numpy) — 選用 AlphaZero 訓練與評估
 - [safetensors](https://github.com/huggingface/safetensors) — 跨語言權重與自對弈記錄格式
 - [burn](https://github.com/tracel-ai/burn) — `sba-core` 選用的 `cpu` / `wgpu` / `train` 後端
+- 基礎 Rust crates：[clap](https://github.com/clap-rs/clap)、[rand / rand_distr](https://github.com/rust-random/rand)、[serde / serde_json](https://github.com/serde-rs/json)、[toml](https://github.com/toml-rs/toml)、[sha2](https://github.com/RustCrypto/hashes)、[bytemuck](https://github.com/Lokathor/bytemuck)
+
+### 演算法論文來源
+
+- [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018：雙頭神經網路引導 MCTS 與自對弈訓練
+- [MCTS](https://link.springer.com/chapter/10.1007/978-3-540-75538-8_7) — Coulom 2006：蒙地卡羅樹搜尋
+- [UCT](https://link.springer.com/chapter/10.1007/11871842_29) — Kocsis & Szepesvári 2006：基於 UCB1 的樹選擇策略
+- [RAVE](https://doi.org/10.1145/1273496.1273531) — Gelly & Silver 2007, ICML：AMAF 統計量加速 UCT
+- [GRAVE](https://www.ijcai.org/proceedings/2015/0112.pdf) — Cazenave 2015, IJCAI：參考節點共享 AMAF 統計
+- [Descent / UBFM](https://arxiv.org/abs/2008.01188) — Cohen-Solal 2020：最佳優先極小化極大搜尋變體
+- [Alpha-beta pruning](https://doi.org/10.1016/0004-3702(75)90019-3) — Knuth & Moore 1975：Minimax 剪枝骨幹
+
+---
+
+## 授權條款
+
+Copyright (C) 2026 TofuShawn。以下分段授權同步記載於 [NOTICE](NOTICE)，原始條款全文見 [LICENSE](LICENSE)（GPL-3.0）、[LICENSE.docs](LICENSE.docs)（CC BY-NC 4.0）與 [LICENSE.models](LICENSE.models)（Apache-2.0）：
+
+- **程式碼**：`src/`、`tests/`、`locales/`、C 引擎與全部四個 Rust crates（`sba-core`、`sba-game`、`sba-engine`、`sba-tui`），以及根目錄建置／啟動／發布腳本（`dev.py`、`sba.py`、`start-tui.bat`、`start-tui.sh`、`Cargo.toml`、`pyproject.toml`、`config.toml`、`.github/workflows/`）— **GNU GPL v3 或更新版本（`GPL-3.0-or-later`）**（[LICENSE](LICENSE)）。
+- **技術報告、教學與美術**：`docs/AlphaZero_UTTT_Technical_Report.html`、`docs/Vulkan_Technical_Report.html`（含發布版 HTML/PDF）、`docs/tutorial-zh*.md` 與 `static/backgrounds/*.svg` — **CC BY-NC 4.0**（[LICENSE.docs](LICENSE.docs)）。署名：TofuShawn, *SBA — Basically Awful*。報告內嵌元件維持原授權：Noto Sans TC（SIL OFL 1.1）、highlight.js 主題（BSD-3-Clause）、MathJax 3（Apache-2.0）。
+- **工程紀錄**：`docs/decisions.md`、`docs/development.md`、`docs/architecture.md`、`docs/benchmarks.md`、`docs/cli.md`、`CONTRIBUTING.md`、`docs/releases/*.md` — **GPL-3.0-or-later**。
+- **訓練權重**：發布於 GitHub Releases 的 `.pt` 與 `.safetensors` 權重檔 — **Apache License 2.0**（[LICENSE.models](LICENSE.models)）。
+
+### 第三方字型授權
+
+內附介面與報告字型採用 **SIL Open Font License 1.1**（授權全文置於 `static/fonts/` 與 `docs/assets/fonts/`）：
+
+- [Inter](https://github.com/rsms/inter) — © 2020 The Inter Project Authors（`static/fonts/Inter-*.ttf`，[OFL-Inter.txt](static/fonts/OFL-Inter.txt)）
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — © 2020 The JetBrains Mono Project Authors（`static/fonts/JetBrainsMono-*.ttf`，[OFL-JetBrainsMono.txt](static/fonts/OFL-JetBrainsMono.txt)）
+- [Noto Sans TC](https://github.com/notofonts/noto-cjk) — © 2014–2021 Adobe，保留字型名稱「Source」（`docs/assets/fonts/NotoSansTC-VF.ttf`，[docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt)）

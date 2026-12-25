@@ -114,7 +114,7 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 
 ---
 
-## Credits
+## Credits & Acknowledgments
 
 - [Qt for Python (PySide6)](https://github.com/qtproject/pyside-pyside-setup) — Desktop UI framework
 - [Ratatui](https://github.com/ratatui/ratatui) + [Crossterm](https://github.com/crossterm-rs/crossterm) — Zero-Python native Rust terminal UI
@@ -123,3 +123,35 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 - [PyTorch](https://github.com/pytorch/pytorch) & [NumPy](https://github.com/numpy/numpy) — Optional AlphaZero training & evaluation
 - [safetensors](https://github.com/huggingface/safetensors) — Cross-language weights & self-play record format
 - [burn](https://github.com/tracel-ai/burn) — Optional `cpu` / `wgpu` / `train` backend for `sba-core`
+- Supporting Rust crates: [clap](https://github.com/clap-rs/clap), [rand / rand_distr](https://github.com/rust-random/rand), [serde / serde_json](https://github.com/serde-rs/json), [toml](https://github.com/toml-rs/toml), [sha2](https://github.com/RustCrypto/hashes), [bytemuck](https://github.com/Lokathor/bytemuck)
+
+### Algorithm sources
+
+The engines reimplement these published methods:
+
+- [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018: neural-guided MCTS with policy and value heads, trained by self-play
+- [MCTS](https://link.springer.com/chapter/10.1007/978-3-540-75538-8_7) — Coulom 2006: Monte-Carlo tree search with efficient selectivity and backup operators
+- [UCT](https://link.springer.com/chapter/10.1007/11871842_29) — Kocsis & Szepesvári 2006: UCB1-based tree policy
+- [RAVE](https://doi.org/10.1145/1273496.1273531) — Gelly & Silver 2007, ICML: all-moves-as-first statistics inside UCT
+- [GRAVE](https://www.ijcai.org/proceedings/2015/0112.pdf) — Cazenave 2015, IJCAI: AMAF statistics shared through reference nodes
+- [Descent / UBFM](https://arxiv.org/abs/2008.01188) — Cohen-Solal 2020: best-first minimax search variants
+- [Alpha-beta pruning](https://doi.org/10.1016/0004-3702(75)90019-3) — Knuth & Moore 1975: minimax search backbone
+
+---
+
+## License
+
+Copyright (C) 2026 TofuShawn. The split below is also recorded in [NOTICE](NOTICE); the unmodified license texts live in [LICENSE](LICENSE) (GPL-3.0), [LICENSE.docs](LICENSE.docs) (CC BY-NC 4.0), and [LICENSE.models](LICENSE.models) (Apache-2.0).
+
+- **Code** — `src/`, `tests/`, `locales/`, the C engines and all four Rust crates (`sba-core`, `sba-game`, `sba-engine`, `sba-tui`), plus root build/launcher/release scripts (`dev.py`, `sba.py`, `start-tui.bat`, `start-tui.sh`, `Cargo.toml`, `pyproject.toml`, `config.toml`, `.github/workflows/`) — **GNU GPL v3 or later (`GPL-3.0-or-later`)** ([LICENSE](LICENSE)).
+- **Documents & artwork** — `docs/AlphaZero_UTTT_Technical_Report.html`, `docs/Vulkan_Technical_Report.html` (and released HTML/PDF renditions), `docs/tutorial-zh*.md`, and `static/backgrounds/*.svg` — **CC BY-NC 4.0** ([LICENSE.docs](LICENSE.docs)). Attribution: TofuShawn, *SBA — Basically Awful*. Embedded report assets keep their own licenses: Noto Sans TC (SIL OFL 1.1), highlight.js theme (BSD-3-Clause), MathJax 3 (Apache-2.0).
+- **Engineering records** — `docs/decisions.md`, `docs/development.md`, `docs/architecture.md`, `docs/benchmarks.md`, `docs/cli.md`, `CONTRIBUTING.md`, `docs/releases/*.md` — **GPL-3.0-or-later**.
+- **Trained model weights** — `.pt` and `.safetensors` checkpoints published on GitHub Releases — **Apache License 2.0** ([LICENSE.models](LICENSE.models)).
+
+### Third-party licenses
+
+Bundled UI and report fonts are distributed under the **SIL Open Font License 1.1** (full texts in `static/fonts/` and `docs/assets/fonts/`):
+
+- [Inter](https://github.com/rsms/inter) — © 2020 The Inter Project Authors (`static/fonts/Inter-*.ttf`, [OFL-Inter.txt](static/fonts/OFL-Inter.txt))
+- [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) — © 2020 The JetBrains Mono Project Authors (`static/fonts/JetBrainsMono-*.ttf`, [OFL-JetBrainsMono.txt](static/fonts/OFL-JetBrainsMono.txt))
+- [Noto Sans TC](https://github.com/notofonts/noto-cjk) — © 2014–2021 Adobe, Reserved Font Name 'Source' (`docs/assets/fonts/NotoSansTC-VF.ttf`, [docs/assets/fonts/OFL.txt](docs/assets/fonts/OFL.txt))
