@@ -78,7 +78,7 @@ Full training details in [`docs/AlphaZero_UTTT_Technical_Report.html`](AlphaZero
 
 ## 4. Classical Engine Strength Benchmarks
 
-Re-measured `2026-12-25` on the `SbaBB` C11 engines (`D98`–`D104`, canonical default config, `seed = 12345`, alternating first player; `n = 20` 95% CI ≈ ±22%, for ranking only).
+Re-measured `2026-12-25` on the `SbaBB` C11 engines (`D98`–`D104`, canonical default config, `seed = 12345`, alternating first player; `n = 20–40` games/pair, 95% CI ≈ ±15%–22% as noted per table).
 
 ### All Engines vs Plain MCTS @ 800 (Ultimate · 40 games · 1600 sims / depth 5)
 
