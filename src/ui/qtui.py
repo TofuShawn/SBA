@@ -31,6 +31,8 @@ import math
 import os
 import sys
 
+import eventlog
+
 try:
     from PySide6.QtCore import QPointF, QPropertyAnimation, QRectF, QSettings, Qt
     from PySide6.QtGui import (
@@ -883,6 +885,7 @@ class MainWindow(QMainWindow):
         report = board_report(session.get("game_type"))
         if report is not None:
             log.error("cannot start the game: %s", " ".join(report["missing"]))
+            eventlog.log_error("qt", category="native", message=report["summary"])
             _show_native_failure(self, report["text"])
             return
         # 2. The engines that cannot run without the native engine. This is
@@ -893,6 +896,7 @@ class MainWindow(QMainWindow):
             report = engine_dependency_report(session)
             if report is not None:
                 log.error("cannot start the game: %s", " ".join(report["missing"]))
+                eventlog.log_error("qt", category="native", message=report["summary"])
                 _show_engine_unavailable(self, report)
                 return
         # 3. AlphaZero, which needs torch and a checkpoint rather than a
@@ -901,6 +905,7 @@ class MainWindow(QMainWindow):
         report = _az_engine_unavailable(session)
         if report is not None:
             log.error("cannot start the game: %s", " ".join(report["missing"]))
+            eventlog.log_error("qt", category="alphazero", message=report["summary"])
             _show_engine_unavailable(self, report)
             return
         try:
@@ -911,6 +916,7 @@ class MainWindow(QMainWindow):
             # packaged user never sees — the menu just sits there looking
             # broken. native_report() names the file and the way out.
             log.error("cannot start the game: %s", exc)
+            eventlog.log_error("qt", category="native", message=str(exc))
             _show_native_failure(self, str(exc))
             return
         self._switch_page(self.game_page)

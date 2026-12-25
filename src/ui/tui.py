@@ -25,6 +25,7 @@ import contextlib
 import logging
 import time
 
+import eventlog
 from rich.text import Text
 
 from core.game import (
@@ -1074,7 +1075,19 @@ class GameScreen(Screen):
     def new_game(self):
         s = self.session
         s["game_id"] += 1
+        self._game_started = time.monotonic()
         s["game"] = NormalGame() if s["game_type"] == "normal" else RustUltimateGame()
+        x_type, o_type = side_types(s)
+        eventlog.log_game_start(
+            "tui",
+            game_id=s["game_id"],
+            game_type=s["game_type"],
+            mode=s["mode"],
+            x_player=x_type,
+            o_player=o_type,
+            mcts_budget=s["mcts"],
+            minimax_depth=s.get("minimax_depth", 4),
+        )
         s["moves"] = []
         s["history"] = [history_point(s["game"])]
         s["step"] = 0
@@ -1148,8 +1161,11 @@ class GameScreen(Screen):
         if move not in game.legal_moves():
             return False
         side = game.current
+        is_normal = isinstance(game, NormalGame)
+        before_macro = None if is_normal else game.macro
         apply_move(game, move)
-        log.info("Move: %s -> %s", side, move_text(move))
+        mv_text = move_text(move)
+        log.info("Move: %s -> %s", side, mv_text)
         moves = s["moves"]
         if replay:
             if s["step"] < len(moves) and moves[s["step"]] == move:
@@ -1163,6 +1179,28 @@ class GameScreen(Screen):
             moves.append(move)
             s["history"].append(history_point(game))
             s["step"] = len(moves)
+        eventlog.log_move(
+            "tui",
+            game_id=s["game_id"],
+            ply=s["step"],
+            side=side,
+            game_type="normal" if is_normal else "ultimate",
+            move=move,
+            move_text=mv_text,
+            replay=replay,
+            active_macro=None if is_normal else game.active_macro,
+        )
+        if not is_normal:
+            eventlog.log_macro_events(
+                "tui",
+                game_id=s["game_id"],
+                ply=s["step"],
+                before_macro=before_macro,
+                after_macro=game.macro,
+                trigger_move=move,
+                trigger_move_text=mv_text,
+                replay=replay,
+            )
         s["pvc_paused"] = False
         s["analysis_gen"] += 1
         s["reason_move"] = None
@@ -1220,6 +1258,7 @@ class GameScreen(Screen):
             )
         except Exception as e:  # noqa: BLE001 - report engine failures to the UI
             log.error("AI move failed: %s", e)
+            eventlog.log_error("tui", category="ai_worker", message=str(e))
             self._call_ui(self._ai_failed, gen, gid, tok, str(e))
             return
         elapsed = time.monotonic() - t0
@@ -1620,8 +1659,22 @@ class GameScreen(Screen):
         again.set_class(game is not None and game.is_over(), "show")
 
     def _show_result(self):
-        result = self._game().result()
+        game = self._game()
+        result = game.result()
+        is_normal = isinstance(game, NormalGame)
         log.info("Game over: %s", result)
+        started = getattr(self, "_game_started", None)
+        eventlog.log_game_end(
+            "tui",
+            game_id=self.session["game_id"],
+            game_type="normal" if is_normal else "ultimate",
+            mode=self.session["mode"],
+            result=str(result),
+            winner=result if result in (X, O) else None,
+            plies=self.session["step"],
+            duration_ms=(time.monotonic() - started) * 1e3 if started is not None else None,
+            macro_counts=None if is_normal else eventlog.macro_counts(game.macro),
+        )
         self._update_controls()
 
     # -- buttons ----------------------------------------------------------

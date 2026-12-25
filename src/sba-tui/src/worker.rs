@@ -7,7 +7,8 @@
 
 use crate::az::{AzRuntimeInfo, AzServer};
 use crate::config::AppConfig;
-use crate::state::{AssistItem, GameSnapshot, MovePos};
+use crate::eventlog;
+use crate::state::{AssistItem, BoardKind, GameSnapshot, MovePos};
 use serde_json::{json, Value};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -133,6 +134,28 @@ pub fn spawn_worker() -> (
                     let t0 = Instant::now();
                     let (mv, note) = run_engine_move(&snapshot, &ai_type, &cfg, &mut az);
                     let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+                    let kind = match snapshot {
+                        GameSnapshot::Normal(_) => BoardKind::Normal,
+                        GameSnapshot::Ultimate(_) => BoardKind::Ultimate,
+                    };
+                    let backend = if ai_type == "AlphaZero" {
+                        az.as_ref().map(|s| s.info.backend.as_str())
+                    } else {
+                        None
+                    };
+                    eventlog::log_ai_search(
+                        cfg.session.event_log,
+                        &ai_type,
+                        kind,
+                        snapshot.current_char(),
+                        cfg.session.mcts_budget,
+                        cfg.session.minimax_depth,
+                        elapsed_ms,
+                        mv.as_ref().ok().copied(),
+                        Some(note.as_str()),
+                        backend,
+                        mv.as_ref().err().map(String::as_str),
+                    );
                     let _ = tx_resp.send(WorkerResp::EngineMove {
                         gen,
                         mv,
@@ -182,9 +205,27 @@ fn run_engine_move(
             }
         }
         let srv = az.as_mut().expect("just initialized");
-        let label = format!("AlphaZero | {}", srv.info.backend);
-        return match srv.search(u, cfg.session.mcts_budget, cfg.engine.tree_reuse) {
+        let backend = srv.info.backend.clone();
+        let device = srv.info.device.clone();
+        let coopmat = srv.info.coopmat;
+        let label = format!("AlphaZero | {backend}");
+        let t_inf = Instant::now();
+        let res = srv.search(u, cfg.session.mcts_budget, cfg.engine.tree_reuse);
+        let inf_ms = t_inf.elapsed().as_secs_f64() * 1e3;
+        return match res {
             Ok((Some(code), _val)) if (0..81).contains(&code) => {
+                eventlog::log_infer(
+                    cfg.session.event_log,
+                    "search",
+                    &backend,
+                    Some(&device),
+                    coopmat,
+                    Some(cfg.session.mcts_budget),
+                    Some(cfg.engine.tree_reuse),
+                    inf_ms,
+                    true,
+                    None,
+                );
                 let m = (code / 9) as usize;
                 let i = (code % 9) as usize;
                 (
@@ -192,9 +233,50 @@ fn run_engine_move(
                     format!("{label} | {} sims", cfg.session.mcts_budget),
                 )
             }
-            Ok((Some(code), _val)) => (Err(format!("AlphaZero 回傳越界走法代碼: {code}")), label),
-            Ok((None, _)) => (Err(String::from("無合法落子")), label),
+            Ok((Some(code), _val)) => {
+                let msg = format!("AlphaZero 回傳越界走法代碼: {code}");
+                eventlog::log_infer(
+                    cfg.session.event_log,
+                    "search",
+                    &backend,
+                    Some(&device),
+                    coopmat,
+                    Some(cfg.session.mcts_budget),
+                    Some(cfg.engine.tree_reuse),
+                    inf_ms,
+                    false,
+                    Some(&msg),
+                );
+                (Err(msg), label)
+            }
+            Ok((None, _)) => {
+                eventlog::log_infer(
+                    cfg.session.event_log,
+                    "search",
+                    &backend,
+                    Some(&device),
+                    coopmat,
+                    Some(cfg.session.mcts_budget),
+                    Some(cfg.engine.tree_reuse),
+                    inf_ms,
+                    false,
+                    Some("無合法落子"),
+                );
+                (Err(String::from("無合法落子")), label)
+            }
             Err(e) => {
+                eventlog::log_infer(
+                    cfg.session.event_log,
+                    "search",
+                    &backend,
+                    Some(&device),
+                    coopmat,
+                    Some(cfg.session.mcts_budget),
+                    Some(cfg.engine.tree_reuse),
+                    inf_ms,
+                    false,
+                    Some(&e),
+                );
                 *az = None;
                 (Err(e), label)
             }

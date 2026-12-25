@@ -16,7 +16,9 @@ surface so the historical `from ai import ...` imports keep working.
 
 import os
 import random
+import time
 
+import eventlog
 from az import rustinfer
 
 from config import (
@@ -236,14 +238,45 @@ def get_ai_move(game, ai_type, mcts_budget=800, minimax_depth=3, on_progress=Non
             trace["picked_text"] = ""
             trace["note"] = "game over"
         return None
-    move = _get_ai_move_impl(game, ai_type, mcts_budget, minimax_depth, on_progress, trace)
+    side = game.current
+    game_type = "normal" if isinstance(game, NormalGame) else "ultimate"
+    t0 = time.perf_counter()
+    try:
+        move = _get_ai_move_impl(game, ai_type, mcts_budget, minimax_depth, on_progress, trace)
+    except Exception as exc:
+        eventlog.log_ai_search(
+            "engine",
+            engine=ai_type,
+            game_type=game_type,
+            side=side,
+            budget=mcts_budget,
+            depth=minimax_depth,
+            elapsed_ms=(time.perf_counter() - t0) * 1e3,
+            error=str(exc),
+        )
+        raise
+    elapsed_ms = (time.perf_counter() - t0) * 1e3
     if move is None:
         # last-resort fallback: never hand the UI a None move on a live board
         legal = game.legal_moves()
         move = random.choice(legal) if legal else None
+    mv_text = move_text(move) if move is not None else ""
     if trace is not None:
         trace.setdefault("engine", ai_type)
-        trace["picked_text"] = move_text(move) if move is not None else ""
+        trace["picked_text"] = mv_text
+    eventlog.log_ai_search(
+        "engine",
+        engine=ai_type,
+        game_type=game_type,
+        side=side,
+        budget=mcts_budget,
+        depth=minimax_depth,
+        elapsed_ms=elapsed_ms,
+        move=move,
+        move_text=mv_text,
+        note=trace.get("note") if trace is not None else None,
+        backend=rustinfer.active_backend() if ai_type == "AlphaZero" else None,
+    )
     return move
 
 

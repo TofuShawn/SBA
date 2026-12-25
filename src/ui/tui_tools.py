@@ -19,6 +19,8 @@ import sys
 import time
 import traceback
 
+import eventlog
+
 from rich.markup import escape as _escape_markup
 from textual import work
 from textual.app import App, ComposeResult
@@ -67,6 +69,7 @@ def _crash_log(where, tb):
         with open(path, "a", encoding="utf-8") as f:
             f.write("=== %s %s ===\n" % (where, time.strftime("%F %T")))
             f.write(tb)
+        eventlog.log_error("tui", category="crash", message=where, detail=tb[-1000:])
         return path
     except Exception:  # noqa: BLE001 - the crash log itself is best-effort;
         return None  # never let diagnostics break the error report

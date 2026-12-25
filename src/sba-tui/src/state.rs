@@ -7,6 +7,7 @@
 
 use crate::az::AzRuntimeInfo;
 use crate::config::AppConfig;
+use crate::eventlog;
 use crate::theme::ThemeKind;
 use sba_engine::normal::Normal;
 use sba_game::SbaGame;
@@ -349,6 +350,8 @@ pub struct AppState {
     pub history_paused: bool,
     pub next_ai_due: Option<Instant>,
     pub gen: u64,
+    pub game_id: u64,
+    pub game_started: Option<Instant>,
     pub status_line: String,
     pub status_is_error: bool,
     pub last_move_note: String,
@@ -394,6 +397,8 @@ impl AppState {
             history_paused: false,
             next_ai_due: None,
             gen: 1,
+            game_id: 0,
+            game_started: None,
             status_line: String::from("方向鍵 / WASD 移動，Enter 開始對局，S 儲存 config.toml"),
             status_is_error: false,
             last_move_note: String::new(),
@@ -463,6 +468,8 @@ impl AppState {
     }
 
     pub fn start_new_game(&mut self) {
+        self.game_id = self.game_id.wrapping_add(1);
+        self.game_started = Some(Instant::now());
         let fresh = GameSnapshot::fresh(self.board_kind);
         self.history = vec![HistoryEntry {
             state: fresh,
@@ -492,12 +499,44 @@ impl AppState {
             self.play_mode.label()
         );
         self.screen = Screen::Game;
+
+        let x_player = if self.is_side_human(0) {
+            "Human"
+        } else {
+            self.engine_name_for_side(0)
+        };
+        let o_player = if self.is_side_human(1) {
+            "Human"
+        } else {
+            self.engine_name_for_side(1)
+        };
+        let uses_az = x_player == "AlphaZero" || o_player == "AlphaZero";
+        let az_label = if uses_az {
+            self.az_info.as_ref().map(AzRuntimeInfo::short_label)
+        } else {
+            None
+        };
+        eventlog::log_game_start(
+            self.cfg.session.event_log,
+            self.game_id,
+            self.board_kind,
+            self.play_mode,
+            x_player,
+            o_player,
+            self.cfg.session.mcts_budget,
+            self.cfg.session.minimax_depth,
+            az_label.as_deref(),
+        );
     }
 
     /// Apply a move at `step_idx`, honouring D88 Replay/Research semantics:
     /// if rewound in `Replay` mode and the move equals the recorded next move,
     /// advance without truncating history; otherwise truncate and branch.
     pub fn play_move(&mut self, mv: MovePos, mover_tag: String) -> Result<(), &'static str> {
+        let before = self.current_snapshot().clone();
+        let side = before.current_char();
+        let enabled = self.cfg.session.event_log;
+
         if self.is_rewound()
             && self.rewind_mode == RewindMode::Replay
             && self.history[self.step_idx + 1].last_move == Some(mv)
@@ -509,8 +548,32 @@ impl AppState {
             self.ai_thinking = false;
             self.history_paused = false;
             self.status_is_error = false;
-            if self.current_snapshot().is_over() {
-                self.status_line = match self.current_snapshot().result_code() {
+            let after = self.current_snapshot().clone();
+            let active_macro = match &after {
+                GameSnapshot::Ultimate(u) => Some(u.to_c_parts().3),
+                GameSnapshot::Normal(_) => None,
+            };
+            eventlog::log_move(
+                enabled,
+                self.game_id,
+                self.step_idx,
+                side,
+                self.board_kind,
+                mv,
+                true,
+                active_macro,
+            );
+            eventlog::log_macro_events(
+                enabled,
+                self.game_id,
+                self.step_idx,
+                &before,
+                &after,
+                mv,
+                true,
+            );
+            if after.is_over() {
+                self.status_line = match after.result_code() {
                     1 => String::from("對局結束：X 獲勝！按 N 開新局，[ / ] 回看棋譜"),
                     2 => String::from("對局結束：O 獲勝！按 N 開新局，[ / ] 回看棋譜"),
                     _ => String::from("對局結束：和局！按 N 開新局，[ / ] 回看棋譜"),
@@ -520,7 +583,7 @@ impl AppState {
             }
             return Ok(());
         }
-        let next = self.current_snapshot().apply(mv)?;
+        let next = before.apply(mv)?;
         if self.is_rewound() {
             self.history.truncate(self.step_idx + 1);
             self.revealed_macros = [false; 9];
@@ -538,8 +601,43 @@ impl AppState {
         self.ai_thinking = false;
         self.history_paused = false;
         self.status_is_error = false;
-        if self.current_snapshot().is_over() {
-            self.status_line = match self.current_snapshot().result_code() {
+        let after = self.current_snapshot().clone();
+        let active_macro = match &after {
+            GameSnapshot::Ultimate(u) => Some(u.to_c_parts().3),
+            GameSnapshot::Normal(_) => None,
+        };
+        eventlog::log_move(
+            enabled,
+            self.game_id,
+            self.step_idx,
+            side,
+            self.board_kind,
+            mv,
+            false,
+            active_macro,
+        );
+        eventlog::log_macro_events(
+            enabled,
+            self.game_id,
+            self.step_idx,
+            &before,
+            &after,
+            mv,
+            false,
+        );
+        if after.is_over() {
+            let duration_ms = self.game_started.map(|t| t.elapsed().as_secs_f64() * 1e3);
+            eventlog::log_game_end(
+                enabled,
+                self.game_id,
+                self.board_kind,
+                self.play_mode,
+                after.result_code(),
+                self.step_idx,
+                duration_ms,
+                &after,
+            );
+            self.status_line = match after.result_code() {
                 1 => String::from("對局結束：X 獲勝！按 N 開新局，[ / ] 回看棋譜"),
                 2 => String::from("對局結束：O 獲勝！按 N 開新局，[ / ] 回看棋譜"),
                 _ => String::from("對局結束：和局！按 N 開新局，[ / ] 回看棋譜"),
@@ -549,7 +647,7 @@ impl AppState {
                 "第 {} 手 {} -> 輪到 {}",
                 self.step_idx,
                 mv.label(),
-                self.current_snapshot().current_char()
+                after.current_char()
             );
         }
         Ok(())

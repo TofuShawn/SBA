@@ -93,6 +93,7 @@ _CFG_DEFAULTS = {
         "theme": "DARK",
         "chart_direction": "theme",  # none | theme | green_red
         "rewind_continue": "replay",  # replay | research
+        "event_log": True,  # write structured JSONL events to logs/sba.jsonl
     },
 }
 

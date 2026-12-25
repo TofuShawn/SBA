@@ -35,12 +35,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import eventlog
+from az import rustinfer
 from az.rustbridge import RustUltimateGame
 from core.game import O, X, NormalGame, apply_move
 from engines.ai import analyze_position, az_policy_priors, cfg_engine, get_ai_move, move_text
 from session.SBA import (
     REASON_TEXT,
     alphazero_engine_label,
+    alphazero_model_label,
     current_side_type,
     history_point,
     is_ai_turn,
@@ -72,6 +75,53 @@ def _thinking_done_text(trace, elapsed):
         parts.append(f"{elapsed:.2f} s")
         return " · ".join(parts)
     return f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s"
+
+
+def _log_macro_console(macro_events):
+    """Mirror sub-board win/draw events to the live QtUI console logger."""
+    for ev in macro_events:
+        mc = ev["macro_counts"]
+        tally = f"[X:{mc['X']} O:{mc['O']} D:{mc['D']}]"
+        if ev["event"] == "macro_win":
+            log.info(
+                "Macro win: %s claimed %s on ply %d via %s %s",
+                ev["winner"],
+                ev["macro_pos"],
+                ev["ply"],
+                ev["trigger_move_text"],
+                tally,
+            )
+        else:
+            log.info(
+                "Macro draw: %s drawn on ply %d via %s %s",
+                ev["macro_pos"],
+                ev["ply"],
+                ev["trigger_move_text"],
+                tally,
+            )
+
+
+def _log_ai_search_console(trace, move, elapsed):
+    """Mirror AI move search latency and engine metadata to the QtUI console."""
+    trace = trace or {}
+    engine = trace.get("engine", "AI")
+    backend = rustinfer.active_backend() if engine == "AlphaZero" else None
+    eng_label = f"{engine} ({backend})" if backend else engine
+    details = []
+    if trace.get("budget"):
+        details.append(
+            f"sims={trace['budget']}" if engine == "AlphaZero" else f"budget={trace['budget']}"
+        )
+    if trace.get("note"):
+        details.append(str(trace["note"]))
+    suffix = f" ({', '.join(details)})" if details else ""
+    log.info(
+        "AI search: %s -> %s in %.1f ms%s",
+        eng_label,
+        move_text(move) if move is not None else "-",
+        elapsed * 1e3,
+        suffix,
+    )
 
 
 class AIWorker(QThread):
@@ -119,15 +169,23 @@ class AnalysisWorker(QThread):
             self.result_ready.emit(items, rates)
         except Exception as e:  # noqa: BLE001
             log.error("Analysis failed: %s", e)
+            eventlog.log_error("qt", category="analysis", message=str(e))
             self.result_ready.emit([], (0.5, 0.0, 0.5))
         # the policy heat is a separate single net forward (no search);
         # it never fails the analysis — a missing model or an engine error
         # just means "no heat".
         if self.policy_heat:
+            t0 = time.perf_counter()
             try:
                 heat = az_policy_priors(self.game)
+                if heat is not None:
+                    backend = rustinfer.active_backend() or "native"
+                    log.info(
+                        "Infer priors (%s): %.2f ms", backend, (time.perf_counter() - t0) * 1e3
+                    )
             except Exception as e:  # noqa: BLE001
                 log.error("Policy heat failed: %s", e)
+                eventlog.log_error("qt", category="policy_heat", message=str(e))
                 heat = None
         self.heat_ready.emit(heat)
 
@@ -893,8 +951,40 @@ class GamePage(EndfieldPage):
     def new_game(self):
         s = self.session
         self.game_id += 1
+        self._game_started = time.monotonic()
         self.game = NormalGame() if s["game_type"] == "normal" else RustUltimateGame()
         s["game"] = self.game
+        x_type, o_type = side_types(s)
+        uses_az = "AlphaZero" in (x_type, o_type)
+        az_backend = alphazero_engine_label(s["game_type"]) if uses_az else None
+        az_model = alphazero_model_label(s["game_type"]) if uses_az else None
+        az_suffix = ""
+        if az_backend or az_model:
+            az_parts = [p for p in (az_backend, f"[{az_model}]" if az_model else None) if p]
+            az_suffix = " | AZ=" + " ".join(az_parts)
+        log.info(
+            "Game #%d start: %s | %s | X=%s vs O=%s (mcts=%d, depth=%d)%s",
+            self.game_id,
+            "Normal" if s["game_type"] == "normal" else "Ultimate",
+            s["mode"],
+            x_type,
+            o_type,
+            s["mcts"],
+            s.get("minimax_depth", 4),
+            az_suffix,
+        )
+        eventlog.log_game_start(
+            "qt",
+            game_id=self.game_id,
+            game_type=s["game_type"],
+            mode=s["mode"],
+            x_player=x_type,
+            o_player=o_type,
+            mcts_budget=s["mcts"],
+            minimax_depth=s.get("minimax_depth", 4),
+            az_backend=az_backend,
+            az_model=az_model,
+        )
         self._drop_status_flash()
         self.play_again_btn.setVisible(False)
         self.new_btn.setVisible(True)
@@ -1226,13 +1316,10 @@ class GamePage(EndfieldPage):
     def apply_move(self, move, replay=False):
         self._drop_status_flash()
         side = self.game.current
+        is_normal = isinstance(self.game, NormalGame)
+        before_macro = None if is_normal else self.game.macro
         apply_move(self.game, move)
-        log.info(
-            "Move: %s -> %s [%s]",
-            side,
-            move_text(move),
-            "Normal" if isinstance(self.game, NormalGame) else "Ultimate",
-        )
+        mv_text = move_text(move)
         s = self.session
         moves = s["moves"]
         if replay:
@@ -1254,6 +1341,37 @@ class GamePage(EndfieldPage):
             moves.append(move)
             s["history"].append(self._history_point())
             self.step_idx = len(moves)
+        log.info(
+            "Move #%d: %s -> %s [%s]%s",
+            self.step_idx,
+            side,
+            mv_text,
+            "Normal" if is_normal else "Ultimate",
+            " (replay)" if replay else "",
+        )
+        eventlog.log_move(
+            "qt",
+            game_id=self.game_id,
+            ply=self.step_idx,
+            side=side,
+            game_type="normal" if is_normal else "ultimate",
+            move=move,
+            move_text=mv_text,
+            replay=replay,
+            active_macro=None if is_normal else self.game.active_macro,
+        )
+        if not is_normal:
+            macro_events = eventlog.log_macro_events(
+                "qt",
+                game_id=self.game_id,
+                ply=self.step_idx,
+                before_macro=before_macro,
+                after_macro=self.game.macro,
+                trigger_move=move,
+                trigger_move_text=mv_text,
+                replay=replay,
+            )
+            _log_macro_console(macro_events)
         self.gen += 1
         self.board.set_game(self.game)
         if not replay:
@@ -1352,6 +1470,26 @@ class GamePage(EndfieldPage):
         self.play_again_btn.setVisible(True)
         self.new_btn.setVisible(False)
         log.info("Time out: %s loses on time", side)
+        eventlog.log_error(
+            "qt",
+            category="clock",
+            level="warn",
+            message=f"{side} lost on time",
+        )
+        started = getattr(self, "_game_started", None)
+        is_normal = isinstance(self.game, NormalGame)
+        eventlog.log_game_end(
+            "qt",
+            game_id=self.game_id,
+            game_type="normal" if is_normal else "ultimate",
+            mode=self.session["mode"],
+            result="timeout",
+            winner=winner,
+            plies=self.step_idx,
+            duration_ms=(time.monotonic() - started) * 1e3 if started is not None else None,
+            macro_counts=None if is_normal else eventlog.macro_counts(self.game.macro),
+            reason="time_loss",
+        )
 
     def _update_clock_chips(self):
         """one clock readout in the command bar — `✕ 3:00 │ ○ 2:41`,
@@ -1490,6 +1628,8 @@ class GamePage(EndfieldPage):
         self.busy = False
         if trace is not None:
             self._last_trace = dict(trace)
+        elapsed = time.monotonic() - getattr(self, "_ai_started", time.monotonic())
+        _log_ai_search_console(self._last_trace, move, elapsed)
         self._show_thinking_trace()
         self.apply_move(move)
 
@@ -1498,6 +1638,7 @@ class GamePage(EndfieldPage):
             return
         self.busy = False
         log.error("AI move failed: %s", message)
+        eventlog.log_error("qt", category="ai_worker", message=message)
         self.think_lbl.setVisible(False)
         self.refresh()
         self.status_text.setText(t("AI error: ", "AI 錯誤：") + message)
@@ -1766,10 +1907,31 @@ class GamePage(EndfieldPage):
 
     def show_result(self):
         result = self.game.result()
+        is_normal = isinstance(self.game, NormalGame)
+        started = getattr(self, "_game_started", None)
+        dur_ms = (time.monotonic() - started) * 1e3 if started is not None else None
+        mc = None if is_normal else eventlog.macro_counts(self.game.macro)
+        macro_str = f", macros X:{mc['X']} O:{mc['O']} D:{mc['D']}" if mc else ""
+        dur_str = f", {dur_ms / 1e3:.1f}s" if dur_ms is not None else ""
         log.info(
-            "Game over: %s [%s]",
+            "Game #%d over: %s [%s, %d plies%s%s]",
+            self.game_id,
             result,
-            "Normal" if isinstance(self.game, NormalGame) else "Ultimate",
+            "Normal" if is_normal else "Ultimate",
+            self.step_idx,
+            dur_str,
+            macro_str,
+        )
+        eventlog.log_game_end(
+            "qt",
+            game_id=self.game_id,
+            game_type="normal" if is_normal else "ultimate",
+            mode=self.session["mode"],
+            result=str(result),
+            winner=result if result in (X, O) else None,
+            plies=self.step_idx,
+            duration_ms=dur_ms,
+            macro_counts=mc,
         )
         self._clock_timer.stop()  # game over: clocks freeze (review)
         self._update_clock_chips()

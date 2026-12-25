@@ -65,6 +65,7 @@ pub struct SessionConfig {
     pub minimax_depth: i32,
     pub theme: String,
     pub rewind_continue: String,
+    pub event_log: bool,
 }
 
 impl Default for SessionConfig {
@@ -74,6 +75,7 @@ impl Default for SessionConfig {
             minimax_depth: 4,
             theme: String::from("DARK"),
             rewind_continue: String::from("replay"),
+            event_log: true,
         }
     }
 }

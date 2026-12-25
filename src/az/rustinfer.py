@@ -11,6 +11,7 @@ the pure-Rust burn/wgpu (or cpu) stack without importing ``torch`` or ``numpy``.
 import atexit
 import contextlib
 import json
+import logging
 import os
 import queue
 import statistics
@@ -18,6 +19,7 @@ import subprocess
 import threading
 import time
 
+import eventlog
 from az import rustselfplay
 from config import (
     DEFAULT_BATCH_SIZE,
@@ -29,6 +31,7 @@ from config import (
 )
 
 _MODEL_STEMS = {"normal": "az_normal", "ultimate": "az_ultimate"}
+log = logging.getLogger("sba.infer")
 _READY_TIMEOUT = 30.0
 _REQ_TIMEOUT = 120.0
 _STDERR_KEEP = 8192
@@ -241,6 +244,12 @@ class RustInferClient:
             raise RuntimeError(f"unexpected Rust inference banner: {banner!r}")
         # backend / device / coopmat when the binary reports them (newer builds)
         self.banner = banner
+        backend = banner.get("backend") or "native"
+        device = banner.get("device") or "unknown"
+        coop = " | fp16 CoopMat" if banner.get("coopmat") else ""
+        ch, blk = banner.get("channels"), banner.get("blocks")
+        arch = f" ({ch}ch×{blk}b)" if ch and blk else ""
+        log.info("Infer server ready: %s | %s%s%s", backend, device, coop, arch)
 
     def _pump_stdout(self):
         try:
@@ -332,7 +341,37 @@ class RustInferClient:
                 "tree_reuse": reuse,
             }
         )
-        mv = self.request(payload).get("move")
+        t0 = time.perf_counter()
+        backend = str(self.banner.get("backend") or "unknown")
+        device = self.banner.get("device")
+        coopmat = bool(self.banner.get("coopmat", False))
+        try:
+            mv = self.request(payload).get("move")
+        except Exception as exc:
+            eventlog.log_infer(
+                "infer",
+                op="search",
+                backend=backend,
+                device=device,
+                coopmat=coopmat,
+                sims=int(sims),
+                tree_reuse=reuse,
+                elapsed_ms=(time.perf_counter() - t0) * 1e3,
+                ok=False,
+                error=str(exc),
+            )
+            raise
+        eventlog.log_infer(
+            "infer",
+            op="search",
+            backend=backend,
+            device=device,
+            coopmat=coopmat,
+            sims=int(sims),
+            tree_reuse=reuse,
+            elapsed_ms=(time.perf_counter() - t0) * 1e3,
+            ok=True,
+        )
         return None if mv is None else (int(mv) // 9, int(mv) % 9)
 
     def reset_tree(self):
@@ -350,7 +389,33 @@ class RustInferClient:
             return None
         payload = _board_payload(game)
         payload["op"] = "priors"
-        raw = self.request(payload).get("priors")
+        t0 = time.perf_counter()
+        backend = str(self.banner.get("backend") or "unknown")
+        device = self.banner.get("device")
+        coopmat = bool(self.banner.get("coopmat", False))
+        try:
+            raw = self.request(payload).get("priors")
+        except Exception as exc:
+            eventlog.log_infer(
+                "infer",
+                op="priors",
+                backend=backend,
+                device=device,
+                coopmat=coopmat,
+                elapsed_ms=(time.perf_counter() - t0) * 1e3,
+                ok=False,
+                error=str(exc),
+            )
+            raise
+        eventlog.log_infer(
+            "infer",
+            op="priors",
+            backend=backend,
+            device=device,
+            coopmat=coopmat,
+            elapsed_ms=(time.perf_counter() - t0) * 1e3,
+            ok=True,
+        )
         if not raw:
             return None
         return {(int(k) // 9, int(k) % 9): float(p) for k, p in raw if float(p) > 0.0}
@@ -406,6 +471,15 @@ def get_client(weights_path):
     if replaced is not None:
         replaced.close()
     return new_client
+
+
+def active_backend():
+    """Return the live client's backend name (e.g. 'vulkan'), or None."""
+    with _CLIENT_LOCK:
+        client = _CLIENT
+    if client is None or client._closed:
+        return None
+    return client.banner.get("backend")
 
 
 def reset():

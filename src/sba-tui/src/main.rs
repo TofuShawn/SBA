@@ -10,6 +10,7 @@
 
 mod az;
 mod config;
+mod eventlog;
 mod state;
 mod theme;
 mod ui;
@@ -157,6 +158,9 @@ fn start_game(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
 fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: WorkerResp) {
     match resp {
         WorkerResp::AzStatus { info, error } => {
+            if let Some(ref err) = error {
+                eventlog::log_error(app.cfg.session.event_log, "alphazero", err);
+            }
             app.az_info = info;
             app.az_error = error;
         }
@@ -180,6 +184,7 @@ fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: Work
                     );
                     app.last_move_note = format!("{note} | {elapsed_ms:.0} ms");
                     if let Err(err) = app.play_move(m, mover) {
+                        eventlog::log_error(app.cfg.session.event_log, "move", err);
                         app.status_is_error = true;
                         app.status_line = format!("落子失敗：{err}");
                         app.failed_turn = Some((app.gen, app.step_idx));
@@ -195,6 +200,7 @@ fn handle_worker_resp(app: &mut AppState, tx_req: &Sender<WorkerReq>, resp: Work
                     }
                 }
                 Err(err) => {
+                    eventlog::log_error(app.cfg.session.event_log, "ai_worker", &err);
                     app.status_is_error = true;
                     app.status_line = format!("引擎錯誤：{err}");
                     app.failed_turn = Some((app.gen, app.step_idx));
