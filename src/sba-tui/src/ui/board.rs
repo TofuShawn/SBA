@@ -12,6 +12,7 @@
 //!   automatically switches to identical-geometry ASCII (`+-|`) in legacy
 //!   Windows `conhost.exe`.
 
+use crate::i18n::tr;
 use crate::state::{AppState, BoardKind, GameSnapshot, MovePos};
 use crate::theme::{use_unicode_box, Palette};
 use ratatui::layout::Rect;
@@ -121,15 +122,15 @@ impl BoardHitbox {
 
 pub fn draw_board(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) -> BoardHitbox {
     let title = match app.current_snapshot() {
-        GameSnapshot::Normal(_) => " NORMAL 3x3 棋盤 ",
+        GameSnapshot::Normal(_) => tr(app.lang, "game.board_normal"),
         GameSnapshot::Ultimate(u) => {
             let active = u.active();
             if u.is_over() {
-                " ULTIMATE 9x9 棋盤 | 終局 "
+                tr(app.lang, "game.board_ult_over")
             } else if active < 0 {
-                " ULTIMATE 9x9 棋盤 | 自由盤 (任意未封存小盤) "
+                tr(app.lang, "game.board_ult_free")
             } else {
-                " ULTIMATE 9x9 棋盤 | 指定活躍小盤 (亮框) "
+                tr(app.lang, "game.board_ult_active")
             }
         }
     };

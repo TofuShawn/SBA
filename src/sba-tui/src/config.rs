@@ -64,6 +64,7 @@ pub struct SessionConfig {
     pub mcts_budget: u32,
     pub minimax_depth: i32,
     pub theme: String,
+    pub language: String,
     pub rewind_continue: String,
     pub event_log: bool,
 }
@@ -74,6 +75,7 @@ impl Default for SessionConfig {
             mcts_budget: 800,
             minimax_depth: 4,
             theme: String::from("DARK"),
+            language: String::from("zh-Hant"),
             rewind_continue: String::from("replay"),
             event_log: true,
         }
@@ -224,6 +226,10 @@ impl AppConfig {
             t.insert(
                 String::from("theme"),
                 toml::Value::String(self.session.theme.clone()),
+            );
+            t.insert(
+                String::from("language"),
+                toml::Value::String(self.session.language.clone()),
             );
             t.insert(
                 String::from("rewind_continue"),

@@ -321,6 +321,7 @@ pub struct AppState {
     pub cfg: AppConfig,
     pub cfg_path: PathBuf,
     pub theme: ThemeKind,
+    pub lang: crate::i18n::Lang,
     pub rewind_mode: RewindMode,
 
     // Menu configuration
@@ -364,6 +365,11 @@ impl AppState {
     pub fn new() -> Self {
         let (cfg, cfg_path) = AppConfig::load();
         let theme = ThemeKind::from_str_lossy(&cfg.session.theme);
+        let lang = std::env::var("SBA_LANG")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| crate::i18n::Lang::from_str_lossy(&s))
+            .unwrap_or_else(|| crate::i18n::Lang::from_str_lossy(&cfg.session.language));
         let rewind_mode = RewindMode::from_str_lossy(&cfg.session.rewind_continue);
         let fresh = GameSnapshot::fresh(BoardKind::Ultimate);
         Self {
@@ -371,6 +377,7 @@ impl AppState {
             cfg,
             cfg_path,
             theme,
+            lang,
             rewind_mode,
             menu_cursor: 0,
             board_kind: BoardKind::Ultimate,

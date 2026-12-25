@@ -352,8 +352,7 @@ def engine_dependency_report(session):
     }
 
 
-def t(en: str, zh: str) -> str:
-    return f"{en} — {zh}"
+from i18n import t  # noqa: E402,F401 - re-exported for UI callers
 
 
 # ---------------------------------------------------------------- native layer

@@ -496,6 +496,8 @@ class SettingsPage(EndfieldPage):
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         lay.addWidget(hint)
+        self.lang_combo = qtui._deck_combo()
+        self.lang_combo.activated.connect(self._on_language_chosen)
         self.theme_combo = qtui._deck_combo()
         # activated (a user choice only): showing the live theme on page
         # entry must not re-apply it
@@ -505,6 +507,7 @@ class SettingsPage(EndfieldPage):
         self.rewind_combo = qtui._deck_combo()
         self.rewind_combo.activated.connect(self._on_rewind_chosen)
         rows = (
+            (t("Language", "介面語言"), self.lang_combo),
             (t("Theme", "佈景主題"), self.theme_combo),
             (t("Chart slope", "曲線方向配色"), self.chart_dir_combo),
             (t("After rewind", "回退後續行"), self.rewind_combo),
@@ -522,6 +525,11 @@ class SettingsPage(EndfieldPage):
             row.addWidget(combo, 1)
             row.addStretch(0)
             lay.addLayout(row)
+        self.lang_hint = QLabel("")
+        self.lang_hint.setObjectName("muted")
+        self.lang_hint.setWordWrap(True)
+        lay.addWidget(self.lang_hint)
+        self.sync_language_combo()
         self.sync_theme_combo()
         self.sync_chart_dir_combo()
         self.sync_rewind_combo()
@@ -639,6 +647,26 @@ class SettingsPage(EndfieldPage):
             self._nn_bench_worker = None
         if worker is not None:
             worker.deleteLater()
+
+    def sync_language_combo(self):
+        """List supported i18n languages (en / zh-Hans / zh-Hant) with active selected."""
+        import i18n
+
+        combo = self.lang_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for code in i18n.LANGUAGES:
+            combo.addItem(i18n.LANGUAGE_LABELS[code], code)
+        combo.setCurrentIndex(max(0, combo.findData(i18n.get_language())))
+        combo.blockSignals(False)
+
+    def _on_language_chosen(self, index):
+        import i18n
+
+        code = self.lang_combo.itemData(index)
+        if code:
+            i18n.set_language(code, persist=True)
+            self.lang_hint.setText(i18n.tr("settings.language_hint"))
 
     def sync_theme_combo(self):
         """List the switchable themes with the live one selected."""

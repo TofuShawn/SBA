@@ -11,6 +11,7 @@
 mod az;
 mod config;
 mod eventlog;
+mod i18n;
 mod state;
 mod theme;
 mod ui;
@@ -445,6 +446,14 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
                 app.theme.next().next()
             };
             app.cfg.session.theme = app.theme.as_str().to_string();
+        }
+        MenuField::Language => {
+            app.lang = if delta >= 0 {
+                app.lang.next()
+            } else {
+                app.lang.prev()
+            };
+            app.cfg.session.language = String::from(app.lang.as_code());
         }
         MenuField::StartGame => {}
     }

@@ -6,6 +6,7 @@
 //! indicators, visual sliders, switches, dynamic visibility by `PlayMode`,
 //! and prominent `[ 開始遊戲 ]` button.
 
+use crate::i18n::tr;
 use crate::state::{AppState, BoardKind, PlayMode};
 use crate::theme::{use_unicode_box, Palette};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -53,6 +54,7 @@ pub enum MenuField {
     CvcAuto,
     RewindMode,
     Theme,
+    Language,
     StartGame,
 }
 
@@ -79,6 +81,7 @@ pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
     fields.push(MenuField::Assistant);
     fields.push(MenuField::RewindMode);
     fields.push(MenuField::Theme);
+    fields.push(MenuField::Language);
     fields.push(MenuField::StartGame);
     fields
 }
@@ -166,11 +169,11 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             ),
         ]),
         (None, Some(err)) => Line::from(Span::styled(
-            format!("// AlphaZero 離線 ({err})"),
+            format!("{} ({err})", tr(app.lang, "menu.az_offline")),
             Style::default().fg(pal.muted),
         )),
         (None, None) => Line::from(Span::styled(
-            "// 正在探測 sba_debug Vulkan 推論...",
+            tr(app.lang, "menu.az_probing"),
             Style::default().fg(pal.muted),
         )),
     };
@@ -180,7 +183,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
             Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            "終極井字棋 · 原生 Rust 終端介面 (零 Python / 支援滑鼠與鍵盤)",
+            tr(app.lang, "app.subtitle_tui"),
             Style::default().fg(pal.muted),
         )),
         nn_line,
@@ -505,10 +508,23 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 ));
             }
             MenuField::Theme => {
-                row.push(Span::styled(pad_label(ptr, "介面主題", 14), label_st));
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.theme"), 14),
+                    label_st,
+                ));
                 row.push(Span::styled(
                     format!("  {}", app.theme.as_str()),
                     Style::default().fg(pal.ink),
+                ));
+            }
+            MenuField::Language => {
+                row.push(Span::styled(
+                    pad_label(ptr, tr(app.lang, "menu.language"), 14),
+                    label_st,
+                ));
+                row.push(Span::styled(
+                    format!("  < {} >", app.lang.display_name()),
+                    Style::default().fg(pal.accent).add_modifier(Modifier::BOLD),
                 ));
             }
         }
@@ -532,7 +548,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
     let footer = Paragraph::new(vec![
         Line::from(Span::styled(&app.status_line, status_st)),
         Line::from(Span::styled(
-            "W/S 選擇 | A/D 或滑鼠點擊調整 | Enter 開始 | N 原生引擎資訊 | Shift+S 儲存 | Q 離開",
+            tr(app.lang, "menu.footer"),
             Style::default().fg(pal.muted),
         )),
     ])
@@ -550,7 +566,7 @@ pub fn draw_native_info_modal(frame: &mut Frame, area: Rect, app: &AppState, pal
     let rect = Rect::new(x, y, w, h);
 
     frame.render_widget(ratatui::widgets::Clear, rect);
-    let block = pal.panel_block(" 原生引擎層詳情 (N / Esc 關閉) ", true);
+    let block = pal.panel_block(tr(app.lang, "native.title"), true);
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 

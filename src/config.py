@@ -91,6 +91,7 @@ _CFG_DEFAULTS = {
         "mcts_budget": 800,
         "minimax_depth": 4,
         "theme": "DARK",
+        "language": "zh-Hant",  # en | zh-Hans | zh-Hant
         "chart_direction": "theme",  # none | theme | green_red
         "rewind_continue": "replay",  # replay | research
         "event_log": True,  # write structured JSONL events to logs/sba.jsonl

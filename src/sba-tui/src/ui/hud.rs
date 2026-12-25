@@ -6,6 +6,7 @@
 //! Game Info, Best Moves (collapsed by default, click to toggle), History, and
 //! CvC Controls (only visible in CvC mode).
 
+use crate::i18n::tr;
 use crate::state::{AppState, BoardKind, GameSnapshot, MovePos, PlayMode};
 use crate::theme::{use_unicode_box, Palette};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -57,8 +58,8 @@ pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
         .split(inner);
 
     let title = match app.board_kind {
-        BoardKind::Ultimate => "Ultimate Tic Tac Toe - 終極井字棋",
-        BoardKind::Normal => "Normal Tic Tac Toe - 普通井字棋",
+        BoardKind::Ultimate => tr(app.lang, "app.title_ultimate"),
+        BoardKind::Normal => tr(app.lang, "app.title_normal"),
     };
     frame.render_widget(
         Paragraph::new(Span::styled(
@@ -78,21 +79,39 @@ pub fn draw_header(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) 
         .add_modifier(Modifier::BOLD);
 
     frame.render_widget(
-        Paragraph::new(Span::styled(" [新遊戲] ", btn_style)),
+        Paragraph::new(Span::styled(
+            format!(" [{}] ", tr(app.lang, "game.btn_new")),
+            btn_style,
+        )),
         cols[1],
     );
     let btn_again = if show_again {
         frame.render_widget(
-            Paragraph::new(Span::styled(" [再玩一次] ", btn_accent)),
+            Paragraph::new(Span::styled(
+                format!(" [{}] ", tr(app.lang, "game.btn_again")),
+                btn_accent,
+            )),
             cols[2],
         );
         Some(cols[2])
     } else {
         None
     };
-    frame.render_widget(Paragraph::new(Span::styled(" [主題] ", btn_style)), cols[3]);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!(" [{}] ", tr(app.lang, "game.btn_theme")),
+            btn_style,
+        )),
+        cols[3],
+    );
     frame.render_widget(Paragraph::new(Span::styled(" [?] ", btn_style)), cols[4]);
-    frame.render_widget(Paragraph::new(Span::styled(" [選單] ", btn_style)), cols[5]);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!(" [{}] ", tr(app.lang, "game.btn_menu")),
+            btn_style,
+        )),
+        cols[5],
+    );
 
     TopbarHitboxes {
         btn_new: cols[1],
