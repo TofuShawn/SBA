@@ -522,7 +522,11 @@ def analyze(
         mv = it.get("move")
         if isinstance(mv, list) and len(mv) == 2:
             items.append(
-                ((int(mv[0]), int(mv[1])), float(it.get("pct", 0.0)), str(it.get("reason", "")))
+                {
+                    "move": (int(mv[0]), int(mv[1])),
+                    "pct": float(it.get("pct", 0.0)),
+                    "reason": str(it.get("reason", "")),
+                }
             )
     return items, rates
 
