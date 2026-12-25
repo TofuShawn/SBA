@@ -1820,7 +1820,8 @@ fn mcts_move(
 <h3>7.1 小結</h3>
 <ul>
   <li><b>遊戲側</b>：Minimax Pro 與 MCTS 家族已全數下沉 C 後端（D51、D65）；在現行優化基準下，MCTS / RAVE / GRAVE 實測統計持平（D21）。</li>
-  <li><b>深度學習側（歷史 → D75 突破）</b>：舊配方 6000 局對等預算 MCTS 僅 23.3%（6W/2D/22L）；修復 macro-major D4、遮罩先驗/KL、真 <span class="kbd">AdamW</span>、未銳化策略目標與 Stage-1 尖銳度後（D75），純網路 <span class="kbd">s1v4</span>（累計 15,000 局、<span class="kbd">sims=1600</span>）達 <b>RAW 100.0%</b>（40W/0D/0L）、<b>200v200 93.8%</b>（36W/3D/1L）、<b>800v800 70.0%</b>（18W/6D/6L）、<b>1600v1600 63.3%</b>（15W/8D/7L），且證實 <span class="kbd">terminal ±1</span> Stage-2 會造成 <span class="kbd">tanh</span> 飽和崩跌。</li>
+  <li><b>深度學習側（歷史 → D75 突破）</b>：舊配方 6000 局對等預算 MCTS 僅 23.3%（6W/2D/22L）；修復 macro-major D4、遮罩先驗/KL、真 <span class="kbd">AdamW</span>、未銳化策略目標與 Stage-1 尖銳度後（D75），純網路 <span class="kbd">s1v4</span>（累計 15,000 局、<span class="kbd">sims=1600</span>）達 <b>RAW 100.0%</b>（40W/0D/0L）、<b>200v200 93.8%</b>（36W/3D/1L）、<b>800v800 70.0%</b>（18W/6D/6L）、<b>1600v1600 63.3%</b>（15W/8D/7L），且證實早期低緩衝 <span class="kbd">terminal ±1</span> Stage-2（<span class="kbd">s2v3</span>）會造成 <span class="kbd">tanh</span> 飽和崩跌。</li>
+  <li><b>v2.0 補記（Stage-2 <span class="kbd">v2c</span> 自對弈突破，2026-12-25）</b>：從 <span class="kbd">s1v4</span> 改以<b>高搜索（<span class="kbd">sims=1600</span>）＋大緩衝（<span class="kbd">replay_cap=60k→100k</span>）＋低微調學習率（<span class="kbd">lr=1e-4→1.6e-5</span>）＋單步更新（<span class="kbd">steps_per_game=1</span>）</b>在 Colab L4 原生 Vulkan <span class="kbd">wave32</span> CoopMat 上完成累計 13,000 局 Stage-2 <span class="kbd">terminal</span> 自對弈後，成功打破早期 <span class="kbd">s2v3</span> 的過擬合與飽和崩跌。隨 v2.0.0 發布之 <span class="kbd">v2c</span> 權重（SHA-256 <span class="kbd">242f3f33…</span>）在同開局對照實測達：對 Plain MCTS @ 800（100 局）<b>94.5%</b>（92W/5D/3L）、對 C MCTS（Heuristic）800v800 <b>92.5%</b>（36W/2D/2L）與 1600v1600 <b>81.2%</b>（31W/3D/6L）、對古典最強 <span class="kbd">MCTS+GRAVE</span> 1600v1600 <b>78.8%</b>（27W/9D/4L），直接內戰 800v800 勝 <span class="kbd">s1v4</span> <b>61.2%</b>（20W/9D/11L）。</li>
   <li><b>工程整合</b>：256 寬固定批次、單一 <span class="kbd">.safetensors</span> 權重（D74）、免 <span class="kbd">torch</span> Rust 推論（D72）、跨語言配方契約測試與 <span class="kbd">worker.rs</span> atomic <span class="kbd">Release</span>/<span class="kbd">Acquire</span> 競態修復（<span class="kbd">912b8d0</span>），讓訓練、測試與 CI 跨平台全綠。</li>
 </ul>
 
@@ -2041,6 +2042,7 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 10 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
     <tr><td>v1.6</td><td>2026-12-20</td><td>對齊 <span class="kbd">dev</span> <span class="kbd">912b8d0</span> / D70–D75：更新 §1、§2.6、§4.2、§4.3.2、§4.5、§5.1、§6.0–6.4、§7、A.1–A.3；新增表 7–8 與圖 5–6（完整 <span class="kbd">s1v2</span>→<span class="kbd">s1v3</span>→<span class="kbd">s2v3</span>→<span class="kbd">s2v3_rm</span>→<span class="kbd">s1v4</span> 消融與 10-bin 收斂曲線、RX 7900 XTX vs Colab L4 剖析）</td></tr>
     <tr><td>v1.7</td><td>2026-12-21</td><td>同步程式碼區塊、行內行號與退役<b>現況</b>註記至 <span class="kbd">dev</span> <span class="kbd">795fe14</span>（D94/D97）：§2.4–§2.6、§3.1–§3.8、§4.1–§4.3、§5.1–§5.4、§7.2、A.1–A.3；表 10 補列 D76–D97；正文歷史敘述與量測數據保留 v1.6 基準</td></tr>
+    <tr><td>v1.8</td><td>2026-12-25</td><td>§7.1 補記 v2.0.0 Stage-2 <span class="kbd">v2c</span>（13,000 局 <span class="kbd">sims=1600</span> / <span class="kbd">replay_cap=100k</span> / <span class="kbd">terminal</span>）實測突破（Plain@800 94.5%、800v800 92.5%、1600v1600 81.2%、vs GRAVE 78.8%）</td></tr>
   </tbody>
 </table>
 </section>
