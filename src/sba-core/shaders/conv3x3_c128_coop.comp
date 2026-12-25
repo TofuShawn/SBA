@@ -2,25 +2,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Cooperative-matrix (VK_KHR_cooperative_matrix) 3x3 same-padding conv for
-// channels=128. Same implicit GEMM as conv3x3_c128.comp (M = N*81 positions,
-// K = 9*128 = 1152 tap-major, N = 128 out channels) but the multiply runs on
-// the WMMA units as coopmat<f16> x coopmat<f16> -> coopmat<f32> (16x16x16,
-// subgroup scope, subgroup size 64 = one RDNA3 wave):
-//   - workgroup = 128 threads = 2 subgroups (2 waves);
-//   - each subgroup computes 32 rows x 128 cols = 2x8 accumulator tiles;
-//     the workgroup covers M_TILE = 64 rows, sharing one B (weight) tile;
+// channels=128 with N_TILE=64 (gy=2) and pure FP16 activation I/O:
+//   - workgroup = 128 threads = 2 subgroups (2 RDNA3 wave64s);
+//   - grid = (ceil(M/64), 2, 1): each WG covers 64 rows x 64 output channels,
+//     doubling WG count to keep 96 CUs saturated even at N=16/64 while halving
+//     per-WG sB LDS and accumulator VGPRs (8 MatC tiles per subgroup vs 16);
 //   - K is walked in 36 blocks of 32 (tap t = kb/4, channel group g = kb%4),
-//     running two 16x16x16 WMMA sub-steps per workgroup barrier;
-//   - A (activations gathered with the 3x3 halo) and B (folded f16 weights,
-//     [K][128] row-major, loaded as f16vec4) are staged through shared memory
-//     with register-pipelined double buffering (26 KiB LDS total);
-//   - Activation storage flags in pc.p3 allow keeping the entire residual
-//     tower in packed FP16 (bit2=in_f16, bit3=out_f16, bit4=res_f16) while
-//     accumulators, bias, residual add, and ReLU stay in FP32.
+//     two 16x16x16 WMMA sub-steps per workgroup barrier;
+//   - sA (A_STRIDE=40) and sB (B_STRIDE=72) carry +8 f16 padding to avoid LDS
+//     bank conflicts (total LDS = 21.5 KiB <= 32 KiB);
+//   - Direct f16vec4 loads/stores on Src/Dst/Res (zero f16<->f32 round-trip);
+//   - Specialization constants (constant_id 0=relu, 1=residual) eliminate
+//     runtime branches in the epilogue.
 //
 // Push constants: p0 = w16 element offset, p1 = bias float offset,
-// p2 = total_m, p3 = flags (bit0 relu, bit1 residual, bit2 in_f16,
-// bit3 out_f16, bit4 res_f16), p4..p7 unused.
+// p2 = total_m, p3..p7 unused.
 #version 460
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
@@ -30,20 +26,26 @@
 
 layout(local_size_x = 128) in;
 
+layout(constant_id = 0) const bool SPEC_RELU = true;
+layout(constant_id = 1) const bool SPEC_RESIDUAL = false;
+
 #define M_TILE 64u
+#define N_TILE 64u
 #define N_CH 128u
 #define K_STEPS 36u // 9 taps x 4 channel groups of 32
-#define A_BUF 2048u // 64 rows x 32 f16 per buffer
-#define B_BUF 4096u // 32 k rows x 128 f16 per buffer
+#define A_STRIDE 40u // 32 + 8 f16 pad
+#define B_STRIDE 72u // 64 + 8 f16 pad
+#define A_BUF (64u * A_STRIDE) // 2560 f16 = 5 KiB
+#define B_BUF (32u * B_STRIDE) // 2304 f16 = 4.5 KiB
 
 layout(std430, set = 0, binding = 0) readonly buffer Src {
-    uvec4 src_u4[];
+    f16vec4 src_h4[];
 };
 layout(std430, set = 0, binding = 1) writeonly buffer Dst {
-    uvec2 dst_u2[];
+    f16vec4 dst_h4[];
 };
 layout(std430, set = 0, binding = 2) readonly buffer Res {
-    uvec2 res_u2[];
+    f16vec4 res_h4[];
 };
 layout(std430, set = 0, binding = 3) readonly buffer W {
     vec4 w4[];
@@ -56,7 +58,7 @@ layout(push_constant) uniform Params {
     uint p0; // f16 weight element offset (row-aligned)
     uint p1; // bias float offset (vec4 aligned)
     uint p2; // total_m = N * 81
-    uint p3; // flags: bit0 relu, bit1 res, bit2 in_f16, bit3 out_f16, bit4 res_f16
+    uint p3;
     uint p4;
     uint p5;
     uint p6;
@@ -71,9 +73,6 @@ shared float16_t sA[2][A_BUF];
 shared float16_t sB[2][B_BUF];
 shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup
 
-// Prefetch A for k block KB (32 channels, 16 per thread half):
-//   - in_f16: 2 uvec4 (32 B, packed 16 f16) into R0..R1
-//   - fp32:   4 uvec4 (64 B, 16 f32)        into R0..R3
 #define LOAD_A(KB, R0, R1, R2, R3)                                         \
     {                                                                      \
         uint a_tap = (KB) >> 2u;                                           \
@@ -85,90 +84,50 @@ shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup
         int a_ix = a_x + a_kx;                                             \
         bool a_ok = a_row_ok && a_iy >= 0 && a_iy <= 8 && a_ix >= 0 && a_ix <= 8; \
         uint a_base = a_n81 + uint(a_iy * 9 + a_ix);                       \
-        if (in_f16) {                                                      \
-            uint a_cb = a_base * 16u + a_g * 4u + a_half * 2u;             \
-            R0 = a_ok ? src_u4[a_cb + 0u] : uvec4(0u);                     \
-            R1 = a_ok ? src_u4[a_cb + 1u] : uvec4(0u);                     \
-        } else {                                                           \
-            uint a_cb = a_base * 32u + a_g * 8u + a_half * 4u;             \
-            R0 = a_ok ? src_u4[a_cb + 0u] : uvec4(0u);                     \
-            R1 = a_ok ? src_u4[a_cb + 1u] : uvec4(0u);                     \
-            R2 = a_ok ? src_u4[a_cb + 2u] : uvec4(0u);                     \
-            R3 = a_ok ? src_u4[a_cb + 3u] : uvec4(0u);                     \
-        }                                                                  \
+        uint a_cb = a_base * 32u + a_g * 8u + a_half * 4u;                 \
+        R0 = a_ok ? src_h4[a_cb + 0u] : f16vec4(0.0);                      \
+        R1 = a_ok ? src_h4[a_cb + 1u] : f16vec4(0.0);                      \
+        R2 = a_ok ? src_h4[a_cb + 2u] : f16vec4(0.0);                      \
+        R3 = a_ok ? src_h4[a_cb + 3u] : f16vec4(0.0);                      \
     }
 
-#define STORE_U_F16_PAIR(BUF, OFF, U)                      \
-    {                                                      \
-        vec2 p_ = unpackHalf2x16(U);                       \
-        sA[(BUF)][(OFF)] = float16_t(p_.x);                \
-        sA[(BUF)][(OFF) + 1u] = float16_t(p_.y);           \
+#define STORE_A(BUF, ROW, HALF, R0, R1, R2, R3)    \
+    {                                              \
+        uint a_s = (ROW) * A_STRIDE + (HALF) * 16u; \
+        sA[(BUF)][a_s + 0u] = (R0).x;              \
+        sA[(BUF)][a_s + 1u] = (R0).y;              \
+        sA[(BUF)][a_s + 2u] = (R0).z;              \
+        sA[(BUF)][a_s + 3u] = (R0).w;              \
+        sA[(BUF)][a_s + 4u] = (R1).x;              \
+        sA[(BUF)][a_s + 5u] = (R1).y;              \
+        sA[(BUF)][a_s + 6u] = (R1).z;              \
+        sA[(BUF)][a_s + 7u] = (R1).w;              \
+        sA[(BUF)][a_s + 8u] = (R2).x;              \
+        sA[(BUF)][a_s + 9u] = (R2).y;              \
+        sA[(BUF)][a_s + 10u] = (R2).z;             \
+        sA[(BUF)][a_s + 11u] = (R2).w;             \
+        sA[(BUF)][a_s + 12u] = (R3).x;             \
+        sA[(BUF)][a_s + 13u] = (R3).y;             \
+        sA[(BUF)][a_s + 14u] = (R3).z;             \
+        sA[(BUF)][a_s + 15u] = (R3).w;             \
     }
 
-#define STORE_A(BUF, ROW, HALF, R0, R1, R2, R3)                            \
-    {                                                                      \
-        uint a_s = (ROW) * 32u + (HALF) * 16u;                             \
-        if (in_f16) {                                                      \
-            STORE_U_F16_PAIR((BUF), a_s + 0u, (R0).x)                      \
-            STORE_U_F16_PAIR((BUF), a_s + 2u, (R0).y)                      \
-            STORE_U_F16_PAIR((BUF), a_s + 4u, (R0).z)                      \
-            STORE_U_F16_PAIR((BUF), a_s + 6u, (R0).w)                      \
-            STORE_U_F16_PAIR((BUF), a_s + 8u, (R1).x)                      \
-            STORE_U_F16_PAIR((BUF), a_s + 10u, (R1).y)                     \
-            STORE_U_F16_PAIR((BUF), a_s + 12u, (R1).z)                     \
-            STORE_U_F16_PAIR((BUF), a_s + 14u, (R1).w)                     \
-        } else {                                                           \
-            vec4 f0 = uintBitsToFloat(R0);                                 \
-            vec4 f1 = uintBitsToFloat(R1);                                 \
-            vec4 f2 = uintBitsToFloat(R2);                                 \
-            vec4 f3 = uintBitsToFloat(R3);                                 \
-            sA[(BUF)][a_s + 0u] = float16_t(f0.x);                         \
-            sA[(BUF)][a_s + 1u] = float16_t(f0.y);                         \
-            sA[(BUF)][a_s + 2u] = float16_t(f0.z);                         \
-            sA[(BUF)][a_s + 3u] = float16_t(f0.w);                         \
-            sA[(BUF)][a_s + 4u] = float16_t(f1.x);                         \
-            sA[(BUF)][a_s + 5u] = float16_t(f1.y);                         \
-            sA[(BUF)][a_s + 6u] = float16_t(f1.z);                         \
-            sA[(BUF)][a_s + 7u] = float16_t(f1.w);                         \
-            sA[(BUF)][a_s + 8u] = float16_t(f2.x);                         \
-            sA[(BUF)][a_s + 9u] = float16_t(f2.y);                         \
-            sA[(BUF)][a_s + 10u] = float16_t(f2.z);                        \
-            sA[(BUF)][a_s + 11u] = float16_t(f2.w);                        \
-            sA[(BUF)][a_s + 12u] = float16_t(f3.x);                        \
-            sA[(BUF)][a_s + 13u] = float16_t(f3.y);                        \
-            sA[(BUF)][a_s + 14u] = float16_t(f3.z);                        \
-            sA[(BUF)][a_s + 15u] = float16_t(f3.w);                        \
-        }                                                                  \
-    }
-
-#define WMMA_STEP(BUF, A_OFF, B_OFF)                                           \
-    {                                                                          \
-        coopMatLoad(ma0, sA[(BUF)], (A_OFF), 32, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(ma1, sA[(BUF)], (A_OFF) + 512u, 32, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb0, sB[(BUF)], (B_OFF) + 0u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb1, sB[(BUF)], (B_OFF) + 16u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb2, sB[(BUF)], (B_OFF) + 32u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb3, sB[(BUF)], (B_OFF) + 48u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb4, sB[(BUF)], (B_OFF) + 64u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb5, sB[(BUF)], (B_OFF) + 80u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb6, sB[(BUF)], (B_OFF) + 96u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        coopMatLoad(mb7, sB[(BUF)], (B_OFF) + 112u, 128, gl_CooperativeMatrixLayoutRowMajor); \
-        c00 = coopMatMulAdd(ma0, mb0, c00);                                    \
-        c01 = coopMatMulAdd(ma0, mb1, c01);                                    \
-        c02 = coopMatMulAdd(ma0, mb2, c02);                                    \
-        c03 = coopMatMulAdd(ma0, mb3, c03);                                    \
-        c04 = coopMatMulAdd(ma0, mb4, c04);                                    \
-        c05 = coopMatMulAdd(ma0, mb5, c05);                                    \
-        c06 = coopMatMulAdd(ma0, mb6, c06);                                    \
-        c07 = coopMatMulAdd(ma0, mb7, c07);                                    \
-        c10 = coopMatMulAdd(ma1, mb0, c10);                                    \
-        c11 = coopMatMulAdd(ma1, mb1, c11);                                    \
-        c12 = coopMatMulAdd(ma1, mb2, c12);                                    \
-        c13 = coopMatMulAdd(ma1, mb3, c13);                                    \
-        c14 = coopMatMulAdd(ma1, mb4, c14);                                    \
-        c15 = coopMatMulAdd(ma1, mb5, c15);                                    \
-        c16 = coopMatMulAdd(ma1, mb6, c16);                                    \
-        c17 = coopMatMulAdd(ma1, mb7, c17);                                    \
+#define WMMA_STEP(BUF, A_OFF, B_OFF)                                                     \
+    {                                                                                    \
+        coopMatLoad(ma0, sA[(BUF)], (A_OFF), A_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(ma1, sA[(BUF)], (A_OFF) + 16u * A_STRIDE, A_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb0, sB[(BUF)], (B_OFF) + 0u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb1, sB[(BUF)], (B_OFF) + 16u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb2, sB[(BUF)], (B_OFF) + 32u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb3, sB[(BUF)], (B_OFF) + 48u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        c00 = coopMatMulAdd(ma0, mb0, c00);                                              \
+        c01 = coopMatMulAdd(ma0, mb1, c01);                                              \
+        c02 = coopMatMulAdd(ma0, mb2, c02);                                              \
+        c03 = coopMatMulAdd(ma0, mb3, c03);                                              \
+        c10 = coopMatMulAdd(ma1, mb0, c10);                                              \
+        c11 = coopMatMulAdd(ma1, mb1, c11);                                              \
+        c12 = coopMatMulAdd(ma1, mb2, c12);                                              \
+        c13 = coopMatMulAdd(ma1, mb3, c13);                                              \
     }
 
 void main() {
@@ -176,10 +135,7 @@ void main() {
     uint sg = tid >> 6; // subgroup 0/1 (wave64)
     uint lane = tid & 63u;
     uint wg_m = gl_WorkGroupID.x * M_TILE;
-    uint flags = pc.p3;
-    bool in_f16 = (flags & 4u) != 0u;
-    bool out_f16 = (flags & 8u) != 0u;
-    bool res_f16 = (flags & 16u) != 0u;
+    uint gy = gl_WorkGroupID.y; // 0 => ch 0..63, 1 => ch 64..127
 
     // A loader: thread -> row (0..63), channel half (0..1) of 16 channels.
     uint a_row = tid >> 1;
@@ -192,24 +148,24 @@ void main() {
     int a_x = int(a_rem - uint(a_y) * 9u);
     uint a_n81 = a_n * 81u;
 
-    // B loader: coalesced f16vec4 copy (8 f16vec4 = 32 f16 per thread, 4 rows apart).
-    uint b_row0 = tid >> 5;
-    uint b_col4 = tid & 31u;
-    uint b_base4 = (pc.p0 >> 2) + b_row0 * 32u + b_col4;
-    uint sb_base = b_row0 * N_CH + (b_col4 << 2);
+    // B loader: 32 rows x 16 f16vec4 (64 ch) = 512 f16vec4 => 4 per thread, 8 rows apart.
+    uint b_row0 = tid >> 4;   // 0..7
+    uint b_col4 = tid & 15u;  // 0..15
+    uint b_base4 = (pc.p0 >> 2) + b_row0 * 32u + gy * 16u + b_col4;
+    uint sb_base = b_row0 * B_STRIDE + (b_col4 << 2);
 
-    uvec4 ra0 = uvec4(0u), ra1 = uvec4(0u), ra2 = uvec4(0u), ra3 = uvec4(0u);
-    f16vec4 rb[8];
+    f16vec4 ra0 = f16vec4(0.0), ra1 = f16vec4(0.0), ra2 = f16vec4(0.0), ra3 = f16vec4(0.0);
+    f16vec4 rb[4];
 
     LOAD_A(0u, ra0, ra1, ra2, ra3);
 #pragma unroll
-    for (uint i = 0u; i < 8u; ++i) {
-        rb[i] = w16_4[b_base4 + i * 128u];
+    for (uint i = 0u; i < 4u; ++i) {
+        rb[i] = w16_4[b_base4 + i * 256u];
     }
     STORE_A(0u, a_row, a_half, ra0, ra1, ra2, ra3);
 #pragma unroll
-    for (uint i = 0u; i < 8u; ++i) {
-        uint so = sb_base + i * (4u * N_CH);
+    for (uint i = 0u; i < 4u; ++i) {
+        uint so = sb_base + i * (8u * B_STRIDE);
         sB[0][so + 0u] = rb[i].x;
         sB[0][so + 1u] = rb[i].y;
         sB[0][so + 2u] = rb[i].z;
@@ -218,13 +174,11 @@ void main() {
     barrier();
 
     MatC c00 = MatC(0.0), c01 = MatC(0.0), c02 = MatC(0.0), c03 = MatC(0.0);
-    MatC c04 = MatC(0.0), c05 = MatC(0.0), c06 = MatC(0.0), c07 = MatC(0.0);
     MatC c10 = MatC(0.0), c11 = MatC(0.0), c12 = MatC(0.0), c13 = MatC(0.0);
-    MatC c14 = MatC(0.0), c15 = MatC(0.0), c16 = MatC(0.0), c17 = MatC(0.0);
 
     MatA ma0, ma1;
-    MatB mb0, mb1, mb2, mb3, mb4, mb5, mb6, mb7;
-    uint a_off = sg * 1024u;
+    MatB mb0, mb1, mb2, mb3;
+    uint a_off = sg * (32u * A_STRIDE);
 
     for (uint kb = 0u; kb < K_STEPS; ++kb) {
         uint buf = kb & 1u;
@@ -237,20 +191,20 @@ void main() {
             LOAD_A(kb + 1u, ra0, ra1, ra2, ra3);
             uint nbase4 = b_base4 + (kb + 1u) * (32u * 32u);
 #pragma unroll
-            for (uint i = 0u; i < 8u; ++i) {
-                rb[i] = w16_4[nbase4 + i * 128u];
+            for (uint i = 0u; i < 4u; ++i) {
+                rb[i] = w16_4[nbase4 + i * 256u];
             }
         }
 
         // Second 16 of the 32 channels in this K block.
-        WMMA_STEP(buf, a_off + 16u, 2048u);
+        WMMA_STEP(buf, a_off + 16u, 16u * B_STRIDE);
 
         if (kb + 1u < K_STEPS) {
             uint nbuf = buf ^ 1u;
             STORE_A(nbuf, a_row, a_half, ra0, ra1, ra2, ra3);
 #pragma unroll
-            for (uint i = 0u; i < 8u; ++i) {
-                uint so = sb_base + i * (4u * N_CH);
+            for (uint i = 0u; i < 4u; ++i) {
+                uint so = sb_base + i * (8u * B_STRIDE);
                 sB[nbuf][so + 0u] = rb[i].x;
                 sB[nbuf][so + 1u] = rb[i].y;
                 sB[nbuf][so + 2u] = rb[i].z;
@@ -260,47 +214,31 @@ void main() {
         barrier();
     }
 
-    // Epilogue: one 16x16 tile at a time through the per-subgroup scratch.
-    // Each lane owns one output vec4: row = lane/4, col-vec = lane%4.
+    // Epilogue: 8 tiles (half of the N_TILE=128 version) via per-subgroup sC.
     uint e_row = lane >> 2;
     uint e_colv = lane & 3u;
     uint wb4 = pc.p1 >> 2;
+    uint gy_cv = gy * 16u;
 #define EPI(ACC, ROWB, COLB)                                                    \
     {                                                                           \
         coopMatStore(ACC, sC[sg], 0u, 16, gl_CooperativeMatrixLayoutRowMajor);  \
         subgroupMemoryBarrierShared();                                          \
         subgroupBarrier();                                                      \
         uint e_mg = wg_m + sg * 32u + (ROWB) * 16u + e_row;                     \
-        uint e_cv = (COLB) * 4u + e_colv;                                       \
+        uint e_cv = gy_cv + (COLB) * 4u + e_colv;                               \
         if (e_mg < pc.p2) {                                                     \
             uint e_idx = e_row * 4u + e_colv;                                   \
             vec4 v = vec4(sC[sg][e_idx * 4u + 0u], sC[sg][e_idx * 4u + 1u],     \
                           sC[sg][e_idx * 4u + 2u], sC[sg][e_idx * 4u + 3u]);    \
             v += w4[wb4 + e_cv];                                                \
             uint gidx = e_mg * 32u + e_cv;                                      \
-            if ((flags & 2u) != 0u) {                                           \
-                if (res_f16) {                                                  \
-                    uvec2 ru = res_u2[gidx];                                    \
-                    v += vec4(unpackHalf2x16(ru.x), unpackHalf2x16(ru.y));      \
-                } else {                                                        \
-                    uvec2 r0 = res_u2[gidx * 2u + 0u];                          \
-                    uvec2 r1 = res_u2[gidx * 2u + 1u];                          \
-                    v += vec4(uintBitsToFloat(r0), uintBitsToFloat(r1));        \
-                }                                                               \
-            }                                                                   \
-            if ((flags & 1u) != 0u) v = max(v, vec4(0.0));                      \
-            if (out_f16) {                                                      \
-                dst_u2[gidx] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));   \
-            } else {                                                            \
-                dst_u2[gidx * 2u + 0u] = floatBitsToUint(v.xy);                 \
-                dst_u2[gidx * 2u + 1u] = floatBitsToUint(v.zw);                 \
-            }                                                                   \
+            if (SPEC_RESIDUAL) v += vec4(res_h4[gidx]);                         \
+            if (SPEC_RELU) v = max(v, vec4(0.0));                               \
+            dst_h4[gidx] = f16vec4(v);                                          \
         }                                                                       \
         subgroupMemoryBarrierShared();                                          \
         subgroupBarrier();                                                      \
     }
     EPI(c00, 0u, 0u) EPI(c01, 0u, 1u) EPI(c02, 0u, 2u) EPI(c03, 0u, 3u)
-    EPI(c04, 0u, 4u) EPI(c05, 0u, 5u) EPI(c06, 0u, 6u) EPI(c07, 0u, 7u)
     EPI(c10, 1u, 0u) EPI(c11, 1u, 1u) EPI(c12, 1u, 2u) EPI(c13, 1u, 3u)
-    EPI(c14, 1u, 4u) EPI(c15, 1u, 5u) EPI(c16, 1u, 6u) EPI(c17, 1u, 7u)
 }

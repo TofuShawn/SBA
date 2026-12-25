@@ -1,0 +1,77 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Fused dual 1x1 conv head (pol_conv 8ch + val_conv 8ch) reading FP16 NHWC
+// activations [N, 81, 128] once from the CoopMat residual tower and writing
+// both NCHW FP32 heads [N, 8, 81] in a single dispatch.
+// 128 threads = 16 pixels x 8 output channels; LDS = 8 KiB sX + 4 KiB sWp
+// + 4 KiB sWv = 16 KiB (exact Vulkan 1.0 minimum guarantee).
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { f16vec4 src_h4[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer DstPol { float dst_pol[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer DstVal { float dst_val[]; };
+layout(std430, set = 0, binding = 3) readonly buffer W { float w[]; };
+
+layout(push_constant) uniform Params {
+    uint p0; // pol_conv weight float offset ([128][8])
+    uint p1; // pol_conv bias float offset ([8])
+    uint p2; // N batch
+    uint p3; // val_conv weight float offset ([128][8])
+    uint p4; // val_conv bias float offset ([8])
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+shared vec4 sX[16u][32u];  // 8,192 B
+shared vec4 sWp[8u][32u];  // 4,096 B
+shared vec4 sWv[8u][32u];  // 4,096 B
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint total_m = pc.p2 * 81u;
+    uint mg0 = gl_WorkGroupID.x * 16u;
+
+    for (uint u = tid; u < 512u; u += 128u) {
+        uint pl = u >> 5;
+        uint kv = u & 31u;
+        uint mg = mg0 + pl;
+        sX[pl][kv] = (mg < total_m) ? vec4(src_h4[mg * 32u + kv]) : vec4(0.0);
+    }
+    for (uint u = tid; u < 256u; u += 128u) {
+        uint oc = u & 7u;
+        uint kv = u >> 3;
+        uint ic0 = kv << 2;
+        uint bp = pc.p0 + ic0 * 8u + oc;
+        uint bv = pc.p3 + ic0 * 8u + oc;
+        sWp[oc][kv] = vec4(w[bp + 0u], w[bp + 8u], w[bp + 16u], w[bp + 24u]);
+        sWv[oc][kv] = vec4(w[bv + 0u], w[bv + 8u], w[bv + 16u], w[bv + 24u]);
+    }
+    barrier();
+
+    uint pl = tid >> 3;
+    uint oc = tid & 7u;
+    uint mg = mg0 + pl;
+    if (mg >= total_m) return;
+
+    vec4 ap = vec4(0.0);
+    vec4 av = vec4(0.0);
+#pragma unroll
+    for (uint k = 0u; k < 32u; ++k) {
+        vec4 x = sX[pl][k];
+        ap = fma(x, sWp[oc][k], ap);
+        av = fma(x, sWv[oc][k], av);
+    }
+    float vp = ap.x + ap.y + ap.z + ap.w + w[pc.p1 + oc];
+    float vv = av.x + av.y + av.z + av.w + w[pc.p4 + oc];
+    uint n = mg / 81u;
+    uint p = mg - n * 81u;
+    uint out_idx = n * 648u + oc * 81u + p;
+    dst_pol[out_idx] = max(vp, 0.0);
+    dst_val[out_idx] = max(vv, 0.0);
+}

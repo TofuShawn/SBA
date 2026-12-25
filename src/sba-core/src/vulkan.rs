@@ -33,6 +33,8 @@ const VAL_FC_SPV: &[u8] = include_bytes!("../shaders/val_fc.spv");
 const CONV_SPLIT_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_splitk.spv");
 const CONV_REDUCE_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_reduce.spv");
 const CONV_COOP_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop.spv");
+const CONV_IN_F16_SPV: &[u8] = include_bytes!("../shaders/conv_in_c4_to_c128_f16.spv");
+const HEAD_DUAL_F16_SPV: &[u8] = include_bytes!("../shaders/head_dual_c128_f16.spv");
 
 // Batched path: 4x4 register tile per thread, 64x64 tile, 256 threads, K_TILE 16
 // (conv3x3_c128_large.spv). Small-tile fallback: 4x4 tile per thread, 32x32
@@ -56,10 +58,10 @@ const SPLIT_TAP_WEIGHT_FLOATS: u32 = 128 * 128; // one tap: 128 rows x 128 float
 const SPLIT_TAP_STRIDE_VEC4: u32 = (SPLIT_MAX_BATCH * 81 * 32) as u32;
 
 // Cooperative-matrix path (VK_KHR_cooperative_matrix, fp16 x fp16 -> fp32,
-// 16x16x16, subgroup size 64): carries the channels=128 3x3 conv for batches
+// 16x16x16, subgroup size 64): carries the channels=128 tower for batches
 // above COOP_MIN_BATCH. `COOP_TILE_M` must match M_TILE in
-// conv3x3_c128_coop.comp; the workgroup is 2 subgroups (128 threads).
-const COOP_MIN_BATCH: usize = 16;
+// conv3x3_c128_coop.comp (gy = 2 covers N_TILE = 64 x 2 = 128 channels).
+const COOP_MIN_BATCH: usize = 8;
 const COOP_TILE_M: u32 = 64;
 
 /// IEEE 754 binary32 -> binary16 with round-to-nearest-even (weights are
@@ -467,7 +469,10 @@ struct Pipelines {
     val_fc: vk::Pipeline,
     split: Option<vk::Pipeline>,
     reduce: Option<vk::Pipeline>,
-    conv_coop: Option<vk::Pipeline>,
+    conv_coop_plain: Option<vk::Pipeline>,
+    conv_coop_res: Option<vk::Pipeline>,
+    conv_in_f16: Option<vk::Pipeline>,
+    head_dual_f16: Option<vk::Pipeline>,
 }
 
 const CMD_CACHE_CAP: usize = 16;
@@ -545,7 +550,10 @@ impl VulkanNet {
     /// matrices (VK_KHR_cooperative_matrix); false when the device fell
     /// back to the fp32 kernels (or SBA_VK_FP32_CONV forced them).
     pub fn cooperative_matrix(&self) -> bool {
-        self.pipelines.conv_coop.is_some()
+        self.pipelines.conv_coop_plain.is_some()
+            && self.pipelines.conv_coop_res.is_some()
+            && self.pipelines.conv_in_f16.is_some()
+            && self.pipelines.head_dual_f16.is_some()
     }
 
     /// Enable per-dispatch GPU timestamp capture (benchmark diagnostics).
@@ -843,13 +851,24 @@ impl VulkanNet {
         } else {
             (None, None)
         };
-        let conv_coop = if fast && coopmat && max_shmem >= 26_624 {
-            let p = create_pipeline(device, layout, pipeline_cache, CONV_COOP_SPV)?;
-            guard.pipelines.push(p);
-            Some(p)
-        } else {
-            None
-        };
+        const CONV_COOP_SHMEM: u32 = 22_016;
+        const HEAD_DUAL_SHMEM: u32 = 16_384;
+        let (conv_coop_plain, conv_coop_res, conv_in_f16, head_dual_f16) =
+            if fast && coopmat && max_shmem >= CONV_COOP_SHMEM && max_shmem >= HEAD_DUAL_SHMEM {
+                let p_plain =
+                    create_pipeline_spec(device, layout, pipeline_cache, CONV_COOP_SPV, &[1, 0])?;
+                guard.pipelines.push(p_plain);
+                let p_res =
+                    create_pipeline_spec(device, layout, pipeline_cache, CONV_COOP_SPV, &[1, 1])?;
+                guard.pipelines.push(p_res);
+                let p_in = create_pipeline(device, layout, pipeline_cache, CONV_IN_F16_SPV)?;
+                guard.pipelines.push(p_in);
+                let p_head = create_pipeline(device, layout, pipeline_cache, HEAD_DUAL_F16_SPV)?;
+                guard.pipelines.push(p_head);
+                (Some(p_plain), Some(p_res), Some(p_in), Some(p_head))
+            } else {
+                (None, None, None, None)
+            };
         let pol_fc = create_pipeline(device, layout, pipeline_cache, POL_FC_SPV)?;
         guard.pipelines.push(pol_fc);
         let val_fc = create_pipeline(device, layout, pipeline_cache, VAL_FC_SPV)?;
@@ -871,7 +890,10 @@ impl VulkanNet {
             val_fc,
             split,
             reduce,
-            conv_coop,
+            conv_coop_plain,
+            conv_coop_res,
+            conv_in_f16,
+            head_dual_f16,
         };
 
         let weights_buf = create_buffer(
@@ -1188,7 +1210,7 @@ impl VulkanNet {
         }
     }
 
-    fn collect_slot_raw(&mut self, slot: usize) -> Result<(Vec<f32>, Vec<f32>), String> {
+    fn wait_slot_fence(&mut self, slot: usize) -> Result<usize, String> {
         let (n_opt, fence, active_qp) = if slot == 0 {
             (
                 self.in_flight_n.take(),
@@ -1206,7 +1228,7 @@ impl VulkanNet {
                     "collect_slot({slot}) called with no in-flight batch"
                 ))
             }
-            Some(0) => return Ok((Vec::new(), Vec::new())),
+            Some(0) => return Ok(0),
             Some(n) => n,
         };
         unsafe {
@@ -1257,6 +1279,14 @@ impl VulkanNet {
                 }
             }
         }
+        Ok(n)
+    }
+
+    fn collect_slot_raw(&mut self, slot: usize) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let n = self.wait_slot_fence(slot)?;
+        if n == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let out_logits_len = n * 81;
         let out_total_len = n * 82;
         let mut logits = vec![0.0f32; out_logits_len];
@@ -1281,6 +1311,39 @@ impl VulkanNet {
             values.copy_from_slice(&src[out_logits_len..]);
         }
         Ok((logits, values))
+    }
+
+    fn collect_slot_rows(&mut self, slot: usize) -> Result<crate::worker::NetRows, String> {
+        let n = self.wait_slot_fence(slot)?;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let out_logits_len = n * 81;
+        let out_total_len = n * 82;
+        let mut rows = Vec::with_capacity(n);
+        unsafe {
+            let rt = if slot == 0 {
+                &self.runtime
+            } else {
+                &self.pipe_slot.as_ref().unwrap().runtime
+            };
+            let out_buf = if rt.direct_out {
+                &rt.bufs.out
+            } else {
+                &rt.staging_out
+            };
+            let ptr = out_buf.map_ptr as *const f32;
+            if ptr.is_null() {
+                return Err(String::from("output buffer is not mapped"));
+            }
+            let src = std::slice::from_raw_parts(ptr, out_total_len);
+            for i in 0..n {
+                let mut arr = [0.0f32; 81];
+                arr.copy_from_slice(&src[i * 81..(i + 1) * 81]);
+                rows.push((arr, src[out_logits_len + i]));
+            }
+        }
+        Ok(rows)
     }
 
     fn get_or_record_slot_cmd(
@@ -1380,17 +1443,26 @@ impl VulkanNet {
         let total_m = u32::try_from(total_m_usize)
             .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
         let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
-        let split_small = self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
+        let use_coop_tower = self.cooperative_matrix() && n > COOP_MIN_BATCH;
+        let split_small = !use_coop_tower && self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
         // Pre-validate every actual compute dispatch dimension against device limits
         // before resetting/recording the command buffer.
         for op in &self.plan.ops {
             match op.kind {
-                OpKind::Pack => self.check_dispatch(ceil_div(total_m, 256), 1, 1)?,
+                OpKind::Pack => {
+                    if !use_coop_tower {
+                        self.check_dispatch(ceil_div(total_m, 256), 1, 1)?;
+                    }
+                }
                 OpKind::ConvGeneric { cout_pad, .. } => {
-                    let elems = total_m
-                        .checked_mul(cout_pad)
-                        .ok_or_else(|| format!("batch size {n} overflows ConvGeneric work size"))?;
-                    self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                    if use_coop_tower {
+                        self.check_dispatch(n_u32, 1, 1)?;
+                    } else {
+                        let elems = total_m.checked_mul(cout_pad).ok_or_else(|| {
+                            format!("batch size {n} overflows ConvGeneric work size")
+                        })?;
+                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                    }
                 }
                 OpKind::ConvFast { .. } if split_small => {
                     self.check_dispatch(
@@ -1404,8 +1476,8 @@ impl VulkanNet {
                     self.check_dispatch(ceil_div(total_vec4, 64), 1, 1)?;
                 }
                 OpKind::ConvFast { .. } => {
-                    if self.pipelines.conv_coop.is_some() && n > COOP_MIN_BATCH && op.w16_off != 0 {
-                        self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 1, 1)?;
+                    if use_coop_tower && op.w16_off != 0 {
+                        self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 2, 1)?;
                     } else if let Some((tile_m, tile_n, _)) = self.choose_fast_variant(n) {
                         self.check_dispatch(ceil_div(total_m, tile_m), ceil_div(128, tile_n), 1)?;
                     } else {
@@ -1416,7 +1488,7 @@ impl VulkanNet {
                     }
                 }
                 OpKind::Head { .. } => {
-                    if self.pipelines.head_c128.is_some() {
+                    if use_coop_tower || self.pipelines.head_c128.is_some() {
                         self.check_dispatch(ceil_div(total_m, 16), 1, 1)?;
                     } else {
                         let elems = total_m
@@ -1425,7 +1497,7 @@ impl VulkanNet {
                         self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
                     }
                 }
-                OpKind::PolFc => self.check_dispatch(ceil_div(total_m, 64), 1, 1)?,
+                OpKind::PolFc => self.check_dispatch(n_u32, 1, 1)?,
                 OpKind::ValFc => self.check_dispatch(n_u32, 1, 1)?,
             }
         }
@@ -1509,6 +1581,21 @@ impl VulkanNet {
             }
             let n_ops = self.plan.ops.len();
             for (idx, op) in self.plan.ops.iter().enumerate() {
+                if use_coop_tower
+                    && (matches!(op.kind, OpKind::Pack)
+                        || (matches!(op.kind, OpKind::Head { .. })
+                            && matches!(op.dst, BufId::ValHead)))
+                {
+                    if let Some(qp) = active_qp {
+                        self.device.cmd_write_timestamp(
+                            cmd,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            qp,
+                            idx as u32 + 1,
+                        );
+                    }
+                    continue;
+                }
                 if split_small {
                     if let OpKind::ConvFast { relu, residual } = op.kind {
                         let sp = self.pipelines.split.unwrap();
@@ -1617,9 +1704,10 @@ impl VulkanNet {
                         continue;
                     }
                 }
-                let (pipeline, gx, gy, pc) = match op.kind {
+                let (pipeline, desc_set, gx, gy, pc) = match op.kind {
                     OpKind::Pack => (
                         self.pipelines.pack,
+                        runtime.desc_sets[idx],
                         ceil_div(total_m, 256),
                         1,
                         [total_m, 0, 0, 0, 0, 0, 0, 0],
@@ -1630,64 +1718,93 @@ impl VulkanNet {
                         cout_pad,
                         relu,
                         residual,
-                    } => (
-                        self.pipelines.conv_generic,
-                        ceil_div(total_m * cout_pad, 64),
-                        1,
-                        [
-                            op.w_off,
-                            op.b_off,
-                            n as u32,
-                            cin_pad,
-                            cout_real,
-                            cout_pad,
-                            (relu as u32) | ((residual as u32) << 1),
-                            0,
-                        ],
-                    ),
+                    } => {
+                        if use_coop_tower && idx == 1 {
+                            (
+                                self.pipelines.conv_in_f16.unwrap(),
+                                runtime.desc_sets[3 * n_ops],
+                                n_u32,
+                                1,
+                                [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
+                            )
+                        } else {
+                            (
+                                self.pipelines.conv_generic,
+                                runtime.desc_sets[idx],
+                                ceil_div(total_m * cout_pad, 64),
+                                1,
+                                [
+                                    op.w_off,
+                                    op.b_off,
+                                    n as u32,
+                                    cin_pad,
+                                    cout_real,
+                                    cout_pad,
+                                    (relu as u32) | ((residual as u32) << 1),
+                                    0,
+                                ],
+                            )
+                        }
+                    }
                     OpKind::ConvFast { relu, residual } => {
-                        let flags = (relu as u32) | ((residual as u32) << 1);
-                        match self.pipelines.conv_coop {
-                            Some(cp) if n > COOP_MIN_BATCH && op.w16_off != 0 => {
-                                let first_conv = 2usize;
-                                let last_conv = 1 + 2 * self.plan.blocks;
-                                let in_f16 = (idx > first_conv) as u32;
-                                let out_f16 = (idx < last_conv) as u32;
-                                let res_f16 = (idx > first_conv + 1) as u32;
-                                let cflags =
-                                    flags | (in_f16 << 2) | (out_f16 << 3) | (res_f16 << 4);
+                        if use_coop_tower && op.w16_off != 0 {
+                            let cp = if residual {
+                                self.pipelines.conv_coop_res.unwrap()
+                            } else {
+                                self.pipelines.conv_coop_plain.unwrap()
+                            };
+                            (
+                                cp,
+                                runtime.desc_sets[idx],
+                                ceil_div(total_m, COOP_TILE_M),
+                                2,
+                                [op.w16_off, op.b_off, total_m, 0, 0, 0, 0, 0],
+                            )
+                        } else {
+                            let flags = (relu as u32) | ((residual as u32) << 1);
+                            if let Some((tile_m, tile_n, op_pipeline)) = self.choose_fast_variant(n)
+                            {
                                 (
-                                    cp,
-                                    ceil_div(total_m, COOP_TILE_M),
-                                    1,
-                                    [op.w16_off, op.b_off, total_m, cflags, 0, 0, 0, 0],
+                                    op_pipeline,
+                                    runtime.desc_sets[idx],
+                                    ceil_div(total_m, tile_m),
+                                    ceil_div(128, tile_n),
+                                    [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
                                 )
-                            }
-                            _ => {
-                                if let Some((tile_m, tile_n, op_pipeline)) =
-                                    self.choose_fast_variant(n)
-                                {
-                                    (
-                                        op_pipeline,
-                                        ceil_div(total_m, tile_m),
-                                        ceil_div(128, tile_n),
-                                        [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
-                                    )
-                                } else {
-                                    (
-                                        self.pipelines.conv_generic,
-                                        ceil_div(total_m * 128, 64),
-                                        1,
-                                        [op.w_off, op.b_off, n as u32, 128, 128, 128, flags, 0],
-                                    )
-                                }
+                            } else {
+                                (
+                                    self.pipelines.conv_generic,
+                                    runtime.desc_sets[idx],
+                                    ceil_div(total_m * 128, 64),
+                                    1,
+                                    [op.w_off, op.b_off, n as u32, 128, 128, 128, flags, 0],
+                                )
                             }
                         }
                     }
                     OpKind::Head { cin_pad } => {
-                        if let Some(hp) = self.pipelines.head_c128 {
+                        if use_coop_tower && matches!(op.dst, BufId::PolHead) {
+                            let val_op = &self.plan.ops[idx + 1];
+                            (
+                                self.pipelines.head_dual_f16.unwrap(),
+                                runtime.desc_sets[3 * n_ops + 1],
+                                ceil_div(total_m, 16),
+                                1,
+                                [
+                                    op.w_off,
+                                    op.b_off,
+                                    n_u32,
+                                    val_op.w_off,
+                                    val_op.b_off,
+                                    0,
+                                    0,
+                                    0,
+                                ],
+                            )
+                        } else if let Some(hp) = self.pipelines.head_c128 {
                             (
                                 hp,
+                                runtime.desc_sets[idx],
                                 ceil_div(total_m, 16),
                                 1,
                                 [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
@@ -1695,6 +1812,7 @@ impl VulkanNet {
                         } else {
                             (
                                 self.pipelines.head,
+                                runtime.desc_sets[idx],
                                 ceil_div(total_m * 8, 64),
                                 1,
                                 [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
@@ -1703,15 +1821,17 @@ impl VulkanNet {
                     }
                     OpKind::PolFc => (
                         self.pipelines.pol_fc,
-                        ceil_div(total_m, 64),
+                        runtime.desc_sets[idx],
+                        n_u32,
                         1,
-                        [op.w_off, op.b_off, n as u32, 0, 0, 0, 0, 0],
+                        [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
                     ),
                     OpKind::ValFc => (
                         self.pipelines.val_fc,
-                        n as u32,
+                        runtime.desc_sets[idx],
+                        n_u32,
                         1,
-                        [op.w_off, op.b_off, n as u32, out_offset, 0, 0, 0, 0],
+                        [op.w_off, op.b_off, n_u32, out_offset, 0, 0, 0, 0],
                     ),
                 };
                 self.device
@@ -1721,7 +1841,7 @@ impl VulkanNet {
                     vk::PipelineBindPoint::COMPUTE,
                     self.pipelines.layout,
                     0,
-                    &[runtime.desc_sets[idx]],
+                    &[desc_set],
                     &[],
                 );
                 self.device.cmd_push_constants(
@@ -1733,11 +1853,15 @@ impl VulkanNet {
                 );
                 self.device.cmd_dispatch(cmd, gx, gy, 1);
                 // The final op is followed by the compute->transfer/host barrier
-                // below. Independent pairs (PolHead+ValHead, PolFc+ValFc) read
-                // read-only/disjoint buffers and write disjoint ranges, so they
-                // can overlap without a pipeline barrier when not profiling.
+                // below. Independent pairs (PolHead+ValHead on FP32 path,
+                // PolFc+ValFc) read read-only/disjoint buffers and write disjoint
+                // ranges, so they can overlap without a pipeline barrier when not
+                // profiling. When `use_coop_tower` is active, PolHead runs the
+                // fused dual head (ValHead is skipped), so it MUST barrier before
+                // PolFc/ValFc.
                 let needs_barrier = idx + 1 < self.plan.ops.len()
                     && (self.profile_enabled
+                        || (use_coop_tower && matches!(op.kind, OpKind::Head { .. }))
                         || !matches!(
                             (op.kind, self.plan.ops[idx + 1].kind),
                             (OpKind::Head { .. }, OpKind::Head { .. })
@@ -1866,7 +1990,10 @@ impl Drop for VulkanNet {
                 Some(p.val_fc),
                 p.split,
                 p.reduce,
-                p.conv_coop,
+                p.conv_coop_plain,
+                p.conv_coop_res,
+                p.conv_in_f16,
+                p.head_dual_f16,
             ]
             .into_iter()
             .flatten()
@@ -2164,6 +2291,16 @@ unsafe fn create_pipeline(
     cache: vk::PipelineCache,
     spv: &[u8],
 ) -> Result<vk::Pipeline, String> {
+    create_pipeline_spec(device, layout, cache, spv, &[])
+}
+
+unsafe fn create_pipeline_spec(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    cache: vk::PipelineCache,
+    spv: &[u8],
+    spec_u32s: &[u32],
+) -> Result<vk::Pipeline, String> {
     if !spv.len().is_multiple_of(4) {
         return Err(format!(
             "SPIR-V byte length {} is not a multiple of 4",
@@ -2184,10 +2321,29 @@ unsafe fn create_pipeline(
     let module = device
         .create_shader_module(&smci, None)
         .map_err(|e| format!("vkCreateShaderModule failed: {e:?}"))?;
+    let map_entries: Vec<vk::SpecializationMapEntry> = (0..spec_u32s.len())
+        .map(|i| vk::SpecializationMapEntry {
+            constant_id: i as u32,
+            offset: (i * 4) as u32,
+            size: 4,
+        })
+        .collect();
+    let spec_info = vk::SpecializationInfo {
+        map_entry_count: map_entries.len() as u32,
+        p_map_entries: map_entries.as_ptr(),
+        data_size: std::mem::size_of_val(spec_u32s),
+        p_data: spec_u32s.as_ptr() as *const std::ffi::c_void,
+        ..Default::default()
+    };
     let stage = vk::PipelineShaderStageCreateInfo {
         stage: vk::ShaderStageFlags::COMPUTE,
         module,
         p_name: c"main".as_ptr(),
+        p_specialization_info: if spec_u32s.is_empty() {
+            std::ptr::null()
+        } else {
+            &spec_info
+        },
         ..Default::default()
     };
     let cpci = vk::ComputePipelineCreateInfo {
@@ -2599,7 +2755,8 @@ unsafe fn fill_runtime(
     // (src/partial) and reduce (partial/dst/res). Only ConvFast ops use the
     // latter two; filling every op keeps the indexing flat.
     let n_ops = plan.ops.len();
-    let n_sets = n_ops * 3;
+    // +2 extra descriptor sets: [3*n_ops] fused conv_in_f16, [3*n_ops+1] fused head_dual_f16.
+    let n_sets = n_ops * 3 + 2;
     let pool_sizes = [vk::DescriptorPoolSize {
         ty: vk::DescriptorType::STORAGE_BUFFER,
         descriptor_count: n_sets as u32 * 5,
@@ -2679,6 +2836,46 @@ unsafe fn fill_runtime(
         write_desc(device, rset, 3, weights_buf, weights_size);
         write_desc(device, rset, 4, weights_f16_buf, weights_f16_size);
     }
+    // Extra set [3*n_ops]: fused conv_in_f16 (input -> act[0]).
+    let in_set = rt.desc_sets[3 * n_ops];
+    write_desc(device, in_set, 0, rt.bufs.input.buffer, rt.bufs.input.size);
+    write_desc(
+        device,
+        in_set,
+        1,
+        rt.bufs.act[0].buffer,
+        rt.bufs.act[0].size,
+    );
+    write_desc(device, in_set, 2, rt.bufs.input.buffer, rt.bufs.input.size);
+    write_desc(device, in_set, 3, weights_buf, weights_size);
+    write_desc(device, in_set, 4, weights_f16_buf, weights_f16_size);
+
+    // Extra set [3*n_ops + 1]: fused head_dual_f16 (last_act -> pol_head + val_head).
+    let head_src = plan
+        .ops
+        .iter()
+        .find(|o| matches!(o.kind, OpKind::Head { .. }) && matches!(o.dst, BufId::PolHead))
+        .map(|o| o.src)
+        .unwrap_or(BufId::Act0);
+    let (hsb, hssz) = get_buf(head_src);
+    let hd_set = rt.desc_sets[3 * n_ops + 1];
+    write_desc(device, hd_set, 0, hsb.buffer, hssz);
+    write_desc(
+        device,
+        hd_set,
+        1,
+        rt.bufs.pol_head.buffer,
+        rt.bufs.pol_head.size,
+    );
+    write_desc(
+        device,
+        hd_set,
+        2,
+        rt.bufs.val_head.buffer,
+        rt.bufs.val_head.size,
+    );
+    write_desc(device, hd_set, 3, weights_buf, weights_size);
+    write_desc(device, hd_set, 4, weights_f16_buf, weights_f16_size);
     Ok(())
 }
 
@@ -2801,14 +2998,6 @@ impl crate::worker::BatchNet for VulkanNet {
     }
 
     fn collect_slot(&mut self, slot: usize) -> Result<crate::worker::NetRows, String> {
-        let (logits, values) = self.collect_slot_raw(slot)?;
-        let n = values.len();
-        Ok((0..n)
-            .map(|i| {
-                let mut arr = [0.0f32; 81];
-                arr.copy_from_slice(&logits[i * 81..(i + 1) * 81]);
-                (arr, values[i])
-            })
-            .collect())
+        self.collect_slot_rows(slot)
     }
 }

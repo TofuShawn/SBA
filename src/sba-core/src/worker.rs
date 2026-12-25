@@ -340,17 +340,19 @@ fn submit_pending<N: BatchNet>(
     net: &mut N,
     slot: usize,
     pending: &mut Vec<Request>,
+    planes: &mut Vec<[f32; 324]>,
     stats: &WorkerStats,
 ) -> Option<InFlight> {
     let n_real: usize = pending.iter().map(|r| r.planes.len()).sum();
-    let mut planes = Vec::with_capacity(n_real);
+    planes.clear();
+    planes.reserve(n_real);
     let mut counts = Vec::with_capacity(pending.len());
     for r in pending.iter() {
         counts.push(r.planes.len());
         planes.extend_from_slice(&r.planes);
     }
     let mut reqs = std::mem::take(pending);
-    match net.submit_slot(slot, &planes) {
+    match net.submit_slot(slot, planes) {
         Ok(()) => Some(InFlight {
             slot,
             reqs,
@@ -370,6 +372,7 @@ fn submit_pending<N: BatchNet>(
 fn worker_loop_pipelined<N: BatchNet>(mut net: N, rx: Receiver<Request>, stats: Arc<WorkerStats>) {
     const OVERLAP_MIN_ROWS: usize = 64;
     let mut pending: Vec<Request> = Vec::new();
+    let mut planes_buf: Vec<[f32; 324]> = Vec::with_capacity(MAX_BUCKET);
     let mut held_rows = 0usize;
     let mut in_flight: Option<InFlight> = None;
     let mut next_slot = 0usize;
@@ -407,7 +410,7 @@ fn worker_loop_pipelined<N: BatchNet>(mut net: N, rx: Receiver<Request>, stats: 
             // transitions back-to-back while `flight`'s callers wake up on CPU.
             if held_rows >= OVERLAP_MIN_ROWS && !pending.is_empty() {
                 let slot = flight.slot ^ 1;
-                in_flight = submit_pending(&mut net, slot, &mut pending, &stats);
+                in_flight = submit_pending(&mut net, slot, &mut pending, &mut planes_buf, &stats);
                 held_rows = 0;
                 next_slot = slot ^ 1;
             }
@@ -450,7 +453,7 @@ fn worker_loop_pipelined<N: BatchNet>(mut net: N, rx: Receiver<Request>, stats: 
             }
         }
         let slot = next_slot;
-        in_flight = submit_pending(&mut net, slot, &mut pending, &stats);
+        in_flight = submit_pending(&mut net, slot, &mut pending, &mut planes_buf, &stats);
         held_rows = 0;
         next_slot = slot ^ 1;
     }

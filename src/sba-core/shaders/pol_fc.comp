@@ -3,11 +3,12 @@
 //
 // Policy linear head: head[N,648] x weight[81][648] (torch row-major) + bias
 // -> raw logits[N,81] written at the start of the out buffer (no softmax).
-// One thread per output; vec4 loads over K: 162 steps of 4-wide FMA instead of
-// 648 serial scalar loads/steps.
+// One workgroup of 128 threads per sample: stages the sample's 162 vec4
+// input into LDS once (2,592 bytes) instead of re-reading it 81x from VRAM/L2,
+// then threads 0..80 each compute one output logit with vec4 FMA.
 #version 460
 
-layout(local_size_x = 64) in;
+layout(local_size_x = 128) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Src { vec4 src4[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer Dst { float dst[]; };
@@ -25,17 +26,23 @@ layout(push_constant) uniform Params {
     uint p7;
 } pc;
 
+shared vec4 sIn[162u];
+
 void main() {
-    uint idx = gl_GlobalInvocationID.x;
-    if (idx >= pc.p2 * 81u) return;
-    uint o = idx % 81u;
-    uint n = idx / 81u;
+    uint n = gl_WorkGroupID.x;
+    if (n >= pc.p2) return;
+    uint o = gl_LocalInvocationID.x;
     uint sb = n * 162u;
+    for (uint k = o; k < 162u; k += 128u) {
+        sIn[k] = src4[sb + k];
+    }
+    barrier();
+    if (o >= 81u) return;
     uint wb = (pc.p0 >> 2) + o * 162u;
     vec4 acc = vec4(0.0);
     for (uint k = 0u; k < 162u; ++k) {
-        acc = fma(src4[sb + k], w4[wb + k], acc);
+        acc = fma(sIn[k], w4[wb + k], acc);
     }
     vec4 bv = w4[(pc.p1 >> 2) + (o >> 2)];
-    dst[idx] = acc.x + acc.y + acc.z + acc.w + bv[o & 3u];
+    dst[n * 81u + o] = acc.x + acc.y + acc.z + acc.w + bv[o & 3u];
 }
