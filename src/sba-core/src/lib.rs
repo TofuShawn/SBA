@@ -7,6 +7,7 @@
 //! sba_debug.
 
 pub mod c_engines;
+pub mod cpu_simd;
 #[cfg(any(feature = "wgpu", feature = "cpu"))]
 pub mod net;
 pub mod records;
@@ -37,8 +38,13 @@ pub fn read_f32s(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-#[cfg(all(not(feature = "vulkan"), not(feature = "wgpu"), not(feature = "cpu")))]
-compile_error!("enable at least one backend feature: vulkan (default), wgpu, or cpu");
+#[cfg(all(
+    not(feature = "vulkan"),
+    not(feature = "simd"),
+    not(feature = "wgpu"),
+    not(feature = "cpu")
+))]
+compile_error!("enable at least one backend feature: vulkan (default), simd, wgpu, or cpu");
 
 #[cfg(feature = "wgpu")]
 pub type DefaultBackend = burn::backend::Wgpu;

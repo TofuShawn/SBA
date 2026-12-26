@@ -13,11 +13,11 @@
 
 use clap::{Parser, Subcommand};
 use rand::{Rng, SeedableRng};
-#[cfg(not(feature = "vulkan"))]
+#[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
 use sba_core::net::{infer_arch, AzNet};
 use sba_core::search;
 use sba_core::search::Evaluator as _;
-#[cfg(not(feature = "vulkan"))]
+#[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
 use sba_core::{default_device, worker, DefaultBackend};
 use std::io::{BufRead, Write};
 
@@ -61,8 +61,10 @@ enum Cmd {
     },
 }
 
-#[cfg(not(feature = "vulkan"))]
+#[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
 type Eval = worker::DirectEvaluator<DefaultBackend>;
+#[cfg(all(not(feature = "vulkan"), feature = "simd"))]
+type Eval = sba_core::cpu_simd::SimdEvaluator;
 #[cfg(feature = "vulkan")]
 type Eval = sba_core::vulkan::VulkanEvaluator;
 
@@ -96,7 +98,24 @@ struct RuntimeInfo {
 fn load_eval(weights: &std::path::Path) -> Result<(Eval, usize, usize, RuntimeInfo), LoadError> {
     let bytes = std::fs::read(weights)
         .map_err(|e| weights_failure(format!("cannot read weights {}: {e}", weights.display())))?;
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(all(not(feature = "vulkan"), feature = "simd"))]
+    let (eval, channels, blocks, info) = {
+        let folded = sba_core::weights::load_folded(&bytes).map_err(weights_failure)?;
+        let channels = folded.channels;
+        let blocks = folded.res_blocks.len();
+        let eval =
+            sba_core::cpu_simd::SimdEvaluator::from_weights(&folded).map_err(|e| LoadError {
+                code: 4,
+                message: format!("cpu_simd init failed: {e}"),
+            })?;
+        let info = RuntimeInfo {
+            backend: "cpu_simd",
+            device: eval.device_name().to_string(),
+            coopmat: false,
+        };
+        (eval, channels, blocks, info)
+    };
+    #[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
     let (eval, channels, blocks, info) = {
         let (channels, blocks) = infer_arch(&bytes).map_err(weights_failure)?;
         let device = default_device();
@@ -317,7 +336,7 @@ fn handle_serve_request(
                 .and_then(|x| x.as_u64())
                 .map(|n| n.clamp(1, 50) as usize)
                 .unwrap_or(5);
-            #[cfg(feature = "vulkan")]
+            #[cfg(any(feature = "vulkan", feature = "simd"))]
             let profile_batch = req
                 .get("profile_batch")
                 .and_then(|x| x.as_u64())
@@ -339,7 +358,7 @@ fn handle_serve_request(
                     times.push(t0.elapsed().as_secs_f64() * 1e3);
                 }
                 let ms = median_ms(times);
-                #[cfg(feature = "vulkan")]
+                #[cfg(any(feature = "vulkan", feature = "simd"))]
                 let ops: Vec<serde_json::Value> = if b == profile_batch {
                     eval.net_mut().set_profile(true);
                     let res = eval.evaluate_batch(planes.clone());
@@ -352,7 +371,7 @@ fn handle_serve_request(
                 } else {
                     Vec::new()
                 };
-                #[cfg(not(feature = "vulkan"))]
+                #[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
                 let ops: Vec<serde_json::Value> = Vec::new();
                 out_batches.push(serde_json::json!({
                     "batch": b,
