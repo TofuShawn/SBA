@@ -203,21 +203,26 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy -p sba-core -- -D warnings
 
+      - name: Clippy (sba-core, simd)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p sba-core --no-default-features --features simd -- -D warnings
+
       - name: Clippy (sba-tui)
         if: runner.os == 'Linux'
         run: cargo clippy -p sba-tui -- -D warnings
 
-      - name: Rust tests (sba-core, cpu backend)
+      - name: Rust tests (sba-core, simd backend)
         if: runner.os == 'Linux'
-        run: cargo test -p sba-core --no-default-features --features cpu
+        run: cargo test -p sba-core --no-default-features --features simd
 
-      # The debug exes must exist BEFORE pytest: test_encode_parity drives
-      # sba_debug (found via the debug probe paths) and the Task 12 bench
-      # will drive bench_burn the same way — one cpu debug build covers all
-      # three bins. The Windows leg skips these tests (find_exe() -> None).
-      - name: Build sba_debug (cpu)
+      # The debug exes must exist BEFORE pytest: test_infer_parity drives
+      # bench_burn and test_wave_golden drives sba_debug (found via the debug
+      # probe paths) — one zero-dependency simd build covers all three bins
+      # without pulling in burn/candle. The Windows leg skips these tests
+      # (find_exe() -> None).
+      - name: Build sba_debug (simd)
         if: runner.os == 'Linux'
-        run: cargo build -p sba-core --no-default-features --features cpu --bin sba_debug --bin sba_selfplay --bin bench_burn
+        run: cargo build -p sba-core --no-default-features --features simd --bin sba_debug --bin sba_selfplay --bin bench_burn
 
       # PySide6 (the offscreen BoardWidget test) needs an EGL/GL stack on
       # the ubuntu runner; without it the import raises and collection fails

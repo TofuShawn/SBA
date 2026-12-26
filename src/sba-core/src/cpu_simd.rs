@@ -1426,10 +1426,10 @@ unsafe fn microkernel_4x4_scalar(
         let bv3 = *b.add(3);
         for (r, row) in c.iter_mut().enumerate() {
             let av = *a.add(r);
-            row[0] = av.mul_add(bv0, row[0]);
-            row[1] = av.mul_add(bv1, row[1]);
-            row[2] = av.mul_add(bv2, row[2]);
-            row[3] = av.mul_add(bv3, row[3]);
+            row[0] += av * bv0;
+            row[1] += av * bv1;
+            row[2] += av * bv2;
+            row[3] += av * bv3;
         }
         a = a.add(4);
         b = b.add(4);
