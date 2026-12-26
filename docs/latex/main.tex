@@ -1,0 +1,404 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{listings}
+\usepackage{url}
+\usepackage{hyperref}
+
+\definecolor{linkblue}{HTML}{1D4ED8}
+\definecolor{citegreen}{HTML}{0F766E}
+\definecolor{codebg}{HTML}{F8FAFC}
+\definecolor{codeborder}{HTML}{CBD5E1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=linkblue,
+  citecolor=citegreen,
+  urlcolor=linkblue,
+  pdftitle={Solving Ultimate Tic-Tac-Toe with AlphaZero: Search Algorithms, Training Recipe Ablations, and Native Inference Architecture},
+  pdfauthor={TofuShawn}
+}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeborder},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  xleftmargin=4pt,
+  xrightmargin=4pt
+}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\score}[3]{#1W/#2D/#3L}
+
+\begin{document}
+
+% ── arXiv-style Title Block ───────────────────────────────────────────────
+\begin{center}
+  \rule{\linewidth}{1.4pt}\\[0.5em]
+  {\LARGE\bfseries Solving Ultimate Tic-Tac-Toe with AlphaZero:\\
+  Search Algorithms, Training Recipe Ablations, and Native Inference Architecture}\\[0.45em]
+  \rule{\linewidth}{0.6pt}\\[1.0em]
+  {\large TofuShawn}\\[0.25em]
+  {\small SBA Project --- \url{https://github.com/TofuShawn/SBA}}\\
+  {\small Technical Report v1.8 (Corresponding to SBA \code{v2.0.0}, Decisions D1--D106) \quad$\cdot$\quad December 26, 2026}
+\end{center}
+\vspace{0.5em}
+
+% ── Abstract ──────────────────────────────────────────────────────────────
+\begin{abstract}
+Ultimate Tic-Tac-Toe (UTTT) couples local $3\times 3$ tactical sub-boards with a transitive macro-board routing rule, creating long-horizon dependencies that challenge fixed-depth classical search. This report presents a complete AlphaZero training, evaluation, and native inference stack for UTTT implemented across a Rust rule/state layer (\code{src/sba-game}), a C/Rust classical search backend (\code{sba\_engine}), a torch-free native Vulkan inference engine (\code{src/sba-core}), and a PyTorch training loop (\code{src/az/alphazero.py}) unified on single \code{.safetensors} checkpoints. We first benchmark classical search families (Minimax with alpha-beta pruning, UCT, RAVE, GRAVE, MCTS-Hybrid, UBFM, Descent, and MCPS) and show that native C bitboard kernels accelerate 800-simulation MCTS by ${\sim}37\times$ ($530\,\text{ms} \to 14\,\text{ms}$) while 8-thread root parallelization adds $5.8\times$. On the deep learning side, we diagnose five compounding defects in an earlier legacy pipeline that had stalled pure-network play at $23.3\%$ against equal-budget MCTS: a macro-major $D_4$ symmetry permutation bug corrupting $7/8$ of Ultimate targets, unmasked priors and policy losses, Adam vs.\ decoupled AdamW drift, policy target sharpening, and shallow Stage-1 targets. Correcting these defects yields a Stage-1 pure-network ($w=0$) model (\code{s1v4}, 15,000 cumulative games, \code{sims=1600}) achieving $100.0\%$ raw policy vs.\ Random ($n=40$) and surpassing C-engine MCTS across all equal-budget tiers ($93.8\%$ at 200v200, $70.0\%$ at 800v800, $63.3\%$ at 1600v1600). Controlled Stage-2 self-play ablations (\code{v2}, \code{v2b}, \code{v2c}) further demonstrate that small-buffer \code{root\_mean} targets suffer self-bootstrapping collapse ($L_v \approx 0.022$ yet $48.8\%$ vs.\ \code{s1v4}), whereas terminal $\pm 1$ outcomes paired with a 60k--100k sliding replay window, \code{sims=1600}, single-step updates, and low fine-tuning learning rates (\code{v2c}, $+13{,}000$ games) elevate equal-budget play to \textbf{94.5\%} vs.\ Plain MCTS@800 ($n=100, \pm 5\%$), \textbf{92.5\%} vs.\ Heuristic C MCTS@800 ($n=40, \pm 8\%$), \textbf{81.2\%} at 1600v1600 ($n=40, \pm 8\%$), and \textbf{78.8\%} vs.\ MCTS+GRAVE@1600 ($n=40, \pm 8\%$). Low-level Vulkan compute shaders, Cooperative Matrix dispatch, and GPU memory routing are documented in a companion systems report~\cite{sba2026vulkan}.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Ultimate Tic-Tac-Toe, AlphaZero, Monte Carlo Tree Search, Self-Play RL, Ablation Study, Native Inference.
+
+\section{Introduction}
+\label{sec:intro}
+
+Ultimate Tic-Tac-Toe (UTTT) is a two-player, zero-sum, perfect-information board game played on a $3\times 3$ macro-grid of $3\times 3$ micro-boards (81 cells total). Each move at micro-cell $i \in \{0,\dots,8\}$ inside macro-board $m \in \{0,\dots,8\}$ forces the opponent to play in macro-board $i$ on the next turn; only when macro-board $i$ is already decided or full may the opponent play freely on any open cell (\emph{wildcard} move). Winning three micro-boards in a line wins the game. This routing constraint tightly couples local tactics with global tempo: sacrificing a micro-board can be optimal if it denies the opponent a wildcard or redirects them into a dead board.
+
+Because the effective branching factor fluctuates between $\le 9$ (constrained) and up to $72$ (wildcard) while games routinely span 35--55 plies, shallow fixed-depth minimax~\cite{shannon1950programming,knuth1975analysis} struggles to evaluate tactical traps without domain heuristics. Monte Carlo Tree Search (MCTS)~\cite{coulom2007efficient,browne2012survey} and neural-guided self-play (AlphaZero)~\cite{silver2017mastering,silver2018general} provide natural alternatives, yet small-scale AlphaZero pipelines are notoriously sensitive to subtle implementation bugs in symmetry augmentation, legal-move masking, replay-window sizing, and value-target calibration.
+
+\paragraph{Contributions and Scope.}
+This technical report documents the full SBA UTTT research and engineering stack as of release \code{v2.0.0} (engineering decisions D1--D106):
+\begin{enumerate}
+  \item \textbf{Dual-layer native architecture}: A compact bitboard rule layer in Rust (\code{src/sba-game}) paired with a C/Rust classical search backend (\code{src/sba-engine}) and a torch-free Rust/Vulkan inference engine (\code{src/sba-core}).
+  \item \textbf{Empirical comparison of classical search families}: Equal-budget benchmarks across Minimax Pro, UCT, RAVE~\cite{gelly2007combining,gelly2011monte}, GRAVE~\cite{cazenave2015generalized}, MCTS-Hybrid~\cite{winands2008monte,lanctot2014monte}, UBFM/Descent~\cite{cohensolal2020learning}, and MCPS~\cite{cazenave2025mcps}.
+  \item \textbf{Diagnostic ablation of AlphaZero training failures}: Quantitative isolation of five compounding defects in an earlier pipeline (D75) and a controlled three-run Stage-2 self-play ablation (\code{v2}, \code{v2b}, \code{v2c}) establishing stable terminal-value fine-tuning over 13,000 games.
+\end{enumerate}
+Low-level Vulkan SPIR-V compute shaders, single-command-buffer dispatch, FP16 Cooperative Matrix kernels, and ReBAR/\code{HOST\_CACHED} memory routing are covered in a dedicated companion report~\cite{sba2026vulkan}.
+
+\section{Game Representation and System Architecture}
+\label{sec:arch}
+
+\subsection{State Representation and Bitboard Layout}
+All consumers (training loop, benchmark harness, Qt GUI, and zero-Python Rust TUI) interact with two rule implementations sharing an identical duck-typed contract (\code{legal\_moves}, \code{make\_move}, \code{result}, \code{clone}, \code{is\_over}):
+\begin{itemize}
+  \item \code{NormalGame} (\code{src/core/game.py}): A 9-cell $3\times 3$ baseline used for exact $3^9$ endgame tablebase verification.
+  \item \code{RustUltimateGame} (\code{src/sba-game/src/lib.rs}, wrapped by \code{src/az/rustbridge.py}): Stores each macro-board's X and O occupancies as two arrays of nine 16-bit masks (\code{px[9]}, \code{po[9]}), macro outcomes as 9-bit masks (\code{mx}, \code{mo}, \code{md}), and the active macro index $a \in \{-1,0,\dots,8\}$.
+\end{itemize}
+Inside the native C/Rust search core (\code{src/engines/}, D98), each search state is further packed into a 42-byte bitboard structure (\code{SbaBB}), eliminating 81-byte array copies during tree expansion and rollout simulation. Macro and micro win detection reduce to table lookups over the 8 winning 9-bit masks.
+
+\subsection{Input Tensor Encoding and Coordinate Permutation}
+\label{sec:encoding}
+Any UTTT state $s$ is encoded into a fixed $4\times 9\times 9$ float32 tensor $\phi(s)$ (\code{src/az/alphazero.py}, \code{encode}):
+\begin{enumerate}
+  \item Plane 0: current player's stones (binary).
+  \item Plane 1: opponent's stones (binary).
+  \item Plane 2: side-to-move indicator (all $1$ if X to move, all $0$ if O to move).
+  \item Plane 3: legal-move indicator mask ($1$ on cells in $\mathcal{L}(s)$, $0$ elsewhere).
+\end{enumerate}
+A critical indexing distinction exists between the flat policy vector and the 2D convolutional grid. Policy logits and targets use \emph{macro-major} indexing $k = 9m + i$ ($m,i \in \{0,\dots,8\}$), whereas the CNN operates on \emph{spatial} row-major coordinates $(r,c)$ with
+\begin{equation}
+  r = 3\lfloor m/3 \rfloor + \lfloor i/3 \rfloor, \qquad
+  c = 3(m \bmod 3) + (i \bmod 3), \qquad
+  \rho(k) = 9r + c.
+  \label{eq:macro_to_spatial}
+\end{equation}
+As Section~\ref{sec:d75} demonstrates, applying spatial $D_4$ dihedral symmetries directly to macro-major policy indices without conjugating by $\pi = \rho^{-1}$ silently scrambles $7/8$ of all augmented training targets.
+
+\section{Classical Search Engines and Native Acceleration}
+\label{sec:classical}
+
+The native search library \code{sba\_engine} (\code{src/sba-engine/} linking \code{src/engines/*.c}) implements a spectrum of classical and research search algorithms under a unified configuration snapshot (\code{SbaSearchOpts}, D37, D97):
+\begin{itemize}
+  \item \textbf{Alpha-Beta Minimax and Minimax Pro}~\cite{shannon1950programming,knuth1975analysis}: Iterative deepening with transposition table, killer/history ordering, live-line heuristic evaluation, and parity-corrected Late Move Reductions (D101).
+  \item \textbf{MCTS Family}: Standard UCT~\cite{coulom2007efficient,browne2012survey} with progressive heuristics~\cite{chaslot2008progressive}, RAVE/AMAF~\cite{gelly2007combining,gelly2011monte}, and GRAVE~\cite{cazenave2015generalized} sharing ancestor AMAF tables above a visit threshold.
+  \item \textbf{Research Variants (D104)}: \code{MCTS+Hybrid} combining MCTS-Solver~\cite{winands2008monte} with Implicit Minimax Backups~\cite{lanctot2014monte}; best-first \code{UBFM} and \code{Descent}~\cite{cohensolal2020learning}; and \code{MCPS} (Monte Carlo Permutation Search)~\cite{cazenave2025mcps}.
+  \item \textbf{Exact $3^9$ Micro-Tablebase}: Lazy-built solver for $3\times 3$ sub-games (\code{data/tt\_normal.bin}, D38--D39).
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \caption{Summary of native classical search accelerations and equal-budget round-robin benchmarks (all scores $= (W + 0.5D)/n$, conservative $\sigma \approx 50\%/\sqrt{n}$).}
+  \label{tab:classical}
+  \small
+  \begin{tabularx}{\linewidth}{@{}lXl@{}}
+    \toprule
+    Component / Experiment & Measured Result & Reference \\
+    \midrule
+    C Rollout Kernel vs.\ Python & $17.7\times$ per rollout ($12.4\times$ end-to-end) & D25 \\
+    Full C MCTS (800 sims) & $530\,\text{ms} \to 14\,\text{ms}$ ($\approx 37\times$ speedup) & D27 \\
+    Root-Parallel C MCTS (2 / 4 / 8 threads) & $1.8\times$ / $3.1\times$ / $5.8\times$ + tree reuse & D30, D100 \\
+    Pattern Rollout (heuristic bias) & Statistically tied, $4.4\times$ slower (disabled) & D26 \\
+    Round-Robin (300 sims, $n=30$/pair, $\pm 9\%$) & MCTS $51.7\%$ / RAVE $48.3\%$ / GRAVE $45.0\%$ & D21 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Table~\ref{tab:classical} summarizes the native performance gains and classical comparisons. Under the optimized C backend at 300 simulations ($n=30$ per pairing, $\pm 9\%$), UCT, RAVE, and GRAVE are statistically indistinguishable, superseding earlier small-sample observations (D8/D12 $\to$ D21). Depth-4 Minimax outperforms MCTS only at low budgets, with the crossover occurring around 1,200--1,600 simulations (D20).
+
+\section{AlphaZero Network, Batched PUCT, and Training Recipe}
+\label{sec:az}
+
+\subsection{Residual Network Architecture (\code{AZNet})}
+The neural network \code{AZNet(9, 128, 5)} follows the dual-head residual architecture of~\cite{silver2017mastering,he2016deep} with Batch Normalization~\cite{ioffe2015batch}: an input $3\times 3$ convolution ($4 \to 128$ channels), $5$ residual blocks (two $3\times 3$ convolutions with 128 channels each), a policy head ($1\times 1$ conv to 2 channels $\to$ linear layer to 81 logits), and a value head ($1\times 1$ conv to 1 channel $\to$ 64-unit ReLU MLP $\to \tanh$ scalar $v \in [-1,1]$). Total parameter count is $1{,}579{,}658$ ($\approx 1.58\text{M}$), serialized in a single \code{.safetensors} checkpoint (D74). At inference time, BatchNorm parameters are statically folded into the preceding convolution weights inside the Rust/Vulkan backend~\cite{sba2026vulkan}.
+
+\subsection{Batched PUCT with Virtual Loss and FPU Reduction}
+Tree search selects child $a \in \mathcal{L}(s)$ maximizing the PUCT criterion~\cite{rosin2011multi,silver2017mastering}:
+\begin{equation}
+  a^* = \arg\max_{a \in \mathcal{L}(s)} \left[ Q_{\text{cur}}(s,a) + c_{\text{puct}} \, P(s,a) \frac{\sqrt{N(s) + N_v(s)}}{1 + N(s,a) + N_v(s,a)} \right],
+  \label{eq:puct}
+\end{equation}
+where $c_{\text{puct}} = 1.5$, $Q_{\text{cur}}(s,a) = -Q(s,a)$ reflects zero-sum perspective negation, $N_v$ denotes in-flight virtual visits ($\text{VL} = 2.0$, D13) to diversify leaf selection within a batch, and unvisited children receive First Play Urgency (FPU) reduction of $0.25$ relative to the parent's value estimate (D102). Prior probabilities $P(s,a)$ are masked to $\mathcal{L}(s)$ before softmax normalization, with root Dirichlet noise $\text{Dir}(\alpha=0.3)$, $\varepsilon=0.25$ during self-play. Leaf evaluations are padded to a fixed batch width of 256 (D17) to avoid dynamic kernel recompilation and amortize host-device latency.
+
+\subsection{Loss Function, $D_4$ Augmentation, and Optimization}
+Given self-play or distilled tuples $(s_t, \boldsymbol{\pi}_t, z_t)$, the training objective is
+\begin{equation}
+  \mathcal{L}(\theta) = \underbrace{-\sum_{a \in \mathcal{L}(s_t)} \pi_{t,a} \log p_\theta(a \mid s_t;\mathcal{L}(s_t))}_{L_p \text{ (masked cross-entropy / KL)}} + \underbrace{(v_\theta(s_t) - z_t)^2}_{L_v \text{ (MSE)}},
+  \label{eq:loss}
+\end{equation}
+optimized with decoupled \code{AdamW}~\cite{loshchilov2019decoupled} (weight decay $10^{-4}$). Each sample is augmented across all 8 dihedral symmetries $\sigma \in D_4$. Crucially, for any spatial permutation $P_\sigma$ acting on the $9\times 9$ grid, the corresponding macro-major policy permutation must be conjugated via Eq.~\eqref{eq:macro_to_spatial}:
+\begin{equation}
+  \tilde{\sigma}(k) = \rho^{-1}\!\big(P_\sigma(\rho(k))\big), \qquad k \in \{0,\dots,80\}.
+  \label{eq:d4_conj}
+\end{equation}
+Without this conjugation, all 7 non-identity symmetries map policy targets to wrong macro-boards ($432/567$ entries mismatched).
+
+\section{Experimental Setup and Evaluation Protocol}
+\label{sec:setup}
+
+\begin{table}[t]
+  \centering
+  \caption{Hardware and software environments across local validation and cloud training campaigns.}
+  \label{tab:env}
+  \small
+  \begin{tabularx}{\linewidth}{@{}lXX@{}}
+    \toprule
+    Environment & Hardware Specification & Role in Project \\
+    \midrule
+    Local Workstation & AMD Ryzen 9 9950X (16C/32T), 64 GB RAM & Native C MCTS, multi-process benchmarks \\
+    Local GPU & AMD Radeon RX 7900 XTX (24 GB, gfx1100) & Legacy ROCm profiling, Vulkan CoopMat~\cite{sba2026vulkan} \\
+    Cloud (D75 \& v2.0) & Google Colab Pro: NVIDIA L4 (23 GB) + 12 vCPU & Stage-1 (\code{s1v3}/\code{s1v4}) \& Stage-2 (\code{v2}/\code{v2b}/\code{v2c}) \\
+    Software Stack & Python 3.12/3.13, PyTorch 2.10/2.14, Rust \code{ash} 0.38 & Training, \code{.safetensors}, Vulkan \code{sba\_selfplay} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Table~\ref{tab:env} lists the experimental hardware. All post-D75 evaluations enforce a strict paired-opening protocol: each opening pair plays 2 random opening plies (\code{open=2}, fixed RNG seed) twice with swapped colors (X/O), eliminating first-player bias. Performance is reported as fractional score
+\begin{equation}
+  S = \frac{W + 0.5 D}{n}, \qquad \sigma \approx \frac{50\%}{\sqrt{n}},
+\end{equation}
+giving conservative $1\sigma$ uncertainty bounds of $\pm 9\%$ ($n=30$), $\pm 8\%$ ($n=40$), $\pm 7\%$ ($n=50$), and $\pm 5\%$ ($n=100$). All pure-network evaluations set rollout blending weight $w = 0$.
+
+\section{Empirical Results and Ablation Studies}
+\label{sec:results}
+
+\subsection{Legacy Pre-D75 Baseline and Failure Analysis}
+\label{sec:legacy}
+In the initial 2026-08 pipeline (\code{replay\_cap=100}, \code{steps\_per\_game=5}, unpatched $D_4$, unmasked loss, \code{Adam}), a 6,000-game run exhibited severe non-monotonic loss oscillation (spiking to $3.087$ at game 3,500 before collapsing to $0.094$ via overfitting; Fig.~\ref{fig:legacy_a}). Although rollout blending ($w=0.5$) achieved $96.3\%$ against Random ($n=40$, Fig.~\ref{fig:legacy_b}--\ref{fig:legacy_c}), pure-network play ($w=0$) stalled at $70$--$76\%$ vs.\ Random and scored only \textbf{23.3\%} (\score{6}{2}{22}, $n=30, \pm 9\%$) against equal-budget C MCTS@800.
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[t]{0.49\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig1.pdf}
+    \caption{Legacy training loss (800g endpoints vs.\ 6,000g checkpoints; 3,500g spike at 3.087).}
+    \label{fig:legacy_a}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.49\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig2.pdf}
+    \caption{Legacy win rate vs.\ Random across independent historical runs ($w=0.5$).}
+    \label{fig:legacy_b}
+  \end{subfigure}
+  \vspace{0.5em}
+  \begin{subfigure}[t]{0.49\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig3.pdf}
+    \caption{Pre-D75 rollout weight ablation vs.\ post-D75 pure-network \code{s1v4} ($100.0\%$).}
+    \label{fig:legacy_c}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.49\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig4.pdf}
+    \caption{Multi-process self-play speedup on local ROCm (serial $3.17\,\text{s/g} \to 2.96\times$).}
+    \label{fig:legacy_d}
+  \end{subfigure}
+  \caption{Historical pre-D75 diagnostics (2026-08). The apparent necessity of heuristic rollouts ($w=0.5$) was later refuted once the five training defects were repaired in D75.}
+  \label{fig:legacy}
+\end{figure}
+
+\subsection{Stage-1 Recipe Fixes and Scaling (D75)}
+\label{sec:d75}
+Code audit (D75) isolated five root causes behind the legacy failure: (1)~unconjugated $D_4$ macro-major permutation (Eq.~\ref{eq:d4_conj}), (2)~unmasked priors and policy cross-entropy, (3)~\code{Adam} instead of decoupled \code{AdamW}, (4)~extraneous policy-target sharpening, and (5)~near-uniform Stage-1 distillation targets at \code{sims=80} (ply-40 max probability $0.038$ vs.\ $0.835$ at \code{sims=800}). Increasing replay capacity to 3,000, setting \code{steps\_per\_game=1}, and scaling Stage-1 teacher search to \code{sims=800} (\code{s1v3}, 5,000 games) and \code{sims=1600} (\code{s1v4}, $+10{,}000$ games) eliminated loss spikes entirely (Fig.~\ref{fig:d75_b}) and drove pure-network play past C MCTS at all three budget tiers (Table~\ref{tab:d75}, Fig.~\ref{fig:d75_a}).
+
+\begin{table}[t]
+  \centering
+  \caption{D75 recipe repair and Stage-1/early Stage-2 ablation matrix (pure network $w=0$, paired openings \code{open=2}). RAW vs.\ Random: $n=40$ ($\pm 8\%$); 200v200: $n=40$ ($\pm 8\%$); 800v800 / 1600v1600: $n=30$ ($\pm 9\%$). Value probe: 60 random games (\code{seed=2026}).}
+  \label{tab:d75}
+  \footnotesize
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{@{}llllll@{}}
+    \toprule
+    Model (Stage) & Games / Sims / Target & RAW vs.\ Rand & 200v200 vs.\ MCTS & 800v800 / 1600v1600 & $|v|>0.9$ / MSE \\
+    \midrule
+    \code{s1v2} (pre-fix) & 3k / 80 / broken $D_4$ & $77.5\%$ & \score{4}{1}{35} ($11.3\%$) & --- & $0.0\%$ / $0.9458$ \\
+    \code{az\_local\_fix\_s1} & 1k / 80 / \code{root\_mean} & $61.3\%$ & \score{7}{1}{32} ($18.8\%$) & --- & $0.0\%$ / $0.7425$ \\
+    \code{az\_local\_s1\_800} & 2k / 800 / \code{root\_mean} & $92.5\%$ & \score{10}{2}{28} ($27.5\%$) & --- & $0.0\%$ / $0.7093$ \\
+    \code{s1v3} (L4 S1) & 5k / 800 / \code{root\_mean} & \textbf{100.0\%} & \score{29}{2}{9} (\textbf{75.0\%}) & 800: \score{6}{1}{23} ($21.7\%$) & $0.0\%$ / $0.7400$ \\
+    \code{s2v3} (L4 S2) & +750 / 800 / \textbf{terminal} & $98.8$--$100\%$ & \score{4}{5}{31} ($16.3\%$) & aborted (collapsed) & \textbf{10.7\%} / $0.9317$ \\
+    \code{s2v3\_rm} (L4 S2) & +1.5k / 800 / \code{root\_mean} & $100.0\%$ & \score{28}{3}{9} ($73.8\%$) & 800: \score{4}{5}{21} ($21.7\%$) & $1.4\%$ / $0.7702$ \\
+    \textbf{\code{s1v4} (L4 S1)} & \code{s1v3}+10k / \textbf{1600} / \code{rm} & \textbf{100.0\%} & \score{36}{3}{1} (\textbf{93.8\%}) & \begin{tabular}[t]{@{}l@{}}800: \score{18}{6}{6} (\textbf{70.0\%})\\1600: \score{15}{8}{7} (\textbf{63.3\%})\end{tabular} & $0.9\%$ / \textbf{0.7274} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[t]{0.49\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig5.pdf}
+    \caption{200v200 score vs.\ C MCTS ($n=40$, $\pm 8\%$ error bars).}
+    \label{fig:d75_a}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.49\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig6.pdf}
+    \caption{10-bin total loss ($L_p + L_v$), strictly monotonic.}
+    \label{fig:d75_b}
+  \end{subfigure}
+  \caption{Post-D75 Stage-1 progression (\code{s1v3} $\to$ \code{s1v4}). Total loss decreases monotonically across all 10 equal bins (\code{s1v3}: $0.2677 \to 0.2019$; \code{s1v4}: $0.2093 \to 0.1751$), while 200v200 score climbs to $93.8\%$ (\score{36}{3}{1}).}
+  \label{fig:d75}
+\end{figure}
+
+Notably, naive Stage-2 continuation with a small replay buffer (\code{s2v3}, terminal $\pm 1$ targets) preserved raw policy accuracy ($98.8$--$100.0\%$) yet drove value-head saturation ($|v|>0.9$) from $0.0\%$ to $10.7\%$ and degraded 200v200 score from $75.0\%$ to $16.3\%$.
+
+\subsection{Stage-2 Self-Play Ablation (\code{v2} $\to$ \code{v2b} $\to$ \code{v2c})}
+\label{sec:stage2}
+With native Vulkan \code{wave32} Cooperative Matrix inference accelerating Colab L4 Stage-2 self-play to $0.28$--$0.49\,\text{s/game}$~\cite{sba2026vulkan}, we conducted a controlled three-run Stage-2 ablation starting from \code{s1v4} (Table~\ref{tab:stage2}, Figs.~\ref{fig:stage2_ablation}--\ref{fig:v2c_curve}).
+
+\begin{table}[t]
+  \centering
+  \caption{Controlled Stage-2 self-play ablation on Colab Pro L4 (native Vulkan \code{wave32} CoopMat). All matchups use paired openings (\code{open=2}).}
+  \label{tab:stage2}
+  \footnotesize
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{@{}llllll@{}}
+    \toprule
+    Run (Init) & Games / Sims / Target / Replay / LR / Steps & Wall & 10-bin $L_p$ & 10-bin $L_v$ & Head-to-Head Verification \\
+    \midrule
+    \code{v2} (\code{s1v4}) & 4k / 800 / \textbf{root\_mean} / 6k / 3e-4 / 2 & 18.6m & $0.0600 \to 0.0529$ & \textbf{$0.0221 \to 0.0221$} & \begin{tabular}[t]{@{}l@{}}vs.\ \code{s1v4}@800 ($n=40,\pm 8\%$): $48.8\%$\\vs.\ MCTS@1600 ($n=30,\pm 9\%$): $65.0\%$\end{tabular} \\
+    \addlinespace[3pt]
+    \code{v2b} (\code{s1v4}) & 3k / 1600 / \textbf{terminal} / 60k / 1e-4 / 1 & 24.3m & $0.0956 \to 0.1238$ & $0.7662 \to 0.7345$ & \begin{tabular}[t]{@{}l@{}}vs.\ \code{s1v4}@800 ($n=40,\pm 8\%$): \textbf{70.0\%}\\vs.\ \code{s1v4}@1600 ($n=40,\pm 8\%$): \textbf{65.0\%}\\vs.\ Plain@1600 ($n=50,\pm 7\%$): \textbf{92.0\%}\end{tabular} \\
+    \addlinespace[3pt]
+    \textbf{\code{v2c}} (\code{v2b}) & 10k / 1600 / \textbf{terminal} / 100k / 8e-5 / 1 & 80.1m & \textbf{$0.1245 \to 0.1118$} & \textbf{$0.6644 \to 0.6368$} & \begin{tabular}[t]{@{}l@{}}vs.\ Plain@800 ($n=100,\pm 5\%$): \textbf{94.5\%}\\vs.\ MCTS@800 ($n=40,\pm 8\%$): \textbf{92.5\%}\\vs.\ MCTS@1600 ($n=40,\pm 8\%$): \textbf{81.2\%}\\vs.\ GRAVE@1600 ($n=40,\pm 8\%$): \textbf{78.8\%}\end{tabular} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/fig7.pdf}
+  \caption{Stage-2 ablation comparison (\code{v2} vs.\ \code{v2b} vs.\ \code{v2c}). Top: in-training 800v800 evaluation score ($n=40$, dashed line = \code{s1v4} $70.0\%$ baseline). Bottom: 10-bin policy and value loss. Small-buffer \code{root\_mean} (\code{v2}) exhibits self-bootstrapping collapse ($L_v \approx 0.022$) with severe evaluation oscillation ($38.8$--$68.8\%$), whereas \code{v2c} converges smoothly across both heads.}
+  \label{fig:stage2_ablation}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/fig8.pdf}
+  \caption{Full 10,000-game training trajectory of \code{az\_ultimate\_v2c.csv} (100k sliding replay window, terminal $\pm 1$ targets, \code{sims=1600}). Top: raw loss, MA200 smoothed total/policy/value loss, and periodic 800v800 evaluation checkpoints. Bottom: $L_v / L_p$ (MA200) ratio remaining stable in $[5.0, 6.0]$ without value-head saturation.}
+  \label{fig:v2c_curve}
+\end{figure}
+
+Three findings emerge from this ablation:
+\begin{enumerate}
+  \item \textbf{Self-bootstrapping collapse under \code{root\_mean} without an external teacher}: In \code{v2}, regressing onto the network's own root value within a tiny 6k-position buffer ($\approx 150$ games) drove $L_v$ down to $0.0221$ as an echo of its own predictions, yet degraded actual playing strength to $48.8\%$ (\score{16}{7}{17}) against \code{s1v4}.
+  \item \textbf{Stable terminal-value learning via large sliding windows and gentle fine-tuning}: Switching to ground-truth terminal outcomes $\pm 1$ with a 60k$\to$100k replay buffer ($\approx 1{,}500$--$2{,}500$ games), \code{sims=1600}, \code{steps\_per\_game=1}, and cosine-decayed learning rate ($10^{-4} \to 1.6\times 10^{-5}$) prevented the \code{tanh} saturation observed in \code{s2v3} and lifted \code{v2b} to $70.0\%$ (\score{25}{6}{9}) over \code{s1v4} at 800v800.
+  \item \textbf{Long-horizon monotonic policy convergence (\code{v2c})}: Continuing for 10,000 games reduced 10-bin $L_p$ monotonically ($0.1245 \to 0.1118$) alongside $L_v$ ($0.6644 \to 0.6368$), keeping $L_v/L_p \in [5.0, 6.0]$ (Fig.~\ref{fig:v2c_curve}). Final head-to-head benchmarks confirm decisive margins over every classical engine (Table~\ref{tab:final_bench}).
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{Final release (\code{v2.0.0}) head-to-head benchmarks of \code{az\_ultimate\_v2c} (pure network $w=0$, paired openings \code{open=2}).}
+  \label{tab:final_bench}
+  \small
+  \begin{tabularx}{\linewidth}{@{}Xcccc@{}}
+    \toprule
+    Opponent & Budget (AZ vs.\ Opp) & Games ($n$) & Record (W/D/L) & Score ($\pm\sigma$) \\
+    \midrule
+    Plain MCTS (no heuristic) & 800 vs.\ 800 & 100 & \score{92}{5}{3} & \textbf{94.5\%} ($\pm 5\%$) \\
+    Heuristic C MCTS & 800 vs.\ 800 & 40 & \score{36}{2}{2} & \textbf{92.5\%} ($\pm 8\%$) \\
+    Heuristic C MCTS & 1600 vs.\ 1600 & 40 & \score{31}{3}{6} & \textbf{81.2\%} ($\pm 8\%$) \\
+    MCTS+GRAVE (strongest classical) & 1600 vs.\ 1600 & 40 & \score{27}{9}{4} & \textbf{78.8\%} ($\pm 8\%$) \\
+    Stage-1 Champion (\code{s1v4}) & 800 vs.\ 800 & 40 & \score{20}{9}{11} & \textbf{61.2\%} ($\pm 8\%$) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Throughput and Systems Profiling}
+On a 1.58M-parameter network, Python/PyTorch self-play is bound by kernel launch latency ($\approx 640\,\mu\text{s}$/conv on ROCm) and host-device synchronization ($+2.34\,\text{ms}$/wave on Windows ROCm), limiting 8-worker Python speedup to $2.96\times$ (Fig.~\ref{fig:legacy_d}). Moving MCTS and batched neural inference entirely into Rust with a single Vulkan command buffer, statically folded Conv+BatchNorm, and FP16 Cooperative Matrix kernels (\code{VK\_KHR\_cooperative\_matrix}, D76--D79, D106) reduced RX 7900 XTX batch-256 latency to $2.05\,\text{ms}$ and accelerated 16-game self-play by $12.5\times$ over the prior \code{burn/wgpu} backend~\cite{sba2026vulkan}. On Colab Pro L4, \code{v2c} completed 10,000 games at \code{sims=1600} in 80.1 minutes ($0.48\,\text{s/game}$).
+
+\section{Discussion, Limitations, and Future Work}
+\label{sec:discussion}
+
+\paragraph{Limitations.}
+First, while $n=40$--$100$ paired-opening evaluations establish clear separation between \code{v2c} and classical engines (all margins exceed $3.5\sigma$), subtle Elo differences between intermediate Stage-2 checkpoints remain within $\pm 8\%$ sampling noise. Second, \code{AZNet(9, 128, 5)} was fixed throughout; iso-parameter architectural comparisons (e.g., Vision Transformer / attention backbones with AMAF priors) remain unexplored.
+
+\paragraph{Future Work.}
+Promising extensions include: (i)~evaluating Gumbel AlphaZero~\cite{danihelka2022policy} for principled policy improvement at low simulation budgets ($T \le 200$); (ii)~hybrid value targets ($0.7\,v_{\text{root}} + 0.3\,z$) or extended \code{sims=3200} Stage-2 self-play; (iii)~model-based planning baselines such as MuZero~\cite{schrittwieser2020mastering} and standardized LightZero benchmarks~\cite{niu2023lightzero}; and (iv)~CPU SIMD/INT8 quantization for edge deployment without a Vulkan GPU.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented the complete algorithmic, experimental, and systems engineering record of SBA \code{v2.0.0} for Ultimate Tic-Tac-Toe. Systematic diagnosis of five silent training defects (D75) transformed a stalled pure-network pipeline ($23.3\%$ vs.\ MCTS@800) into a Stage-1 model (\code{s1v4}) that beats C-engine MCTS across all budgets. Controlled Stage-2 self-play ablations further resolved the stability gap between self-bootstrapping collapse (\code{root\_mean} on small buffers) and value-head saturation (naive terminal $\pm 1$), yielding the \code{v2c} release model that scores $94.5\%$ vs.\ Plain MCTS@800, $92.5\%$ vs.\ Heuristic C MCTS@800, $81.2\%$ at 1600v1600, and $78.8\%$ vs.\ MCTS+GRAVE@1600, all executed without a Python runtime via native Rust/Vulkan inference.
+
+\appendix
+\section{Notation and Reproducibility}
+\label{app:repro}
+
+\begin{table}[H]
+  \centering
+  \caption{Summary of mathematical notation used throughout this report.}
+  \label{tab:notation}
+  \small
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Symbol & Definition \\
+    \midrule
+    $\mathcal{L}(s)$ & Set of legal moves in state $s$ \\
+    $\phi(s) \in \mathbb{R}^{4\times 9\times 9}$ & Input plane encoding (own, opponent, turn, legal mask) \\
+    $k = 9m + i,\; \rho(k)$ & Macro-major move index and mapping to spatial $9\times 9$ grid \\
+    $\sigma \in D_4,\; \tilde{\sigma}$ & Spatial dihedral symmetry and conjugated macro-major permutation \\
+    $N(s,a),\; N_v(s,a)$ & Visit count and virtual-loss visit count for edge $(s,a)$ \\
+    $P(s,a),\; Q_{\text{cur}}(s,a)$ & Masked prior probability and current-player mean action value \\
+    $c_{\text{puct}},\; \text{VL},\; w$ & PUCT constant ($1.5$), virtual loss ($2.0$), rollout blend weight ($0$) \\
+    $S,\; \sigma \approx 50\%/\sqrt{n}$ & Fractional match score $(W+0.5D)/n$ and conservative standard error \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Reproducibility Commands.}
+All source code, golden tests, and native build scripts are publicly available at \url{https://github.com/TofuShawn/SBA} (GPL-3.0-or-later; this document CC BY-NC 4.0):
+\begin{lstlisting}[language=bash]
+# Build native Rust/C libraries (bin/sba_engine, bin/sba_game, bin/sba_debug)
+python src/tools/build.py
+
+# Run full unit & contract test suite
+python -m pytest tests -q
+
+# Paired-opening equal-budget benchmark
+python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 40 --iters 800 --open 2
+
+# Compile this LaTeX paper (Tectonic / XeLaTeX)
+cd docs/latex && tectonic main.tex
+\end{lstlisting}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
