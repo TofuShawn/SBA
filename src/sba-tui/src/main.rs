@@ -396,7 +396,7 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
     }
 
     match key.code {
-        KeyCode::Char('q') | KeyCode::Char('Q') => return true,
+        KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::F(10) => return true,
         KeyCode::Tab => {
             commit_num_input(app, active_field);
             app.menu_tab = app.menu_tab.toggle();
@@ -614,17 +614,23 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
     if app.show_help {
         if matches!(
             key.code,
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Char('Q')
+            KeyCode::Esc
+                | KeyCode::F(1)
+                | KeyCode::Char('?')
+                | KeyCode::Char('h')
+                | KeyCode::Char('H')
+                | KeyCode::Char('q')
+                | KeyCode::Char('Q')
         ) {
             app.show_help = false;
         }
         return false;
     }
     match key.code {
-        KeyCode::Char('?') => {
+        KeyCode::Char('?') | KeyCode::F(1) | KeyCode::Char('h') | KeyCode::Char('H') => {
             app.show_help = !app.show_help;
         }
-        KeyCode::Char('q') | KeyCode::Char('Q') => return true,
+        KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::F(10) => return true,
         KeyCode::Esc => {
             app.screen = Screen::Menu;
             app.ai_thinking = false;
@@ -701,6 +707,16 @@ fn handle_game_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
         }
         KeyCode::Char('n') | KeyCode::Char('N') => {
             start_game(app, tx_req);
+        }
+        KeyCode::Char('-') | KeyCode::Char('_') if app.play_mode == PlayMode::CvC => {
+            app.cvc_delay_ms = (app.cvc_delay_ms as isize - 100).clamp(100, 1000) as u64;
+            app.status_is_error = false;
+            app.status_line = format!("CvC: {:.1}s", app.cvc_delay_ms as f64 / 1000.0);
+        }
+        KeyCode::Char('+') | KeyCode::Char('=') if app.play_mode == PlayMode::CvC => {
+            app.cvc_delay_ms = (app.cvc_delay_ms as isize + 100).clamp(100, 1000) as u64;
+            app.status_is_error = false;
+            app.status_line = format!("CvC: {:.1}s", app.cvc_delay_ms as f64 / 1000.0);
         }
         _ => {}
     }

@@ -29,7 +29,7 @@
   "menu.language": "界面语言",
   "menu.start": "开始游戏",
   "menu.save": "保存设置",
-  "menu.footer": "W/S 选择 | A/D 或鼠标点击调整 | Enter 开始 | N 原生引擎信息 | Shift+S 保存 | Q 退出",
+  "menu.footer": "W/S 选择 | A/D/0-9 调整 | Tab 设置 | Enter 开始 | N 引擎 | Shift+S 保存 | Q/F10 退出",
   "menu.saved_ok": "已保存设置至",
   "menu.saved_err": "保存失败：",
   "menu.assistant_off_hint": "[ OFF ] (对局时可点击开启)",
@@ -98,8 +98,8 @@
   "game.speed": "速度",
   "game.trend": "X 走势",
   "game.click_tab": "(点击 / Tab)",
-  "game.footer": "方向键/WASD 移动 | Space/点击 落子 | B 悔棋 | [/] 棋谱 | R 翻开小盘 | 1-5 高亮建议 | T 主题 | ? 帮助 | Esc 菜单",
-  "help.title": " 快捷键与鼠标操作 (? / Esc 关闭) ",
+  "game.footer": "方向键/WASD 移动 | Space 落子 | B 悔棋 | [/] 棋谱 | -/+ 速度 | R 翻盘 | 1-5 建议 | T 主题 | F1/H 帮助 | Esc 菜单 | F10 退出",
+  "help.title": " 快捷键与鼠标操作 (F1 / H / ? / Esc 关闭) ",
   "settings.language": "界面语言",
   "settings.language_hint": "已保存至 config.toml（重启桌面版后更新所有已打开页面的文字）。"
 }

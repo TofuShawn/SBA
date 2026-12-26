@@ -85,7 +85,11 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 start-tui.bat                  # Windows (launches bin/sba_tui.exe directly)
 ./start-tui.sh                 # Linux / macOS (launches bin/sba_tui directly)
 cargo run --release -p sba-tui # Direct zero-Python TUI launch from source
+```
 
+> **Windows Terminal note (`sba_tui`)**: Run the TUI inside **Windows Terminal** (`wt`). The legacy Windows console host (`conhost.exe`) has known rendering, mouse-capture, and key-input bugs.
+
+```bash
 # Desktop app & CLI tools (Python 3.12)
 python sba.py                  # PySide6 desktop app (default)
 python sba.py --tui            # Native Rust TUI (bin/sba_tui[.exe])
