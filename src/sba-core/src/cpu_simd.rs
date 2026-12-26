@@ -43,7 +43,7 @@ const MAX_MR: usize = 8;
 const MAX_NR: usize = 32;
 const BOARD_CELLS: usize = 81;
 const WINO_TILES_PER_BOARD: usize = 25; // 5x5 tiles of 2x2 covering 9x9
-const WINO_TILE_BATCH: usize = 24; // lcm(8, 6, 4); per-thread win_v+win_m = 393 KB (L2-resident)
+const WINO_TILE_BATCH: usize = 48; // 2 * lcm(8, 6, 4); per-thread win_v+win_m = 786 KB (L2-resident)
 
 // ---------------------------------------------------------------------------
 // 64-byte aligned f32 buffer (zero cache-line splits for AVX2/AVX-512/NEON)
@@ -1926,19 +1926,40 @@ fn run_gemm_parallel<PackA>(
 }
 
 // ---------------------------------------------------------------------------
-// Winograd F(2×2, 3×3) L2-resident per-thread fused driver
+// Winograd F(2×2, 3×3) L1/L2-resident per-thread fused driver
 // (9×9 board -> 5×5 = 25 tiles/board, 1 barrier per layer)
 // ---------------------------------------------------------------------------
 
+/// Stage 1: Input transform `V = B^T d B`, writing directly into packed
+/// `[16, tile_groups, c_in, MR]` layout so Stage 2 skips `pack_a_rowmajor`.
 #[inline(always)]
-unsafe fn wino_input_transform_batch_impl(
+unsafe fn wino_input_transform_packed_impl(
     src_base: *const f32,
     v_base: *mut f32,
     tile_start: usize,
     batch_tiles: usize,
     c_in: usize,
+    mr: usize,
 ) {
     static ZEROS: [f32; 16] = [0.0; 16];
+    let tile_groups = batch_tiles.div_ceil(mr);
+    let plane_stride = tile_groups * c_in * mr;
+
+    // Zero-fill tail rows of the final tile group when `batch_tiles` is not a multiple of `mr`.
+    let rem_tail = batch_tiles % mr;
+    if rem_tail != 0 {
+        let last_tg = tile_groups - 1;
+        for s in 0..16 {
+            let tg_base = v_base.add(s * plane_stride + last_tg * c_in * mr);
+            for c in 0..c_in {
+                let row = tg_base.add(c * mr);
+                for r in rem_tail..mr {
+                    *row.add(r) = 0.0;
+                }
+            }
+        }
+    }
+
     for local_t in 0..batch_tiles {
         let tile = tile_start + local_t;
         let board = tile / WINO_TILES_PER_BOARD;
@@ -1946,6 +1967,9 @@ unsafe fn wino_input_transform_batch_impl(
         let ty = (rem / 5) as i32;
         let tx = (rem % 5) as i32;
         let board_off = board * BOARD_CELLS * c_in;
+        let tg = local_t / mr;
+        let r_lane = local_t - tg * mr;
+        let tg_off = tg * c_in * mr + r_lane;
 
         let mut cell_ptrs = [[std::ptr::null::<f32>(); 4]; 4];
         for dy in 0..4i32 {
@@ -1985,32 +2009,22 @@ unsafe fn wino_input_transform_batch_impl(
                     t[3][dx][l] = d1[l] - d3[l];
                 }
             }
+            let c_off = tg_off + c0 * mr;
             for (r, tr) in t.iter().enumerate() {
                 let t0 = &tr[0];
                 let t1 = &tr[1];
                 let t2 = &tr[2];
                 let t3 = &tr[3];
-                let o0 = std::slice::from_raw_parts_mut(
-                    v_base.add(((r * 4) * batch_tiles + local_t) * c_in + c0),
-                    16,
-                );
-                let o1 = std::slice::from_raw_parts_mut(
-                    v_base.add(((r * 4 + 1) * batch_tiles + local_t) * c_in + c0),
-                    16,
-                );
-                let o2 = std::slice::from_raw_parts_mut(
-                    v_base.add(((r * 4 + 2) * batch_tiles + local_t) * c_in + c0),
-                    16,
-                );
-                let o3 = std::slice::from_raw_parts_mut(
-                    v_base.add(((r * 4 + 3) * batch_tiles + local_t) * c_in + c0),
-                    16,
-                );
+                let o0 = v_base.add((r * 4) * plane_stride + c_off);
+                let o1 = v_base.add((r * 4 + 1) * plane_stride + c_off);
+                let o2 = v_base.add((r * 4 + 2) * plane_stride + c_off);
+                let o3 = v_base.add((r * 4 + 3) * plane_stride + c_off);
                 for l in 0..16 {
-                    o0[l] = t0[l] - t2[l];
-                    o1[l] = t1[l] + t2[l];
-                    o2[l] = t2[l] - t1[l];
-                    o3[l] = t1[l] - t3[l];
+                    let step = l * mr;
+                    *o0.add(step) = t0[l] - t2[l];
+                    *o1.add(step) = t1[l] + t2[l];
+                    *o2.add(step) = t2[l] - t1[l];
+                    *o3.add(step) = t1[l] - t3[l];
                 }
             }
             c0 += 16;
@@ -2032,28 +2046,28 @@ unsafe fn wino_input_transform_batch_impl(
                 t[2][dx] = d[2][dx] - d[1][dx];
                 t[3][dx] = d[1][dx] - d[3][dx];
             }
+            let c_off = tg_off + c * mr;
             for (r, tr) in t.iter().enumerate() {
                 let out_vals = [tr[0] - tr[2], tr[1] + tr[2], tr[2] - tr[1], tr[1] - tr[3]];
                 for (col, &val) in out_vals.iter().enumerate() {
                     let s = r * 4 + col;
-                    *v_base.add((s * batch_tiles + local_t) * c_in + c) = val;
+                    *v_base.add(s * plane_stride + c_off) = val;
                 }
             }
         }
     }
 }
 
+/// Stage 3: Output transform `Y = A^T M A + bias (+ residual) + ReLU` with
+/// compile-time `ADD_RESIDUAL` / `RELU` flags (zero branches in the inner loop).
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-unsafe fn wino_output_transform_batch_impl(
+unsafe fn wino_output_transform_batch_impl<const ADD_RESIDUAL: bool, const RELU: bool>(
     m_base: *const f32,
     b_ptr: *const f32,
     o_base: *mut f32,
     tile_start: usize,
     batch_tiles: usize,
     c_out: usize,
-    add_residual: bool,
-    relu: bool,
 ) {
     for local_t in 0..batch_tiles {
         let tile = tile_start + local_t;
@@ -2118,11 +2132,11 @@ unsafe fn wino_output_transform_batch_impl(
                 let out_s = std::slice::from_raw_parts_mut(dst.add(c0), 16);
                 for l in 0..16 {
                     let mut x = v[l] + bias_s[l];
-                    if add_residual {
+                    if ADD_RESIDUAL {
                         x += out_s[l];
                     }
-                    if relu && x < 0.0 {
-                        x = 0.0;
+                    if RELU {
+                        x = x.max(0.0);
                     }
                     out_s[l] = x;
                 }
@@ -2162,11 +2176,11 @@ unsafe fn wino_output_transform_batch_impl(
                 }
                 let p = dst.add(c);
                 let mut x = val + bv;
-                if add_residual {
+                if ADD_RESIDUAL {
                     x += *p;
                 }
-                if relu && x < 0.0 {
-                    x = 0.0;
+                if RELU {
+                    x = x.max(0.0);
                 }
                 *p = x;
             };
@@ -2180,43 +2194,56 @@ unsafe fn wino_output_transform_batch_impl(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
-unsafe fn wino_input_avx512(s: *const f32, v: *mut f32, ts: usize, bt: usize, c: usize) {
-    wino_input_transform_batch_impl(s, v, ts, bt, c);
+unsafe fn wino_input_avx512(s: *const f32, v: *mut f32, ts: usize, bt: usize, c: usize, mr: usize) {
+    wino_input_transform_packed_impl(s, v, ts, bt, c, mr);
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn wino_input_avx2(s: *const f32, v: *mut f32, ts: usize, bt: usize, c: usize) {
-    wino_input_transform_batch_impl(s, v, ts, bt, c);
+unsafe fn wino_input_avx2(s: *const f32, v: *mut f32, ts: usize, bt: usize, c: usize, mr: usize) {
+    wino_input_transform_packed_impl(s, v, ts, bt, c, mr);
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn wino_output_avx512(
+unsafe fn wino_output_avx512<const ADD_RESIDUAL: bool, const RELU: bool>(
     m: *const f32,
     b: *const f32,
     o: *mut f32,
     ts: usize,
     bt: usize,
     c: usize,
-    res: bool,
-    relu: bool,
 ) {
-    wino_output_transform_batch_impl(m, b, o, ts, bt, c, res, relu);
+    wino_output_transform_batch_impl::<ADD_RESIDUAL, RELU>(m, b, o, ts, bt, c);
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn wino_output_avx2(
+unsafe fn wino_output_avx2<const ADD_RESIDUAL: bool, const RELU: bool>(
     m: *const f32,
     b: *const f32,
     o: *mut f32,
     ts: usize,
     bt: usize,
     c: usize,
-    res: bool,
-    relu: bool,
 ) {
-    wino_output_transform_batch_impl(m, b, o, ts, bt, c, res, relu);
+    wino_output_transform_batch_impl::<ADD_RESIDUAL, RELU>(m, b, o, ts, bt, c);
+}
+
+#[inline(always)]
+unsafe fn dispatch_wino_output<const ADD_RESIDUAL: bool, const RELU: bool>(
+    isa: Isa,
+    m: *const f32,
+    b: *const f32,
+    o: *mut f32,
+    ts: usize,
+    bt: usize,
+    c: usize,
+) {
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512F => wino_output_avx512::<ADD_RESIDUAL, RELU>(m, b, o, ts, bt, c),
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2Fma => wino_output_avx2::<ADD_RESIDUAL, RELU>(m, b, o, ts, bt, c),
+        _ => wino_output_transform_batch_impl::<ADD_RESIDUAL, RELU>(m, b, o, ts, bt, c),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2230,7 +2257,6 @@ fn run_winograd_conv3x3_parallel(
     out: &mut [f32],
     win_vs: &mut [AlignedVec],
     win_ms: &mut [AlignedVec],
-    a_packs: &mut [AlignedVec],
     relu: bool,
 ) {
     let c_in = wino.c_in;
@@ -2241,17 +2267,14 @@ fn run_winograd_conv3x3_parallel(
     let u_plane_stride = panels * c_in * nr;
     let total_tiles = n_boards * WINO_TILES_PER_BOARD;
 
-    let need_v = 16 * WINO_TILE_BATCH * c_in;
+    let max_tile_groups = WINO_TILE_BATCH.div_ceil(mr);
+    let need_v = 16 * max_tile_groups * c_in * mr;
     let need_m = 16 * WINO_TILE_BATCH * c_out;
-    let need_a = c_in * mr;
     for buf in win_vs.iter_mut() {
         buf.ensure_len(need_v);
     }
     for buf in win_ms.iter_mut() {
         buf.ensure_len(need_m);
-    }
-    for buf in a_packs.iter_mut() {
-        buf.ensure_len(need_a);
     }
 
     #[derive(Clone, Copy)]
@@ -2271,20 +2294,23 @@ fn run_winograd_conv3x3_parallel(
     let bias_base = SyncConstPtr(wino.bias.as_ptr());
     let win_vs_ptr = SyncPacks(win_vs.as_ptr());
     let win_ms_ptr = SyncPacks(win_ms.as_ptr());
-    let a_packs_ptr = SyncPacks(a_packs.as_ptr());
     let zero_bias = [0.0f32; MAX_NR];
     let zero_bias_ptr = SyncConstPtr(zero_bias.as_ptr());
     let add_residual = matches!(residual, ResidualMode::InPlace);
 
-    // Single parallel_for barrier per layer: each thread runs Stages 1 -> 2 -> 3
-    // on its disjoint tile slab in L2-resident batches of `WINO_TILE_BATCH = 24`.
-    let max_useful = (total_tiles / 4).max(1);
+    // Align thread partitioning to MR-tile groups so every worker except possibly
+    // the last runs full MR-wide micro-kernels with zero stack-staging overhead.
+    let total_groups = total_tiles.div_ceil(mr);
+    let max_useful = total_groups.max(1);
     pool.parallel_for(max_useful, |tid, active| {
-        let t_start = (total_tiles * tid) / active;
-        let t_end = (total_tiles * (tid + 1)) / active;
-        if t_start >= t_end {
+        let g_start = (total_groups * tid) / active;
+        let g_end = (total_groups * (tid + 1)) / active;
+        if g_start >= g_end {
             return;
         }
+        let t_start = g_start * mr;
+        let t_end = (g_end * mr).min(total_tiles);
+
         let src_base = in_ptr.get();
         let o_base = out_ptr.get();
         let u_ptr = u_base.get();
@@ -2292,54 +2318,45 @@ fn run_winograd_conv3x3_parallel(
         let z_bias = zero_bias_ptr.get();
         let v_buf = unsafe { win_vs_ptr.ptr(tid) };
         let m_buf = unsafe { win_ms_ptr.ptr(tid) };
-        let a_pack = unsafe { std::slice::from_raw_parts_mut(a_packs_ptr.ptr(tid), need_a) };
 
         let mut cur = t_start;
         while cur < t_end {
             let bt = (t_end - cur).min(WINO_TILE_BATCH);
+            let tile_groups = bt.div_ceil(mr);
+            let v_plane_stride = tile_groups * c_in * mr;
 
-            // Stage 1: Input transform B^T d B -> local L2 v_buf[16, bt, c_in]
+            // Stage 1: Input transform B^T d B -> pre-packed [16, tile_groups, c_in, MR]
             unsafe {
                 match isa {
                     #[cfg(target_arch = "x86_64")]
-                    Isa::Avx512F => wino_input_avx512(src_base, v_buf, cur, bt, c_in),
+                    Isa::Avx512F => wino_input_avx512(src_base, v_buf, cur, bt, c_in, mr),
                     #[cfg(target_arch = "x86_64")]
-                    Isa::Avx2Fma => wino_input_avx2(src_base, v_buf, cur, bt, c_in),
-                    _ => wino_input_transform_batch_impl(src_base, v_buf, cur, bt, c_in),
+                    Isa::Avx2Fma => wino_input_avx2(src_base, v_buf, cur, bt, c_in, mr),
+                    _ => wino_input_transform_packed_impl(src_base, v_buf, cur, bt, c_in, mr),
                 }
             }
 
-            // Stage 2: 16 frequency-plane GEMMs in L1/L2
-            let tile_groups = bt.div_ceil(mr);
+            // Stage 2: 16 frequency-plane GEMMs with `p` outer / `tg` inner so each
+            // `b_panel` (8-16 KB) + `v_plane` (<= 24 KB) stays resident in L1d.
             for s in 0..16 {
-                let v_plane =
-                    unsafe { std::slice::from_raw_parts(v_buf.add(s * bt * c_in), bt * c_in) };
+                let v_plane = unsafe { v_buf.add(s * v_plane_stride) };
                 let u_plane = unsafe { u_ptr.add(s * u_plane_stride) };
                 let m_plane = unsafe { m_buf.add(s * bt * c_out) };
 
-                for tg in 0..tile_groups {
-                    let m0 = tg * mr;
-                    let rem_m = (bt - m0).min(mr);
-                    pack_a_rowmajor(v_plane, c_in, m0, rem_m, mr, a_pack);
+                for p in 0..panels {
+                    let n0 = p * nr;
+                    let rem_n = (c_out - n0).min(nr);
+                    let b_panel = unsafe { u_plane.add(p * c_in * nr) };
 
-                    for p in 0..panels {
-                        let n0 = p * nr;
-                        let rem_n = (c_out - n0).min(nr);
+                    for tg in 0..tile_groups {
+                        let m0 = tg * mr;
+                        let rem_m = (bt - m0).min(mr);
+                        let a_pack = unsafe { v_plane.add(tg * c_in * mr) };
                         let out_tile = unsafe { m_plane.add(m0 * c_out + n0) };
-                        let b_panel = unsafe { u_plane.add(p * c_in * nr) };
                         unsafe {
                             run_microkernel(
-                                isa,
-                                c_in,
-                                a_pack.as_ptr(),
-                                b_panel,
-                                z_bias,
-                                None,
-                                out_tile,
-                                c_out,
-                                rem_m,
-                                rem_n,
-                                false,
+                                isa, c_in, a_pack, b_panel, z_bias, None, out_tile, c_out, rem_m,
+                                rem_n, false,
                             );
                         }
                     }
@@ -2348,24 +2365,18 @@ fn run_winograd_conv3x3_parallel(
 
             // Stage 3: Output transform A^T M A + bias (+ residual) + ReLU -> out
             unsafe {
-                match isa {
-                    #[cfg(target_arch = "x86_64")]
-                    Isa::Avx512F => {
-                        wino_output_avx512(m_buf, b_ptr, o_base, cur, bt, c_out, add_residual, relu)
-                    }
-                    #[cfg(target_arch = "x86_64")]
-                    Isa::Avx2Fma => {
-                        wino_output_avx2(m_buf, b_ptr, o_base, cur, bt, c_out, add_residual, relu)
-                    }
-                    _ => wino_output_transform_batch_impl(
-                        m_buf,
-                        b_ptr,
-                        o_base,
-                        cur,
-                        bt,
-                        c_out,
-                        add_residual,
-                        relu,
+                match (add_residual, relu) {
+                    (false, true) => dispatch_wino_output::<false, true>(
+                        isa, m_buf, b_ptr, o_base, cur, bt, c_out,
+                    ),
+                    (true, true) => dispatch_wino_output::<true, true>(
+                        isa, m_buf, b_ptr, o_base, cur, bt, c_out,
+                    ),
+                    (false, false) => dispatch_wino_output::<false, false>(
+                        isa, m_buf, b_ptr, o_base, cur, bt, c_out,
+                    ),
+                    (true, false) => dispatch_wino_output::<true, false>(
+                        isa, m_buf, b_ptr, o_base, cur, bt, c_out,
                     ),
                 }
             }
@@ -2626,7 +2637,6 @@ impl SimdNet {
                     buf_b_slice,
                     &mut self.scratch.win_vs,
                     &mut self.scratch.win_ms,
-                    &mut self.scratch.a_packs,
                     true,
                 ),
             }
@@ -2660,7 +2670,6 @@ impl SimdNet {
                     buf_a_out,
                     &mut self.scratch.win_vs,
                     &mut self.scratch.win_ms,
-                    &mut self.scratch.a_packs,
                     true,
                 ),
             }
@@ -2990,7 +2999,7 @@ mod tests {
 
     #[test]
     fn parity_winograd_and_direct_modes() {
-        // 35 boards crosses WINO_CHUNK_BOARDS (32) to test chunk boundaries.
+        // 35 boards = 875 tiles, exercising multiple WINO_TILE_BATCH (48) chunks and MR tails.
         let weights = synth_weights(32, 2, 0x1357_9BDF);
         let planes = synth_planes(35, 0x2468_ACE0);
         let (want_p, want_v) = weights.forward_batch(&planes);
