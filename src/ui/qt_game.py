@@ -77,6 +77,21 @@ def _thinking_done_text(trace, elapsed):
     return f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s"
 
 
+def _format_analysis_reason(it):
+    """Format an assistant move's reason; translate AlphaZero visit counts
+    instead of showing terse `AZ 312v` strings."""
+    visits = it.get("visits")
+    if visits is not None:
+        return t(f"AZ ({visits} sims)", f"AZ（{visits} 次模擬）")
+    reason_code = it["reason"]
+    if reason_code.startswith("AZ ") and reason_code.endswith("v"):
+        num = reason_code[3:-1].strip()
+        if num.isdigit():
+            return t(f"AZ ({num} sims)", f"AZ（{num} 次模擬）")
+    reason_en, reason_zh = REASON_TEXT.get(reason_code, (reason_code, reason_code))
+    return t(reason_en, reason_zh)
+
+
 def _log_macro_console(macro_events):
     """Mirror sub-board win/draw events to the live QtUI console logger."""
     for ev in macro_events:
@@ -1888,9 +1903,8 @@ class GamePage(EndfieldPage):
                 verdict = "Win" if pct == 1.0 else ("Draw" if pct == 0.5 else "Loss")
             else:
                 verdict = f"{pct:.0%}"
-            reason_code = it["reason"]
-            reason_en, reason_zh = REASON_TEXT.get(reason_code, (reason_code, reason_code))
-            item = QListWidgetItem(f"{move_text(it['move'])}  {verdict}  {t(reason_en, reason_zh)}")
+            reason_txt = _format_analysis_reason(it)
+            item = QListWidgetItem(f"{move_text(it['move'])}  {verdict}  {reason_txt}")
             item.setData(Qt.UserRole, it["move"])
             self.analysis_list.addItem(item)
             if it["move"] == self.board.highlight:

@@ -577,7 +577,7 @@ fn handle_serve_request(
                         "move": [m, i],
                         "pct": pct,
                         "visits": v,
-                        "reason": format!("AZ {v}v"),
+                        "reason": format!("AZ ({v} sims)"),
                     })
                 })
                 .collect::<Vec<_>>();
