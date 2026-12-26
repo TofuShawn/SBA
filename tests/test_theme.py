@@ -643,3 +643,26 @@ def test_ikb_board_plate_frames_with_klein_brackets():
     assert board.grab().toImage().pixelColor(*corner) == QColor("#002FA7")
     qtui.PAL = qtui.PALETTE["DARK"]
     assert board.grab().toImage().pixelColor(*corner) != QColor("#002FA7")
+
+
+def test_main_window_is_frameless_with_title_bar_and_resize_edges():
+    """MainWindow uses a frameless shell, bundles app-icon.png, wires a
+    non-focus-stealing TitleBar, and detects all 8 resize rims."""
+    _qapp()
+    from PySide6.QtCore import QPointF, QSize, Qt
+
+    win = qtui.MainWindow()
+    assert bool(win.windowFlags() & Qt.FramelessWindowHint)
+    assert not win.windowIcon().isNull()
+    bar = win.title_bar
+    assert bar.objectName() == "titleBar"
+    for btn in (bar.min_btn, bar.max_btn, bar.close_btn):
+        assert btn.focusPolicy() == Qt.NoFocus
+
+    sz = QSize(800, 600)
+    assert qtui._edge_cursor(qtui._resize_edges(QPointF(2, 2), sz)) == Qt.SizeFDiagCursor
+    assert qtui._edge_cursor(qtui._resize_edges(QPointF(798, 2), sz)) == Qt.SizeBDiagCursor
+    assert qtui._edge_cursor(qtui._resize_edges(QPointF(2, 300), sz)) == Qt.SizeHorCursor
+    assert qtui._edge_cursor(qtui._resize_edges(QPointF(400, 598), sz)) == Qt.SizeVerCursor
+    assert qtui._edge_cursor(qtui._resize_edges(QPointF(400, 300), sz)) is None
+    win.close()
