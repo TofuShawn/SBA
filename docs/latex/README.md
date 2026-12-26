@@ -5,7 +5,7 @@ English arXiv-style single-column LaTeX edition of the SBA Ultimate Tic-Tac-Toe 
 ## Files
 
 - `main.tex` — Paper source (arXiv single-column preprint layout, `booktabs`, `natbib`, `hyperref`).
-- `references.bib` — 22 verified BibTeX references (DOI / arXiv) plus companion Vulkan backend report.
+- `references.bib` — 21 verified peer-reviewed / arXiv BibTeX references with clickable DOI / arXiv / conference links.
 - `figures/fig1.pdf` .. `figures/fig8.pdf` — Vector PDF figures exported directly from the inline SVGs in `docs/AlphaZero_UTTT_Technical_Report.html`.
 
 ## Build

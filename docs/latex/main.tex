@@ -15,6 +15,7 @@
 \usepackage{listings}
 \usepackage{url}
 \usepackage{hyperref}
+\usepackage{doi}
 
 \definecolor{linkblue}{HTML}{1D4ED8}
 \definecolor{citegreen}{HTML}{0F766E}
@@ -61,7 +62,7 @@
 
 % ── Abstract ──────────────────────────────────────────────────────────────
 \begin{abstract}
-Ultimate Tic-Tac-Toe (UTTT) couples local $3\times 3$ tactical sub-boards with a transitive macro-board routing rule, creating long-horizon dependencies that challenge fixed-depth classical search. This report presents a complete AlphaZero training, evaluation, and native inference stack for UTTT implemented across a Rust rule/state layer (\code{src/sba-game}), a C/Rust classical search backend (\code{sba\_engine}), a torch-free native Vulkan inference engine (\code{src/sba-core}), and a PyTorch training loop (\code{src/az/alphazero.py}) unified on single \code{.safetensors} checkpoints. We first benchmark classical search families (Minimax with alpha-beta pruning, UCT, RAVE, GRAVE, MCTS-Hybrid, UBFM, Descent, and MCPS) and show that native C bitboard kernels accelerate 800-simulation MCTS by ${\sim}37\times$ ($530\,\text{ms} \to 14\,\text{ms}$) while 8-thread root parallelization adds $5.8\times$. On the deep learning side, we diagnose five compounding defects in an earlier legacy pipeline that had stalled pure-network play at $23.3\%$ against equal-budget MCTS: a macro-major $D_4$ symmetry permutation bug corrupting $7/8$ of Ultimate targets, unmasked priors and policy losses, Adam vs.\ decoupled AdamW drift, policy target sharpening, and shallow Stage-1 targets. Correcting these defects yields a Stage-1 pure-network ($w=0$) model (\code{s1v4}, 15,000 cumulative games, \code{sims=1600}) achieving $100.0\%$ raw policy vs.\ Random ($n=40$) and surpassing C-engine MCTS across all equal-budget tiers ($93.8\%$ at 200v200, $70.0\%$ at 800v800, $63.3\%$ at 1600v1600). Controlled Stage-2 self-play ablations (\code{v2}, \code{v2b}, \code{v2c}) further demonstrate that small-buffer \code{root\_mean} targets suffer self-bootstrapping collapse ($L_v \approx 0.022$ yet $48.8\%$ vs.\ \code{s1v4}), whereas terminal $\pm 1$ outcomes paired with a 60k--100k sliding replay window, \code{sims=1600}, single-step updates, and low fine-tuning learning rates (\code{v2c}, $+13{,}000$ games) elevate equal-budget play to \textbf{94.5\%} vs.\ Plain MCTS@800 ($n=100, \pm 5\%$), \textbf{92.5\%} vs.\ Heuristic C MCTS@800 ($n=40, \pm 8\%$), \textbf{81.2\%} at 1600v1600 ($n=40, \pm 8\%$), and \textbf{78.8\%} vs.\ MCTS+GRAVE@1600 ($n=40, \pm 8\%$). Low-level Vulkan compute shaders, Cooperative Matrix dispatch, and GPU memory routing are documented in a companion systems report~\cite{sba2026vulkan}.
+Ultimate Tic-Tac-Toe (UTTT) couples local $3\times 3$ tactical sub-boards with a transitive macro-board routing rule, creating long-horizon dependencies that challenge fixed-depth classical search. This report presents a complete AlphaZero training, evaluation, and native inference stack for UTTT implemented across a Rust rule/state layer (\code{src/sba-game}), a C/Rust classical search backend (\code{sba\_engine}), a torch-free native Vulkan inference engine (\code{src/sba-core}), and a PyTorch training loop (\code{src/az/alphazero.py}) unified on single \code{.safetensors} checkpoints. We first benchmark classical search families (Minimax with alpha-beta pruning, UCT, RAVE, GRAVE, MCTS-Hybrid, UBFM, Descent, and MCPS) and show that native C bitboard kernels accelerate 800-simulation MCTS by ${\sim}37\times$ ($530\,\text{ms} \to 14\,\text{ms}$) while 8-thread root parallelization adds $5.8\times$. On the deep learning side, we diagnose five compounding defects in an earlier legacy pipeline that had stalled pure-network play at $23.3\%$ against equal-budget MCTS: a macro-major $D_4$ symmetry permutation bug corrupting $7/8$ of Ultimate targets, unmasked priors and policy losses, Adam vs.\ decoupled AdamW drift, policy target sharpening, and shallow Stage-1 targets. Correcting these defects yields a Stage-1 pure-network ($w=0$) model (\code{s1v4}, 15,000 cumulative games, \code{sims=1600}) achieving $100.0\%$ raw policy vs.\ Random ($n=40$) and surpassing C-engine MCTS across all equal-budget tiers ($93.8\%$ at 200v200, $70.0\%$ at 800v800, $63.3\%$ at 1600v1600). Controlled Stage-2 self-play ablations (\code{v2}, \code{v2b}, \code{v2c}) further demonstrate that small-buffer \code{root\_mean} targets suffer self-bootstrapping collapse ($L_v \approx 0.022$ yet $48.8\%$ vs.\ \code{s1v4}), whereas terminal $\pm 1$ outcomes paired with a 60k--100k sliding replay window, \code{sims=1600}, single-step updates, and low fine-tuning learning rates (\code{v2c}, $+13{,}000$ games) elevate equal-budget play to \textbf{94.5\%} vs.\ Plain MCTS@800 ($n=100, \pm 5\%$), \textbf{92.5\%} vs.\ Heuristic C MCTS@800 ($n=40, \pm 8\%$), \textbf{81.2\%} at 1600v1600 ($n=40, \pm 8\%$), and \textbf{78.8\%} vs.\ MCTS+GRAVE@1600 ($n=40, \pm 8\%$). Low-level Vulkan compute shaders, Cooperative Matrix dispatch, and GPU memory routing are documented in the companion repository report (\code{docs/Vulkan\_Technical\_Report.html}).
 \end{abstract}
 
 \noindent\textbf{Keywords:} Ultimate Tic-Tac-Toe, AlphaZero, Monte Carlo Tree Search, Self-Play RL, Ablation Study, Native Inference.
@@ -80,7 +81,7 @@ This technical report documents the full SBA UTTT research and engineering stack
   \item \textbf{Empirical comparison of classical search families}: Equal-budget benchmarks across Minimax Pro, UCT, RAVE~\cite{gelly2007combining,gelly2011monte}, GRAVE~\cite{cazenave2015generalized}, MCTS-Hybrid~\cite{winands2008monte,lanctot2014monte}, UBFM/Descent~\cite{cohensolal2020learning}, and MCPS~\cite{cazenave2025mcps}.
   \item \textbf{Diagnostic ablation of AlphaZero training failures}: Quantitative isolation of five compounding defects in an earlier pipeline (D75) and a controlled three-run Stage-2 self-play ablation (\code{v2}, \code{v2b}, \code{v2c}) establishing stable terminal-value fine-tuning over 13,000 games.
 \end{enumerate}
-Low-level Vulkan SPIR-V compute shaders, single-command-buffer dispatch, FP16 Cooperative Matrix kernels, and ReBAR/\code{HOST\_CACHED} memory routing are covered in a dedicated companion report~\cite{sba2026vulkan}.
+Low-level Vulkan SPIR-V compute shaders, single-command-buffer dispatch, FP16 Cooperative Matrix kernels, and ReBAR/\code{HOST\_CACHED} memory routing are covered in a separate companion document in the project repository.\footnote{See \code{docs/Vulkan\_Technical\_Report.html} and \code{docs/decisions.md} (D1--D106) at \url{https://github.com/TofuShawn/SBA}.}
 
 \section{Game Representation and System Architecture}
 \label{sec:arch}
@@ -146,7 +147,7 @@ Table~\ref{tab:classical} summarizes the native performance gains and classical 
 \label{sec:az}
 
 \subsection{Residual Network Architecture (\code{AZNet})}
-The neural network \code{AZNet(9, 128, 5)} follows the dual-head residual architecture of~\cite{silver2017mastering,he2016deep} with Batch Normalization~\cite{ioffe2015batch}: an input $3\times 3$ convolution ($4 \to 128$ channels), $5$ residual blocks (two $3\times 3$ convolutions with 128 channels each), a policy head ($1\times 1$ conv to 2 channels $\to$ linear layer to 81 logits), and a value head ($1\times 1$ conv to 1 channel $\to$ 64-unit ReLU MLP $\to \tanh$ scalar $v \in [-1,1]$). Total parameter count is $1{,}579{,}658$ ($\approx 1.58\text{M}$), serialized in a single \code{.safetensors} checkpoint (D74). At inference time, BatchNorm parameters are statically folded into the preceding convolution weights inside the Rust/Vulkan backend~\cite{sba2026vulkan}.
+The neural network \code{AZNet(9, 128, 5)} follows the dual-head residual architecture of~\cite{silver2017mastering,he2016deep} with Batch Normalization~\cite{ioffe2015batch}: an input $3\times 3$ convolution ($4 \to 128$ channels), $5$ residual blocks (two $3\times 3$ convolutions with 128 channels each), a policy head ($1\times 1$ conv to 2 channels $\to$ linear layer to 81 logits), and a value head ($1\times 1$ conv to 1 channel $\to$ 64-unit ReLU MLP $\to \tanh$ scalar $v \in [-1,1]$). Total parameter count is $1{,}579{,}658$ ($\approx 1.58\text{M}$), serialized in a single \code{.safetensors} checkpoint (D74). At inference time, BatchNorm parameters are statically folded into the preceding convolution weights inside the Rust/Vulkan backend (\code{src/sba-core}).
 
 \subsection{Batched PUCT with Virtual Loss and FPU Reduction}
 Tree search selects child $a \in \mathcal{L}(s)$ maximizing the PUCT criterion~\cite{rosin2011multi,silver2017mastering}:
@@ -182,7 +183,7 @@ Without this conjugation, all 7 non-identity symmetries map policy targets to wr
     Environment & Hardware Specification & Role in Project \\
     \midrule
     Local Workstation & AMD Ryzen 9 9950X (16C/32T), 64 GB RAM & Native C MCTS, multi-process benchmarks \\
-    Local GPU & AMD Radeon RX 7900 XTX (24 GB, gfx1100) & Legacy ROCm profiling, Vulkan CoopMat~\cite{sba2026vulkan} \\
+    Local GPU & AMD Radeon RX 7900 XTX (24 GB, gfx1100) & Legacy ROCm profiling, Vulkan CoopMat \\
     Cloud (D75 \& v2.0) & Google Colab Pro: NVIDIA L4 (23 GB) + 12 vCPU & Stage-1 (\code{s1v3}/\code{s1v4}) \& Stage-2 (\code{v2}/\code{v2b}/\code{v2c}) \\
     Software Stack & Python 3.12/3.13, PyTorch 2.10/2.14, Rust \code{ash} 0.38 & Training, \code{.safetensors}, Vulkan \code{sba\_selfplay} \\
     \bottomrule
@@ -280,7 +281,7 @@ Notably, naive Stage-2 continuation with a small replay buffer (\code{s2v3}, ter
 
 \subsection{Stage-2 Self-Play Ablation (\code{v2} $\to$ \code{v2b} $\to$ \code{v2c})}
 \label{sec:stage2}
-With native Vulkan \code{wave32} Cooperative Matrix inference accelerating Colab L4 Stage-2 self-play to $0.28$--$0.49\,\text{s/game}$~\cite{sba2026vulkan}, we conducted a controlled three-run Stage-2 ablation starting from \code{s1v4} (Table~\ref{tab:stage2}, Figs.~\ref{fig:stage2_ablation}--\ref{fig:v2c_curve}).
+With native Vulkan \code{wave32} Cooperative Matrix inference accelerating Colab L4 Stage-2 self-play to $0.28$--$0.49\,\text{s/game}$, we conducted a controlled three-run Stage-2 ablation starting from \code{s1v4} (Table~\ref{tab:stage2}, Figs.~\ref{fig:stage2_ablation}--\ref{fig:v2c_curve}).
 
 \begin{table}[t]
   \centering
@@ -341,7 +342,7 @@ Three findings emerge from this ablation:
 \end{table}
 
 \subsection{Throughput and Systems Profiling}
-On a 1.58M-parameter network, Python/PyTorch self-play is bound by kernel launch latency ($\approx 640\,\mu\text{s}$/conv on ROCm) and host-device synchronization ($+2.34\,\text{ms}$/wave on Windows ROCm), limiting 8-worker Python speedup to $2.96\times$ (Fig.~\ref{fig:legacy_d}). Moving MCTS and batched neural inference entirely into Rust with a single Vulkan command buffer, statically folded Conv+BatchNorm, and FP16 Cooperative Matrix kernels (\code{VK\_KHR\_cooperative\_matrix}, D76--D79, D106) reduced RX 7900 XTX batch-256 latency to $2.05\,\text{ms}$ and accelerated 16-game self-play by $12.5\times$ over the prior \code{burn/wgpu} backend~\cite{sba2026vulkan}. On Colab Pro L4, \code{v2c} completed 10,000 games at \code{sims=1600} in 80.1 minutes ($0.48\,\text{s/game}$).
+On a 1.58M-parameter network, Python/PyTorch self-play is bound by kernel launch latency ($\approx 640\,\mu\text{s}$/conv on ROCm) and host-device synchronization ($+2.34\,\text{ms}$/wave on Windows ROCm), limiting 8-worker Python speedup to $2.96\times$ (Fig.~\ref{fig:legacy_d}). Moving MCTS and batched neural inference entirely into Rust with a single Vulkan command buffer, statically folded Conv+BatchNorm, and FP16 Cooperative Matrix kernels (\code{VK\_KHR\_cooperative\_matrix}, D76--D79, D106) reduced RX 7900 XTX batch-256 latency to $2.05\,\text{ms}$ and accelerated 16-game self-play by $12.5\times$ over the prior \code{burn/wgpu} backend (full profiling in \code{docs/Vulkan\_Technical\_Report.html}). On Colab Pro L4, \code{v2c} completed 10,000 games at \code{sims=1600} in 80.1 minutes ($0.48\,\text{s/game}$).
 
 \section{Discussion, Limitations, and Future Work}
 \label{sec:discussion}
