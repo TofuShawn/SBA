@@ -173,7 +173,126 @@ fn main() {
     }
 }
 
-#[cfg(not(feature = "vulkan"))]
+#[cfg(all(not(feature = "vulkan"), feature = "simd"))]
+fn main() {
+    use sba_core::read_f32s;
+    let args = parse_args();
+    let t0 = std::time::Instant::now();
+    let mut net =
+        sba_core::cpu_simd::SimdNet::from_safetensors(&std::fs::read(&args.weights).unwrap())
+            .unwrap_or_else(|e| panic!("simd init failed: {e}"));
+    println!("device: cpu_simd ({})", net.device_name());
+    println!("weights loaded in {:?}", t0.elapsed());
+    let profile =
+        std::env::var("SBA_SIMD_PROFILE").is_ok() || std::env::var("SBA_VK_PROFILE").is_ok();
+    if profile {
+        net.set_profile(true);
+    }
+
+    let raw = std::fs::read(&args.input).unwrap();
+    let n = raw.len() / SAMPLE_BYTES;
+    assert!(
+        n > 0 && raw.len().is_multiple_of(SAMPLE_BYTES),
+        "input must hold n×{SAMPLE_BYTES} f32 LE bytes ({} = {n} samples)",
+        raw.len()
+    );
+    let input = read_f32s(&raw);
+
+    let (p, v) = net
+        .forward_flat(&input)
+        .unwrap_or_else(|e| panic!("simd forward failed: {e}"));
+
+    if let Some(prefix) = &args.dump {
+        let mut probs = vec![0.0f32; n * 81];
+        for row in 0..n {
+            let logits = &p[row * 81..(row + 1) * 81];
+            let m = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut sum = 0.0f32;
+            for (i, &l) in logits.iter().enumerate() {
+                let e = (l - m).exp();
+                probs[row * 81 + i] = e;
+                sum += e;
+            }
+            if sum > 0.0 {
+                for x in &mut probs[row * 81..(row + 1) * 81] {
+                    *x /= sum;
+                }
+            }
+        }
+        let mut pb = Vec::with_capacity(probs.len() * 4);
+        for x in &probs {
+            pb.extend_from_slice(&x.to_le_bytes());
+        }
+        std::fs::write(format!("{prefix}_policy.bin"), pb).unwrap();
+        let mut vb = Vec::with_capacity(v.len() * 4);
+        for x in &v {
+            vb.extend_from_slice(&x.to_le_bytes());
+        }
+        std::fs::write(format!("{prefix}_value.bin"), vb).unwrap();
+    }
+
+    if let Some((policy_ref, value_ref)) = &args.refs {
+        let want_p = read_f32s(&std::fs::read(policy_ref).unwrap());
+        let want_v = read_f32s(&std::fs::read(value_ref).unwrap());
+        assert_eq!(p.len(), want_p.len(), "policy ref length mismatch");
+        assert_eq!(v.len(), want_v.len(), "value ref length mismatch");
+        let err_p = p
+            .iter()
+            .zip(&want_p)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let err_v = v
+            .iter()
+            .zip(&want_v)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        println!("parity: policy_max_err={err_p:.2e} value_max_err={err_v:.2e}");
+        for _ in 0..3 {
+            let _ = net.forward_flat(&input).unwrap();
+        }
+        if profile {
+            let mut sums: std::collections::BTreeMap<String, (f64, usize)> =
+                std::collections::BTreeMap::new();
+            let iters = 5;
+            for _ in 0..iters {
+                let _ = net.forward_flat(&input).unwrap();
+                for (name, ms) in net.profile_ms() {
+                    let e = sums.entry(name.clone()).or_insert((0.0, 0));
+                    e.0 += *ms;
+                    e.1 += 1;
+                }
+            }
+            let total: f64 = sums.values().map(|(v, _)| *v).sum::<f64>() / iters as f64;
+            for (name, (v, cnt)) in &sums {
+                let ms = *v / *cnt as f64;
+                println!(
+                    "  profile {name:<14} {ms:8.3} ms ({:.1}%)",
+                    ms / total * 100.0
+                );
+            }
+            println!("  profile total          {total:8.3} ms");
+        }
+        let iters = 20usize;
+        let mut samples = Vec::with_capacity(iters);
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let s = std::time::Instant::now();
+            let _ = net.forward_flat(&input).unwrap();
+            samples.push(s.elapsed().as_secs_f64() * 1000.0);
+        }
+        let avg = t0.elapsed().as_secs_f64() / iters as f64 * 1000.0;
+        samples.sort_by(f64::total_cmp);
+        let median = (samples[iters / 2 - 1] + samples[iters / 2]) / 2.0;
+        println!("cpu_simd batch{n}: {avg:.2} ms/batch");
+        println!(
+            "cpu_simd batch{n} stats: min={:.2} median={median:.2} max={:.2} ms",
+            samples[0],
+            samples[iters - 1]
+        );
+    }
+}
+
+#[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
 fn main() {
     use burn::tensor::{Tensor, TensorData};
     use sba_core::{default_device, infer_arch, read_f32s, shape, AzNet, DefaultBackend};

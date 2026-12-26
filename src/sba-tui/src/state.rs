@@ -22,6 +22,21 @@ pub enum Screen {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuTab {
+    Play,
+    Settings,
+}
+
+impl MenuTab {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Play => Self::Settings,
+            Self::Settings => Self::Play,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardKind {
     Ultimate,
     Normal,
@@ -307,6 +322,7 @@ pub struct AssistItem {
     pub mv: MovePos,
     pub pct: f64,
     pub reason: String,
+    pub visits: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -325,7 +341,9 @@ pub struct AppState {
     pub rewind_mode: RewindMode,
 
     // Menu configuration
+    pub menu_tab: MenuTab,
     pub menu_cursor: usize,
+    pub num_input: Option<String>,
     pub board_kind: BoardKind,
     pub play_mode: PlayMode,
     pub human_is_x: bool,
@@ -379,7 +397,9 @@ impl AppState {
             theme,
             lang,
             rewind_mode,
+            menu_tab: MenuTab::Play,
             menu_cursor: 0,
+            num_input: None,
             board_kind: BoardKind::Ultimate,
             play_mode: PlayMode::PvC,
             human_is_x: true,

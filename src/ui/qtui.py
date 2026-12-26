@@ -34,7 +34,7 @@ import sys
 import eventlog
 
 try:
-    from PySide6.QtCore import QPointF, QPropertyAnimation, QRectF, QSettings, Qt
+    from PySide6.QtCore import QEvent, QPointF, QPropertyAnimation, QRectF, QSettings, Qt
     from PySide6.QtGui import (
         QColor,
         QFont,
@@ -58,7 +58,9 @@ try:
         QLabel,
         QMainWindow,
         QMessageBox,
+        QPushButton,
         QStackedWidget,
+        QVBoxLayout,
         QWidget,
     )
 except ImportError as exc:
@@ -841,16 +843,160 @@ def __dir__():
 
 
 _ORPHAN_WORKERS = []
+_RESIZE_MARGIN = 6
+
+
+def _app_icon():
+    """Load the bundled SBA desktop icon (empty QIcon if missing)."""
+    path = os.path.join(ROOT, "static", "icons", "app-icon.png")
+    return QIcon(path) if os.path.isfile(path) else QIcon()
+
+
+def _resize_edges(pos, size, margin=_RESIZE_MARGIN):
+    """Return the Qt.Edges bitmask when `pos` lies within `margin` px of the window rim."""
+    edges = Qt.Edges()
+    x, y = int(pos.x()), int(pos.y())
+    w, h = size.width(), size.height()
+    if x < margin:
+        edges |= Qt.LeftEdge
+    elif x >= w - margin:
+        edges |= Qt.RightEdge
+    if y < margin:
+        edges |= Qt.TopEdge
+    elif y >= h - margin:
+        edges |= Qt.BottomEdge
+    return edges
+
+
+def _edge_cursor(edges):
+    """Map an active resize edge bitmask to the matching cursor shape."""
+    horiz = bool(edges & (Qt.LeftEdge | Qt.RightEdge))
+    vert = bool(edges & (Qt.TopEdge | Qt.BottomEdge))
+    if horiz and vert:
+        same = bool((edges & Qt.LeftEdge) and (edges & Qt.TopEdge)) or bool(
+            (edges & Qt.RightEdge) and (edges & Qt.BottomEdge)
+        )
+        return Qt.SizeFDiagCursor if same else Qt.SizeBDiagCursor
+    if horiz:
+        return Qt.SizeHorCursor
+    if vert:
+        return Qt.SizeVerCursor
+    return None
+
+
+class TitleBar(QFrame):
+    """Theme-aware frameless window title bar with drag, double-click maximize,
+    and square-corner minimize / maximize / close controls."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self._window = window
+        self._drag_offset = None
+        self.setObjectName("titleBar")
+        self.setFixedHeight(34)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 0, 0, 0)
+        row.setSpacing(8)
+
+        icon_path = os.path.join(ROOT, "static", "icons", "app-icon.png")
+        if os.path.isfile(icon_path):
+            icon_lbl = QLabel()
+            pix = QPixmap(icon_path).scaled(18, 18, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            icon_lbl.setPixmap(pix)
+            icon_lbl.setFixedSize(18, 18)
+            row.addWidget(icon_lbl)
+
+        self.title_label = QLabel(f"SBA // {t('ULTIMATE TIC TAC TOE', '終極井字棋')}")
+        self.title_label.setObjectName("titleBarText")
+        row.addWidget(self.title_label)
+        row.addStretch(1)
+
+        self.min_btn = self._make_btn("─", "winBtn", t("Minimize", "最小化"))
+        self.max_btn = self._make_btn("□", "winBtn", t("Maximize", "最大化"))
+        self.close_btn = self._make_btn("✕", "winCloseBtn", t("Close", "關閉"))
+        self.min_btn.clicked.connect(window.showMinimized)
+        self.max_btn.clicked.connect(self._toggle_maximize)
+        self.close_btn.clicked.connect(window.close)
+        for btn in (self.min_btn, self.max_btn, self.close_btn):
+            row.addWidget(btn)
+
+    def _make_btn(self, glyph, obj_name, tip):
+        btn = QPushButton(glyph)
+        btn.setObjectName(obj_name)
+        btn.setFixedSize(44, 34)
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setToolTip(tip)
+        return btn
+
+    def _toggle_maximize(self):
+        self._window.toggle_maximize()
+
+    def sync_maximized(self, is_max):
+        self.max_btn.setText("❐" if is_max else "□")
+        self.max_btn.setToolTip(t("Restore", "還原") if is_max else t("Maximize", "最大化"))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and event.position().y() >= _RESIZE_MARGIN:
+            if self._window.is_window_maximized():
+                self._window.toggle_maximize()
+            handle = self._window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+            self._drag_offset = (
+                event.globalPosition().toPoint() - self._window.frameGeometry().topLeft()
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and (event.buttons() & Qt.LeftButton):
+            self._window.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._toggle_maximize()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        self._maximized = False
+        self._normal_geo = None
+        self._resize_cursor = None
+        self.setWindowFlags(
+            Qt.Window
+            | Qt.FramelessWindowHint
+            | Qt.WindowMinimizeButtonHint
+            | Qt.WindowMaximizeButtonHint
+        )
+        self.setAttribute(Qt.WA_Hover, True)
         self.setWindowTitle(t("Ultimate Tic Tac Toe", "終極井字棋"))
+        self.setWindowIcon(_app_icon())
         load_app_font()
         # the window's own sheet outranks the application's — set_theme
         # moves this one too
         self.setStyleSheet(QSS)
+        self.shell = QWidget()
+        self.shell.setObjectName("framelessShell")
+        self._shell_layout = QVBoxLayout(self.shell)
+        self._shell_layout.setContentsMargins(1, 1, 1, 1)
+        self._shell_layout.setSpacing(0)
+        self.title_bar = TitleBar(self)
+        self._shell_layout.addWidget(self.title_bar)
+
         self.stack = QStackedWidget()
         # local import: the page classes are lazy re-exports (H2 split)
         from ui.qt_game import GamePage
@@ -871,8 +1017,67 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.game_page)
         self.stack.addWidget(self.settings_page)
         self.stack.addWidget(self.lab_page)
-        self.setCentralWidget(self.stack)
+        self._shell_layout.addWidget(self.stack, 1)
+        self.setCentralWidget(self.shell)
         self.resize(1024, 740)
+
+    def is_window_maximized(self):
+        return self._maximized or self.isMaximized() or self.isFullScreen()
+
+    def _apply_maximized_chrome(self, is_max):
+        m = 0 if is_max else 1
+        self._shell_layout.setContentsMargins(m, m, m, m)
+        self.title_bar.sync_maximized(is_max)
+        if is_max and self._resize_cursor is not None:
+            self._resize_cursor = None
+            self.unsetCursor()
+
+    def toggle_maximize(self):
+        """Toggle between normal geometry and the screen's available work area.
+        Avoids Qt/Windows promoting frameless `showMaximized()` into
+        `WindowFullScreen` (which covers the taskbar and breaks 1-click restore)."""
+        if self.is_window_maximized():
+            self._maximized = False
+            if self.isMaximized() or self.isFullScreen():
+                self.showNormal()
+            if self._normal_geo is not None:
+                self.setGeometry(self._normal_geo)
+            self._apply_maximized_chrome(False)
+            return
+        self._normal_geo = self.geometry()
+        self._maximized = True
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            self.setGeometry(screen.availableGeometry())
+        else:
+            self.showMaximized()
+        self._apply_maximized_chrome(True)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.WindowStateChange:
+            is_max = self.is_window_maximized()
+            self._apply_maximized_chrome(is_max)
+        super().changeEvent(event)
+
+    def event(self, ev):
+        if ev.type() == QEvent.HoverMove and not self.is_window_maximized():
+            cursor = _edge_cursor(_resize_edges(ev.position(), self.size()))
+            if cursor != self._resize_cursor:
+                self._resize_cursor = cursor
+                if cursor is not None:
+                    self.setCursor(cursor)
+                else:
+                    self.unsetCursor()
+        return super().event(ev)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and not self.is_window_maximized():
+            edges = _resize_edges(event.position(), self.size())
+            handle = self.windowHandle()
+            if edges and handle is not None and handle.startSystemResize(edges):
+                event.accept()
+                return
+        super().mousePressEvent(event)
 
     def start_game(self, session):
         # Three pre-flights, narrowest last, so each refusal names the real
@@ -1025,6 +1230,7 @@ def main(argv=None):
         logging.getLogger().setLevel(logging.DEBUG)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("SBA")
+    app.setWindowIcon(_app_icon())
     app.setFont(QFont(FONT_FAMILIES, 10))
     window = MainWindow()
     window.show()

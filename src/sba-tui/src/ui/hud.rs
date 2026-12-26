@@ -607,6 +607,15 @@ pub fn draw_sidebar(
                         it.mv,
                     ));
                 }
+                let reason_text = if let Some(v) = it.visits {
+                    match app.lang {
+                        crate::i18n::Lang::En => format!("AZ ({v} sims)"),
+                        crate::i18n::Lang::ZhHans => format!("AZ（{v} 次模拟）"),
+                        crate::i18n::Lang::ZhHant => format!("AZ（{v} 次模擬）"),
+                    }
+                } else {
+                    it.reason.clone()
+                };
                 lines.push(Line::from(vec![
                     Span::styled(format!("{mark}{}", idx + 1), num_st),
                     Span::styled(
@@ -614,7 +623,7 @@ pub fn draw_sidebar(
                         Style::default().fg(pal.ink),
                     ),
                     Span::styled(format!("{:>3.0}%  ", it.pct), Style::default().fg(pal.ok)),
-                    Span::styled(it.reason.clone(), Style::default().fg(pal.muted)),
+                    Span::styled(reason_text, Style::default().fg(pal.muted)),
                 ]));
             }
         }

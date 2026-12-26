@@ -183,12 +183,14 @@ class MenuPage(EndfieldPage):
         self.ai_x = qtui._deck_combo()
         for key, label in ai_options_annotated("ultimate").items():
             self.ai_x.addItem(label, key)
+        self.ai_x.currentIndexChanged.connect(self._update_visibility)
         self.ai_x_row, _ = self._field_row(t("Player X — AI Level", "玩家 X — AI 等級"), self.ai_x)
         card_lay.addWidget(self.ai_x_row)
 
         self.ai_o = qtui._deck_combo()
         for key, label in ai_options_annotated("ultimate").items():
             self.ai_o.addItem(label, key)
+        self.ai_o.currentIndexChanged.connect(self._update_visibility)
         self.ai_o_row, self.ai_o_label = self._field_row(
             t("Player O — AI Level", "玩家 O — AI 等級"), self.ai_o
         )
@@ -198,19 +200,19 @@ class MenuPage(EndfieldPage):
         self.mcts.setRange(200, 30000)  # the C engine makes big budgets affordable
         self.mcts.setSingleStep(100)
         self.mcts.setValue(800)
-        card_lay.addWidget(
-            self._field_row(t("MCTS Strength", "MCTS 強度"), self._slider_row(self.mcts))[0]
-        )
+        mcts_widget, self.mcts_spin = self._slider_row(self.mcts, step=100)
+        self.mcts_row, _ = self._field_row(t("MCTS Strength", "MCTS 強度"), mcts_widget)
+        card_lay.addWidget(self.mcts_row)
 
         self.mm_depth = QSlider(Qt.Horizontal)
-        self.mm_depth.setRange(2, 6)
+        self.mm_depth.setRange(2, 12)
         self.mm_depth.setValue(4)
-        card_lay.addWidget(
-            self._field_row(
-                t("Minimax Depth (Ultimate)", "Minimax 深度（終極模式）"),
-                self._slider_row(self.mm_depth),
-            )[0]
+        mm_widget, self.mm_depth_spin = self._slider_row(self.mm_depth, step=1)
+        self.mm_depth_row, _ = self._field_row(
+            t("Minimax Depth (Ultimate)", "Minimax 深度（終極模式）"),
+            mm_widget,
         )
+        card_lay.addWidget(self.mm_depth_row)
 
         # Go-style clock — main time, then byo-yomi periods (N × T s)
         self.clock_preset = qtui._deck_combo()
@@ -263,33 +265,39 @@ class MenuPage(EndfieldPage):
         card_lay.addLayout(start_row)
         return card
 
-    def _slider_row(self, slider):
+    def _slider_row(self, slider, step=1):
+        """Pair a slider with a range-clamped QSpinBox for exact numeric input."""
         wrapper = QWidget()
         wrapper.setObjectName("fieldRow")
         lay = QHBoxLayout(wrapper)
         lay.setContentsMargins(0, 0, 0, 0)
-        lab = QLabel(str(slider.value()))
-        lab.setObjectName("muted")
-        slider.valueChanged.connect(lambda v, lb=lab: lb.setText(str(v)))
+        lay.setSpacing(8)
+        spin = QSpinBox()
+        spin.setRange(slider.minimum(), slider.maximum())
+        spin.setSingleStep(step)
+        spin.setValue(slider.value())
+        spin.setFixedWidth(124 if slider.maximum() >= 1000 else 84)
+        slider.valueChanged.connect(spin.setValue)
+        spin.valueChanged.connect(slider.setValue)
         lay.addWidget(slider, 1)
-        lay.addWidget(lab)
-        return wrapper
+        lay.addWidget(spin)
+        return wrapper, spin
 
     def _update_visibility(self):
         mode = self.mode.currentData()
+        game_type = self.game_type.currentData()
+        is_ult = game_type == "ultimate"
         self.first_row.setVisible(mode == "pvc")
         self.ai_x_row.setVisible(mode == "cvc")
         self.ai_o_row.setVisible(mode in ("pvc", "cvc"))
         # capability matrix (D65): the engine menus follow the board size —
         # the MCTS family has no Normal backend
-        opts = ai_options_for(self.game_type.currentData())
+        opts = ai_options_for(game_type)
         # The labels, not just the keys: an engine this install cannot run is
         # marked in the dropdown so the choice is visibly unavailable before
         # Start, rather than failing in a worker after the board exists.
-        labelled = ai_options_annotated(self.game_type.currentData())
-        fallbacks = {"ultimate": ("Minimax", "MCTS"), "normal": ("Minimax", "Minimax")}[
-            self.game_type.currentData()
-        ]
+        labelled = ai_options_annotated(game_type)
+        fallbacks = {"ultimate": ("Minimax", "MCTS"), "normal": ("Minimax", "Minimax")}[game_type]
         for combo, fallback in ((self.ai_x, fallbacks[0]), (self.ai_o, fallbacks[1])):
             cur = combo.currentData()
             combo.blockSignals(True)
@@ -300,6 +308,16 @@ class MenuPage(EndfieldPage):
                 max(0, list(opts).index(cur)) if cur in opts else list(opts).index(fallback)
             )
             combo.blockSignals(False)
+        # Show each search-parameter slider only when an active Ultimate engine uses it.
+        active_ais = (
+            [self.ai_o.currentData()]
+            if mode == "pvc"
+            else ([self.ai_x.currentData(), self.ai_o.currentData()] if mode == "cvc" else [])
+        )
+        _mm = {"Minimax", "Minimax Pro"}
+        _no_budget = {"Random", "Basic", "Minimax", "Minimax Pro"}
+        self.mcts_row.setVisible(is_ult and any(a not in _no_budget for a in active_ais))
+        self.mm_depth_row.setVisible(is_ult and any(a in _mm for a in active_ais))
         if mode == "pvc":
             label = (
                 t("Computer (X) — AI Level", "電腦 (X) — AI 等級")

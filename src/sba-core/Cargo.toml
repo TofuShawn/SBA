@@ -41,6 +41,10 @@ cpu = ["dep:burn", "burn/candle"]
 # `--no-default-features --features cpu` on GPU-less hosts or CI, or
 # `--features wgpu` / `--features "wgpu,train"` for burn/wgpu and training.
 vulkan = ["dep:ash"]
+# Zero-dependency native CPU SIMD backend (AVX-512F / AVX2+FMA asm / SSE2 /
+# x86 32-bit / AArch64 NEON / scalar). Build standalone with
+# `--no-default-features --features simd`.
+simd = []
 # Native Vulkan/WGPU AlphaZero training via burn-autodiff (`sba_train` binary).
 # Requires a burn backend feature (`wgpu` or `cpu`).
 train = ["dep:burn", "burn/autodiff"]

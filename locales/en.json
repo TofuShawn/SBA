@@ -29,7 +29,7 @@
   "menu.language": "Language",
   "menu.start": "Start Game",
   "menu.save": "Save Config",
-  "menu.footer": "W/S Select | A/D or Click Adjust | Enter Start | N Engine Info | Shift+S Save | Q Quit",
+  "menu.footer": "W/S Select | A/D/0-9 Adjust | Tab Settings | Enter Start | N Engine | Shift+S Save | Q/F10 Quit",
   "menu.saved_ok": "Saved settings to",
   "menu.saved_err": "Save failed:",
   "menu.assistant_off_hint": "[ OFF ] (click in-game to enable)",
@@ -98,8 +98,8 @@
   "game.speed": "Speed",
   "game.trend": "X Trend",
   "game.click_tab": "(Click / Tab)",
-  "game.footer": "Arrows/WASD Move | Space/Click Play | B Undo | [/] History | R Reveal | 1-5 Best | T Theme | ? Help | Esc Menu",
-  "help.title": " Keyboard & Mouse Shortcuts (? / Esc to close) ",
+  "game.footer": "Arrows/WASD Move | Space Play | B Undo | [/] Hist | -/+ Speed | R Reveal | 1-5 Best | T Theme | F1/H Help | Esc Menu | F10 Quit",
+  "help.title": " Keyboard & Mouse Shortcuts (F1 / H / ? / Esc to close) ",
   "settings.language": "Language",
   "settings.language_hint": "Saved to config.toml (restart desktop app to relabel open pages)."
 }

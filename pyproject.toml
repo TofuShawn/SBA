@@ -16,6 +16,9 @@ pythonpath = ["src"]
 # .pytest_cache has a broken ACL on the dev machine (WinError 5 noise on
 # every run) and the suite gains nothing from it — see docs/development.md
 addopts = "-p no:cacheprovider"
+markers = [
+    "ui: PySide6 offscreen desktop UI tests (skip locally with: pytest -m 'not ui')",
+]
 
 [tool.ruff]
 # Ruff — F (pyflakes) + E9 (syntax) + E7 (naming/multiline basics)

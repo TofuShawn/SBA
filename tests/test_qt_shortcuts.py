@@ -9,6 +9,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
+pytestmark = pytest.mark.ui
+
 try:
     pytest.importorskip("PySide6")
     from PySide6.QtCore import Qt  # noqa: E402

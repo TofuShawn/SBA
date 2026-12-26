@@ -14,9 +14,9 @@
 use clap::{ArgAction, Parser, ValueEnum};
 use rand::SeedableRng;
 use sba_core::c_engines::CSearchOpts;
-#[cfg(not(feature = "vulkan"))]
+#[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
 use sba_core::net::{infer_arch, AzNet};
-#[cfg(not(feature = "vulkan"))]
+#[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
 use sba_core::{default_device, DefaultBackend};
 use sba_core::{search, worker};
 use sha2::{Digest, Sha256};
@@ -225,7 +225,21 @@ fn main() {
         let (h, st) = worker::spawn_net(net);
         (h, st, dev_name)
     };
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(all(not(feature = "vulkan"), feature = "simd"))]
+    let (handle, stats, dev_name) = {
+        let folded = match sba_core::weights::load_folded(&weights_bytes) {
+            Ok(f) => f,
+            Err(e) => fail(3, &format!("weights load failed: {e}")),
+        };
+        let net = match sba_core::cpu_simd::SimdNet::from_weights(&folded) {
+            Ok(n) => n,
+            Err(e) => fail(4, &format!("cpu_simd inference init failed: {e}")),
+        };
+        let dev_name = format!("cpu_simd ({})", net.device_name());
+        let (h, st) = worker::spawn_net(net);
+        (h, st, dev_name)
+    };
+    #[cfg(all(not(feature = "vulkan"), not(feature = "simd")))]
     let (handle, stats, dev_name) = {
         let device = default_device();
         // capture the device string BEFORE worker::spawn moves the device into

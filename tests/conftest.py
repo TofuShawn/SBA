@@ -11,6 +11,7 @@ The `src/` import path comes from pyproject.toml
 import contextlib
 import gc
 import random
+import sys
 
 import pytest
 
@@ -24,6 +25,22 @@ def _safe_reset_caches():
         reset_engine_caches()
 
 
+def _close_leaked_qt_widgets():
+    """Dispose top-level Qt widgets left alive by a test so later calls to
+    `app.setStyleSheet()` / `set_theme()` do not re-style O(N) accumulated
+    widgets across the suite."""
+    qt_widgets = sys.modules.get("PySide6.QtWidgets")
+    if qt_widgets is None:
+        return
+    app = qt_widgets.QApplication.instance()
+    if app is None:
+        return
+    for w in app.topLevelWidgets():
+        w.close()
+        w.deleteLater()
+    app.processEvents()
+
+
 @pytest.fixture(autouse=True)
 def clean_engine():
     set_engine_config({})  # ignore any user config.toml overrides
@@ -31,6 +48,7 @@ def clean_engine():
     _safe_reset_caches()
     yield
     _safe_reset_caches()
+    _close_leaked_qt_widgets()
     gc.collect()  # finalize Qt / C-tree wrappers before the next test
 
 

@@ -356,6 +356,7 @@ impl AzServer {
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string(),
+                                visits: it.get("visits").and_then(Value::as_u64).map(|v| v as u32),
                             });
                         }
                     }

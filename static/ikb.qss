@@ -20,7 +20,32 @@ QWidget {
 }
 
 QMainWindow { background: #E9EFF9; }
-QStackedWidget { background: transparent; }
+QWidget#framelessShell { background: #002FA7; }
+QFrame#titleBar {
+    background: #00237D;
+    border-bottom: 1px solid #001B63;
+    border-radius: 0;
+}
+QLabel#titleBarText {
+    background: transparent;
+    color: #DCE5F5;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+QPushButton#winBtn, QPushButton#winCloseBtn {
+    background: transparent;
+    color: #DCE5F5;
+    border: none;
+    border-radius: 0;
+    font-size: 13px;
+    padding: 0;
+}
+QPushButton#winBtn:hover { background: #002FA7; color: #FFFFFF; }
+QPushButton#winBtn:pressed { background: #001B63; color: #FFD60A; }
+QPushButton#winCloseBtn:hover { background: #C42B1C; color: #FFFFFF; }
+QPushButton#winCloseBtn:pressed { background: #A12015; color: #FFFFFF; }
+QStackedWidget { background: #E9EFF9; }
 QWidget#pageMenu, QWidget#pageGame, QWidget#pageSettings { background: transparent; }
 QWidget#fieldRow, QWidget#stripeBar { background: transparent; }
 

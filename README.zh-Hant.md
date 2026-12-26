@@ -85,7 +85,11 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 start-tui.bat                  # Windows（直接啟動 bin/sba_tui.exe）
 ./start-tui.sh                 # Linux / macOS（直接啟動 bin/sba_tui）
 cargo run --release -p sba-tui # 直接從原始碼啟動（零 Python）
+```
 
+> **Windows 終端機提醒（`sba_tui`）**：請在 **Windows Terminal**（`wt`）中執行 TUI；舊版主控台 `conhost.exe` 已知存在畫面渲染、滑鼠事件與按鍵輸入異常。
+
+```bash
 # 桌面版與 CLI 工具（Python 3.12）
 python sba.py                  # PySide6 桌面版（預設）
 python sba.py --tui            # 原生 Rust TUI（bin/sba_tui[.exe]）
