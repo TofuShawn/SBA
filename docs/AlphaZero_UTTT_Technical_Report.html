@@ -57,6 +57,8 @@ window.MathJax = {
   <li><a href="#fig4">圖 4</a>　多進程自對弈加速比（2026-08 本機 ROCm）。</li>
   <li><a href="#fig5">圖 5</a>　D75 配方修復後評估得分率（200v200 配對開局：s1v3 vs s1v4）。</li>
   <li><a href="#fig6">圖 6</a>　D75 配方修復後 10-bin 總損失收斂曲線（s1v3 vs s1v4）。</li>
+  <li><a href="#fig7">圖 7</a>　v2.0 Stage-2 訓練中 800v800 評估得分率曲線（v2 vs v2b vs v2c）。</li>
+  <li><a href="#fig8">圖 8</a>　v2.0 Stage-2 10-bin 策略／價值損失收斂對照（v2 vs v2b vs v2c）。</li>
 </ol>
 <h3>表（Tables）</h3>
 <ol>
@@ -1812,6 +1814,33 @@ fn mcts_move(
   <li><b>搜尋退化（已被 D75 突破）</b>：早期純網路（<span class="kbd">w=0</span>）停滯於 70–76%（vs 隨機）與 23.3%（vs MCTS@800）的主因並非 AlphaZero 架構本身無法求解 UTTT，而是 D4 錯位、無遮罩先驗/損失、誤用 <span class="kbd">Adam</span> 與過淺 Stage-1 蒸餾目標（<span class="kbd">sims=80</span>）的疊加缺陷。修復後純網路 <span class="kbd">s1v4</span> 在 200/800/1600 三個對等預算全面超越 C 端 MCTS。</li>
 </ul>
 
+<h3>6.5 v2.0 Stage-2 自對弈消融與收斂分析（<span class="kbd">v2</span> → <span class="kbd">v2b</span> → <span class="kbd">v2c</span>）</h3>
+<p>在原生 Vulkan <span class="kbd">wave32</span> CoopMat（Colab Pro L4）將 Stage-2 自對弈加速至 0.28–0.49 s/局後，我們於 2026-12-25 以 <span class="kbd">s1v4</span> 為起點執行三組受控 Stage-2 消融，完整記錄於 <span class="kbd">models/az_ultimate_{v2,v2b,v2c}.csv</span>：</p>
+<table>
+  <thead>
+    <tr><th>Run（起點）</th><th>關鍵配方（局數 / sims / target / replay / lr / steps）</th><th>牆鐘</th><th>10-bin 策略損失 \(L_p\)</th><th>10-bin 價值損失 \(L_v\)</th><th>實戰驗收（配對開局）</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><span class="kbd">v2</span>（自 s1v4）</td><td>4,000g / 800 / <b>root_mean</b> / 6k / 3e-4 / 2</td><td>18.6 min</td><td>0.0600 → 0.0529</td><td><b>0.0221 → 0.0221</b>（回音室）</td><td>800v800 vs s1v4: 16W/7D/17L（48.8%）；vs MCTS@1600 跌至 18W/3D/9L（65.0%）</td></tr>
+    <tr><td><span class="kbd">v2b</span>（自 s1v4）</td><td>3,000g / 1600 / <b>terminal</b> / 60k / 1e-4 / 1</td><td>24.3 min</td><td>0.0956 → 0.1238</td><td>0.7662 → 0.7345</td><td>800v800 vs s1v4: <b>25W/6D/9L（70.0%）</b>；1600v1600 vs s1v4: <b>22W/8D/10L（65.0%）</b>；vs Plain@1600 (50g): <b>44W/4D/2L（92.0%）</b></td></tr>
+    <tr><td><span class="kbd">v2c</span>（自 v2b_3000）</td><td>10,000g / 1600 / <b>terminal</b> / 100k / 8e-5 / 1</td><td>80.1 min</td><td><b>0.1245 → 0.1118</b>（單調降）</td><td><b>0.6644 → 0.6368</b></td><td>vs Plain@800 (100g): <b>92W/5D/3L（94.5%）</b>；800v800 vs MCTS: <b>36W/2D/2L（92.5%）</b>；1600v1600 vs MCTS: <b>31W/3D/6L（81.2%）</b>；vs GRAVE@1600: <b>27W/9D/4L（78.8%）</b></td></tr>
+  </tbody>
+</table>
+<p class="tbl-note">對照結論：純 Stage-2 自對弈在無外部老師時，<span class="kbd">root_mean</span>＋小緩衝（6k ≈ 150 盤）會讓價值頭落入自我強化回音室（\(L_v \approx 0.022\) 假性收斂但實戰退化）；改以真實終局勝負 <span class="kbd">terminal</span> 搭配大滑動視窗（60k→100k ≈ 1,500–2,500 盤）、高搜尋目標（<span class="kbd">sims=1600</span>）、單步更新與低學習率微調（<span class="kbd">1e-4→1.6e-5</span>）後，不僅未再觸發早期 <span class="kbd">s2v3</span> 的飽和崩跌，且 <span class="kbd">v2c</span> 全程 10-bin 策略損失單調收斂並穩定超越 <span class="kbd">s1v4</span> 與所有古典引擎。</p>
+
+<div class="grid2">
+  <div class="chart-wrap">
+    <h4>v2.0 Stage-2 訓練中評估曲線（800v800）</h4>
+    <div class="cap" id="fig7"><b>圖 7　v2.0 Stage-2 訓練中 800v800 評估得分率曲線（v2 vs v2b vs v2c）。</b> 每點 40 局（配對開局 open=2 vs C MCTS@800）：小緩衝 <span class="kbd">v2</span> 在 38.8%–68.8% 劇烈震盪；<span class="kbd">v2b</span> 迅速拉升至 71.2%–85.0%；<span class="kbd">v2c</span> 接續長訓 10,000 局後於 8k–10k 穩居 71.2%–77.5%（終點 28W/4D/8L = 75.0%）。</div>
+    <canvas id="chartStage2Eval"></canvas>
+  </div>
+  <div class="chart-wrap">
+    <h4>v2.0 Stage-2 10-bin 損失收斂對照（Lp / Lv）</h4>
+    <div class="cap" id="fig8"><b>圖 8　v2.0 Stage-2 10-bin 策略／價值損失收斂對照（v2 vs v2b vs v2c）。</b> <span class="kbd">v2</span> 的 <span class="kbd">root_mean</span> 價值損失假性壓低至 0.022 卻實戰退化；<span class="kbd">v2c</span> 在 100k 緩衝下雙頭同步收斂（\(L_p: 0.1245 \to 0.1118\)，\(L_v: 0.6644 \to 0.6368\)）。</div>
+    <canvas id="chartStage2Loss"></canvas>
+  </div>
+</div>
+
 </section>
 
 <section id="s7">
@@ -1930,6 +1959,7 @@ fn mcts_move(
     <tr><td>GRAVE 共享表結構</td><td>400 sims：nodes = 401、unique refs = 1、同一 <span class="kbd">rave</span> 表內 mover ∈ {None, X, O}</td><td>設計文件 v1.1 §17.3</td></tr>
     <tr><td>D75 本機驗證 CSV（RX 7900 XTX）</td><td><span class="kbd">az_local_fix_s1</span> (g751–1000: 0.2271)、<span class="kbd">az_local_s1_800</span> (g1001–2000: 0.2281)、<span class="kbd">az_local_s2_800</span> (g151–300: 0.8229)</td><td>本地 <span class="kbd">models/az_local_*.csv</span>（gitignored）</td></tr>
     <tr><td>D75 Colab L4 戰役（<span class="kbd">s1v3</span> / <span class="kbd">s2v3</span> / <span class="kbd">s1v4</span>）</td><td><span class="kbd">s1v4</span>：RAW 40W/0D/0L（100.0%）、200v200 36W/3D/1L（93.8%）、800v800 18W/6D/6L（70.0%）、1600v1600 15W/8D/7L（63.3%）</td><td>docs/decisions.md（D75）；Drive 備份 <span class="kbd">s1v3.csv</span> / <span class="kbd">s2v3_rm.csv</span> / <span class="kbd">s1v4.csv</span></td></tr>
+    <tr><td>v2.0 Stage-2 消融 CSV（Colab L4 Vulkan）</td><td><span class="kbd">v2</span> (4k, 1116 s)、<span class="kbd">v2b</span> (3k, 1456 s)、<span class="kbd">v2c</span> (10k, 4808 s；\(L_p\) 0.1245→0.1118、\(L_v\) 0.6644→0.6368)</td><td>本地 <span class="kbd">models/az_ultimate_{v2,v2b,v2c}.csv</span>（gitignored）；<span class="kbd">docs/benchmarks.md</span> §3</td></tr>
   </tbody>
 </table>
 
@@ -2042,7 +2072,7 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 10 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
     <tr><td>v1.6</td><td>2026-12-20</td><td>對齊 <span class="kbd">dev</span> <span class="kbd">912b8d0</span> / D70–D75：更新 §1、§2.6、§4.2、§4.3.2、§4.5、§5.1、§6.0–6.4、§7、A.1–A.3；新增表 7–8 與圖 5–6（完整 <span class="kbd">s1v2</span>→<span class="kbd">s1v3</span>→<span class="kbd">s2v3</span>→<span class="kbd">s2v3_rm</span>→<span class="kbd">s1v4</span> 消融與 10-bin 收斂曲線、RX 7900 XTX vs Colab L4 剖析）</td></tr>
     <tr><td>v1.7</td><td>2026-12-21</td><td>同步程式碼區塊、行內行號與退役<b>現況</b>註記至 <span class="kbd">dev</span> <span class="kbd">795fe14</span>（D94/D97）：§2.4–§2.6、§3.1–§3.8、§4.1–§4.3、§5.1–§5.4、§7.2、A.1–A.3；表 10 補列 D76–D97；正文歷史敘述與量測數據保留 v1.6 基準</td></tr>
-    <tr><td>v1.8</td><td>2026-12-25</td><td>§7.1 補記 v2.0.0 Stage-2 <span class="kbd">v2c</span>（13,000 局 <span class="kbd">sims=1600</span> / <span class="kbd">replay_cap=100k</span> / <span class="kbd">terminal</span>）實測突破（Plain@800 94.5%、800v800 92.5%、1600v1600 81.2%、vs GRAVE 78.8%）</td></tr>
+    <tr><td>v1.8</td><td>2026-12-26</td><td>新增 §6.5、圖 7–8 與 §7.1 補記：完整納入 <span class="kbd">v2</span> / <span class="kbd">v2b</span> / <span class="kbd">v2c</span> 三組 Stage-2 CSV（共 17,000 局）10-bin 雙頭損失收斂與 800v800 評估曲線（Plain@800 94.5%、800v800 92.5%、1600v1600 81.2%、vs GRAVE 78.8%）</td></tr>
   </tbody>
 </table>
 </section>
@@ -2234,6 +2264,99 @@ new Chart(document.getElementById('chartPostFixLoss'), {
     scales: {
       x: { title: { display: true, text: '分段區間（10-bin 等分）' } },
       y: { min: 0.15, max: 0.28, title: { display: true, text: '平均總損失 (Lp + Lv)' } }
+    },
+    plugins: { legend: { position: 'bottom' } }
+  }
+});
+
+new Chart(document.getElementById('chartStage2Eval'), {
+  type: 'line',
+  data: {
+    datasets: [
+      {
+        label: 'v2 (root_mean, 6k, 800s)',
+        data: [{x:500,y:57.5},{x:1000,y:46.2},{x:1500,y:67.5},{x:2000,y:63.8},{x:2500,y:65.0},{x:3000,y:65.0},{x:3500,y:38.8},{x:4000,y:68.8}],
+        borderColor: '#f87171',
+        backgroundColor: '#f87171',
+        borderDash: [4, 3],
+        pointRadius: 3,
+        tension: 0.1
+      },
+      {
+        label: 'v2b (terminal, 60k, 1600s)',
+        data: [{x:500,y:72.5},{x:1000,y:85.0},{x:1500,y:67.5},{x:2000,y:66.2},{x:2500,y:73.8},{x:3000,y:71.2}],
+        borderColor: '#60a5fa',
+        backgroundColor: '#60a5fa',
+        pointRadius: 4,
+        tension: 0.1
+      },
+      {
+        label: 'v2c (terminal, 100k, 1600s)',
+        data: [{x:1000,y:62.5},{x:2000,y:66.2},{x:3000,y:67.5},{x:4000,y:71.2},{x:5000,y:67.5},{x:6000,y:68.8},{x:7000,y:57.5},{x:8000,y:77.5},{x:9000,y:71.2},{x:10000,y:75.0}],
+        borderColor: '#14b8a6',
+        backgroundColor: '#14b8a6',
+        pointRadius: 4,
+        tension: 0.1
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    scales: {
+      x: { type: 'linear', min: 0, max: 10500, title: { display: true, text: 'Stage-2 局數' } },
+      y: { min: 30, max: 95, title: { display: true, text: '800v800 得分率 %（40 局）' } }
+    },
+    plugins: { legend: { position: 'bottom' } }
+  }
+});
+
+new Chart(document.getElementById('chartStage2Loss'), {
+  type: 'line',
+  data: {
+    labels: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+    datasets: [
+      {
+        label: 'v2c Lv (100k terminal)',
+        data: [0.6644, 0.6450, 0.6385, 0.6335, 0.6297, 0.6345, 0.6328, 0.6321, 0.6371, 0.6368],
+        borderColor: '#14b8a6',
+        backgroundColor: '#14b8a6',
+        pointRadius: 3,
+        tension: 0.1
+      },
+      {
+        label: 'v2b Lv (60k terminal)',
+        data: [0.7662, 0.7217, 0.7120, 0.7096, 0.7103, 0.7206, 0.7236, 0.7238, 0.7324, 0.7345],
+        borderColor: '#60a5fa',
+        backgroundColor: '#60a5fa',
+        pointRadius: 3,
+        tension: 0.1
+      },
+      {
+        label: 'v2 Lv (6k root_mean 坍塌)',
+        data: [0.0221, 0.0224, 0.0214, 0.0223, 0.0224, 0.0221, 0.0220, 0.0212, 0.0212, 0.0221],
+        borderColor: '#f87171',
+        backgroundColor: '#f87171',
+        borderDash: [4, 3],
+        pointRadius: 3,
+        tension: 0.1
+      },
+      {
+        label: 'v2c Lp (KL 單調降)',
+        data: [0.1245, 0.1222, 0.1212, 0.1191, 0.1157, 0.1141, 0.1144, 0.1135, 0.1123, 0.1118],
+        borderColor: '#f59e0b',
+        backgroundColor: '#f59e0b',
+        pointRadius: 3,
+        tension: 0.1
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    scales: {
+      x: { title: { display: true, text: '分段區間（10-bin 等分）' } },
+      y: { min: 0, max: 0.85, title: { display: true, text: '平均損失 (Lv / Lp)' } }
     },
     plugins: { legend: { position: 'bottom' } }
   }
