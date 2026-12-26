@@ -198,19 +198,19 @@ class MenuPage(EndfieldPage):
         self.mcts.setRange(200, 30000)  # the C engine makes big budgets affordable
         self.mcts.setSingleStep(100)
         self.mcts.setValue(800)
-        card_lay.addWidget(
-            self._field_row(t("MCTS Strength", "MCTS 強度"), self._slider_row(self.mcts))[0]
+        self.mcts_row, _ = self._field_row(
+            t("MCTS Strength", "MCTS 強度"), self._slider_row(self.mcts)
         )
+        card_lay.addWidget(self.mcts_row)
 
         self.mm_depth = QSlider(Qt.Horizontal)
         self.mm_depth.setRange(2, 6)
         self.mm_depth.setValue(4)
-        card_lay.addWidget(
-            self._field_row(
-                t("Minimax Depth (Ultimate)", "Minimax 深度（終極模式）"),
-                self._slider_row(self.mm_depth),
-            )[0]
+        self.mm_depth_row, _ = self._field_row(
+            t("Minimax Depth (Ultimate)", "Minimax 深度（終極模式）"),
+            self._slider_row(self.mm_depth),
         )
+        card_lay.addWidget(self.mm_depth_row)
 
         # Go-style clock — main time, then byo-yomi periods (N × T s)
         self.clock_preset = qtui._deck_combo()
@@ -277,19 +277,22 @@ class MenuPage(EndfieldPage):
 
     def _update_visibility(self):
         mode = self.mode.currentData()
+        game_type = self.game_type.currentData()
+        is_ult = game_type == "ultimate"
         self.first_row.setVisible(mode == "pvc")
         self.ai_x_row.setVisible(mode == "cvc")
         self.ai_o_row.setVisible(mode in ("pvc", "cvc"))
+        # Normal 3x3 uses full exact alpha-beta solve and has no MCTS backend
+        self.mcts_row.setVisible(is_ult)
+        self.mm_depth_row.setVisible(is_ult)
         # capability matrix (D65): the engine menus follow the board size —
         # the MCTS family has no Normal backend
-        opts = ai_options_for(self.game_type.currentData())
+        opts = ai_options_for(game_type)
         # The labels, not just the keys: an engine this install cannot run is
         # marked in the dropdown so the choice is visibly unavailable before
         # Start, rather than failing in a worker after the board exists.
-        labelled = ai_options_annotated(self.game_type.currentData())
-        fallbacks = {"ultimate": ("Minimax", "MCTS"), "normal": ("Minimax", "Minimax")}[
-            self.game_type.currentData()
-        ]
+        labelled = ai_options_annotated(game_type)
+        fallbacks = {"ultimate": ("Minimax", "MCTS"), "normal": ("Minimax", "Minimax")}[game_type]
         for combo, fallback in ((self.ai_x, fallbacks[0]), (self.ai_o, fallbacks[1])):
             cur = combo.currentData()
             combo.blockSignals(True)
