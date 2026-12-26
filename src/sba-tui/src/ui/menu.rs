@@ -84,6 +84,13 @@ pub enum MenuField {
     MinimaxDepth,
     Workers,
     Assistant,
+    AssistantSims,
+    TreeReuse,
+    OpeningBook,
+    MicroTablebase,
+    RolloutHeuristic,
+    ProTimeMs,
+    ExperimentalEngines,
     CvcSpeed,
     CvcAuto,
     RewindMode,
@@ -140,6 +147,13 @@ pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
         MenuTab::Settings => vec![
             MenuField::Workers,
             MenuField::Assistant,
+            MenuField::AssistantSims,
+            MenuField::TreeReuse,
+            MenuField::OpeningBook,
+            MenuField::MicroTablebase,
+            MenuField::RolloutHeuristic,
+            MenuField::ProTimeMs,
+            MenuField::ExperimentalEngines,
             MenuField::RewindMode,
             MenuField::Theme,
             MenuField::Language,
@@ -585,7 +599,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                         ));
                     } else {
                         row.push(Span::styled(
-                            format!("{:>5} (0-9)", app.cfg.session.mcts_budget),
+                            format!("{:>5}", app.cfg.session.mcts_budget),
                             Style::default().fg(pal.ink),
                         ));
                     }
@@ -627,7 +641,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                         ));
                     } else {
                         row.push(Span::styled(
-                            format!("d={:<2} (0-9)", app.cfg.session.minimax_depth),
+                            format!("d={}", app.cfg.session.minimax_depth),
                             Style::default().fg(pal.ink),
                         ));
                     }
@@ -729,6 +743,134 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                     format!("  {}", tr(app.lang, "menu.assistant_off_hint"))
                 };
                 row.push(Span::styled(val, st));
+            }
+            MenuField::AssistantSims => {
+                let lbl = match app.lang {
+                    crate::i18n::Lang::En => "Assist Sims",
+                    crate::i18n::Lang::ZhHans => "助手模拟数",
+                    crate::i18n::Lang::ZhHant => "助手模擬數",
+                };
+                let frac =
+                    (app.cfg.engine.assistant_sims.clamp(200, 10000) as f64 - 200.0) / 9800.0;
+                row.push(Span::styled(pad_label(ptr, lbl, 14), label_st));
+                row.push(Span::styled(
+                    format!("  [{}] ", slider_bar(frac, 18)),
+                    Style::default().fg(pal.ink),
+                ));
+                if selected {
+                    if let Some(buf) = &app.num_input {
+                        row.push(Span::styled(
+                            format!("[{buf}_]"),
+                            Style::default()
+                                .fg(pal.accent_ink)
+                                .bg(pal.accent)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    } else {
+                        row.push(Span::styled(
+                            format!("{:>5}", app.cfg.engine.assistant_sims),
+                            Style::default().fg(pal.ink),
+                        ));
+                    }
+                } else {
+                    row.push(Span::styled(
+                        format!("{:>5}", app.cfg.engine.assistant_sims),
+                        Style::default().fg(pal.ink),
+                    ));
+                }
+                if row_visible {
+                    for col in 0..18u16 {
+                        hitboxes.actions.push((
+                            Rect::new(val_x + 1 + col, row_y, 1, 1),
+                            field,
+                            MenuHitAction::SetSliderFrac(field, col as f64 / 17.0),
+                        ));
+                    }
+                }
+            }
+            MenuField::TreeReuse
+            | MenuField::OpeningBook
+            | MenuField::MicroTablebase
+            | MenuField::RolloutHeuristic
+            | MenuField::ExperimentalEngines => {
+                let (lbl, on) = match field {
+                    MenuField::TreeReuse => (
+                        match app.lang {
+                            crate::i18n::Lang::En => "Tree Reuse",
+                            crate::i18n::Lang::ZhHans => "搜索树复用",
+                            crate::i18n::Lang::ZhHant => "搜尋樹複用",
+                        },
+                        app.cfg.engine.tree_reuse,
+                    ),
+                    MenuField::OpeningBook => (
+                        match app.lang {
+                            crate::i18n::Lang::En => "Opening Book",
+                            crate::i18n::Lang::ZhHans => "开局库",
+                            crate::i18n::Lang::ZhHant => "開局庫",
+                        },
+                        app.cfg.engine.opening_book,
+                    ),
+                    MenuField::MicroTablebase => (
+                        match app.lang {
+                            crate::i18n::Lang::En => "3x3 Tablebase",
+                            crate::i18n::Lang::ZhHans => "3x3 残局库",
+                            crate::i18n::Lang::ZhHant => "3x3 殘局庫",
+                        },
+                        app.cfg.engine.micro_tablebase,
+                    ),
+                    MenuField::RolloutHeuristic => (
+                        match app.lang {
+                            crate::i18n::Lang::En => "Rollout Heur",
+                            crate::i18n::Lang::ZhHans => "模拟启发式",
+                            crate::i18n::Lang::ZhHant => "模擬啟發式",
+                        },
+                        app.cfg.engine.rollout_heuristic,
+                    ),
+                    _ => (
+                        match app.lang {
+                            crate::i18n::Lang::En => "Experimental",
+                            crate::i18n::Lang::ZhHans => "实验性引擎",
+                            crate::i18n::Lang::ZhHant => "實驗性引擎",
+                        },
+                        app.cfg.engine.experimental_engines,
+                    ),
+                };
+                row.push(Span::styled(pad_label(ptr, lbl, 14), label_st));
+                let st = if on {
+                    Style::default().fg(pal.ok).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(pal.muted)
+                };
+                row.push(Span::styled(if on { "  [ ON ]" } else { "  [ OFF ]" }, st));
+            }
+            MenuField::ProTimeMs => {
+                let lbl = match app.lang {
+                    crate::i18n::Lang::En => "Pro Time (ms)",
+                    crate::i18n::Lang::ZhHans => "Pro 限时(ms)",
+                    crate::i18n::Lang::ZhHant => "Pro 限時(ms)",
+                };
+                row.push(Span::styled(pad_label(ptr, lbl, 14), label_st));
+                if selected {
+                    if let Some(buf) = &app.num_input {
+                        row.push(Span::styled(
+                            format!("  [{buf}_] ms"),
+                            Style::default()
+                                .fg(pal.accent_ink)
+                                .bg(pal.accent)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    } else {
+                        row.push(Span::styled(
+                            format!("  < {} ms >", app.cfg.engine.pro_time_ms),
+                            Style::default().fg(pal.ink),
+                        ));
+                    }
+                } else {
+                    row.push(Span::styled(
+                        format!("  {} ms", app.cfg.engine.pro_time_ms),
+                        Style::default().fg(pal.ink),
+                    ));
+                }
             }
             MenuField::RewindMode => {
                 row.push(Span::styled(

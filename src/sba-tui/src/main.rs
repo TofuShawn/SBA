@@ -317,6 +317,16 @@ fn commit_num_input(app: &mut AppState, field: MenuField) {
                 app.cfg.session.minimax_depth = v.clamp(DEPTH_MIN, DEPTH_MAX);
             }
         }
+        MenuField::AssistantSims => {
+            if let Ok(v) = buf.parse::<u32>() {
+                app.cfg.engine.assistant_sims = v.clamp(200, 10000);
+            }
+        }
+        MenuField::ProTimeMs => {
+            if let Ok(v) = buf.parse::<i64>() {
+                app.cfg.engine.pro_time_ms = v.clamp(500, 60000);
+            }
+        }
         _ => {}
     }
 }
@@ -345,16 +355,18 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
     let active_field = fields[app.menu_cursor];
     let numeric_field = matches!(
         active_field,
-        MenuField::MctsBudget | MenuField::MinimaxDepth
+        MenuField::MctsBudget
+            | MenuField::MinimaxDepth
+            | MenuField::AssistantSims
+            | MenuField::ProTimeMs
     );
 
     if numeric_field {
         match key.code {
             KeyCode::Char(c) if c.is_ascii_digit() => {
-                let max_len = if active_field == MenuField::MctsBudget {
-                    5
-                } else {
-                    2
+                let max_len = match active_field {
+                    MenuField::MinimaxDepth => 2,
+                    _ => 5,
                 };
                 let buf = app.num_input.get_or_insert_with(String::new);
                 if buf.len() < max_len {
@@ -549,6 +561,29 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
             } else {
                 app.assistant_enabled = false;
             }
+        }
+        MenuField::AssistantSims => {
+            let cur = app.cfg.engine.assistant_sims as isize;
+            app.cfg.engine.assistant_sims = (cur + delta * 200).clamp(200, 10000) as u32;
+        }
+        MenuField::TreeReuse => {
+            app.cfg.engine.tree_reuse = !app.cfg.engine.tree_reuse;
+        }
+        MenuField::OpeningBook => {
+            app.cfg.engine.opening_book = !app.cfg.engine.opening_book;
+        }
+        MenuField::MicroTablebase => {
+            app.cfg.engine.micro_tablebase = !app.cfg.engine.micro_tablebase;
+        }
+        MenuField::RolloutHeuristic => {
+            app.cfg.engine.rollout_heuristic = !app.cfg.engine.rollout_heuristic;
+        }
+        MenuField::ProTimeMs => {
+            let cur = app.cfg.engine.pro_time_ms as isize;
+            app.cfg.engine.pro_time_ms = (cur + delta * 1000).clamp(500, 60000) as i64;
+        }
+        MenuField::ExperimentalEngines => {
+            app.cfg.engine.experimental_engines = !app.cfg.engine.experimental_engines;
         }
         MenuField::RewindMode => {
             app.rewind_mode = app.rewind_mode.toggle();
@@ -757,6 +792,12 @@ fn handle_menu_mouse(
                         app.cfg.session.minimax_depth = (DEPTH_MIN as f64
                             + frac.clamp(0.0, 1.0) * (DEPTH_MAX - DEPTH_MIN) as f64)
                             .round() as i32;
+                    }
+                    MenuField::AssistantSims => {
+                        app.num_input = None;
+                        let v = (200.0 + frac.clamp(0.0, 1.0) * 9800.0) / 200.0;
+                        app.cfg.engine.assistant_sims =
+                            ((v.round() as u32) * 200).clamp(200, 10000);
                     }
                     MenuField::CvcSpeed => {
                         let steps = (frac.clamp(0.0, 1.0) * 9.0).round() as u64;
