@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SBA 原生 Vulkan 計算後端技術報告 v1.2（Endfield 模板版）</title>
+<title>SBA 原生 Vulkan 計算後端技術報告 v1.3</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -582,14 +582,14 @@ footer {
 <div class="page">
 
 <header class="hero">
-  <span class="kicker">SBA ENGINE · VULKAN COMPUTE BACKEND TECHNICAL REPORT · v1.2</span>
+  <span class="kicker">SBA ENGINE · VULKAN COMPUTE BACKEND TECHNICAL REPORT · v1.3</span>
   <h1>SBA 原生 Vulkan 計算後端技術報告<span class="sub-line">從 burn/wgpu 瓶頸到 2.05 ms 零依賴 AlphaZero 推論引擎的完整工程實錄</span></h1>
   <div class="sub">單一命令緩衝區、三路自適應 3×3 卷積、FP16 Cooperative Matrix、ReBAR / HOST_CACHED 雙向路由與 Engine Lab 剖析</div>
   <div class="meta">
     <span><span class="mlabel">作者</span><b>TofuShawn</b></span>
     <span><span class="mlabel">目標讀者</span><b>AI 系統與遊戲引擎開發人員</b></span>
-    <span><span class="mlabel">程式碼基準</span><b><span class="kbd">src/sba-core/src/vulkan.rs</span>（2,303 行，dev 795fe14 + ReBAR 修正）</b></span>
-    <span><span class="mlabel">對應決策與授權</span><b>D55–D86、D98 · CC BY-NC 4.0（文件）／ GPL-3.0-or-later（原始碼）</b></span>
+    <span><span class="mlabel">程式碼基準</span><b><span class="kbd">src/sba-core/src/vulkan.rs</span>（對應 v2.0.0；搜尋與訓練配方另見 AlphaZero 報告 v1.8）</b></span>
+    <span><span class="mlabel">對應決策與授權</span><b>D55–D86、D98–D99、D106 · CC BY-NC 4.0（文件）／ GPL-3.0-or-later（原始碼）</b></span>
   </div>
 </header>
 
@@ -623,8 +623,8 @@ footer {
     <li><a href="#tbl3">表 3</a>　11 支內嵌 SPIR-V 著色器功能清冊</li>
     <li><a href="#tbl4">表 4</a>　VRAM 類型與雙向傳輸策略對照</li>
     <li><a href="#tbl5">表 5</a>　<span class="kbd">src/sba-core/src/vulkan.rs</span> 關鍵編譯期常數</li>
-    <li><a href="#tbl6">表 6</a>　Vulkan 推論後端關鍵設計決策對照（D55–D86、D98）</li>
-    <li><a href="#tbl7">表 7</a>　版本紀錄（v1.0–v1.2）</li>
+    <li><a href="#tbl6">表 6</a>　Vulkan 推論後端關鍵設計決策對照（D55–D86、D98–D99、D106）</li>
+    <li><a href="#tbl7">表 7</a>　版本紀錄（v1.0–v1.3）</li>
   </ol>
 </section>
 
@@ -1253,8 +1253,8 @@ footer {
     </table>
   </div>
 
-  <h3>A.2 關鍵設計決策對照（D55–D86、D98）</h3>
-  <p class="tbl-cap" id="tbl6">表 6　Vulkan 推論後端關鍵設計決策對照（D55–D86、D98）</p>
+  <h3>A.2 關鍵設計決策對照（D55–D86、D98–D99、D106）</h3>
+  <p class="tbl-cap" id="tbl6">表 6　Vulkan 推論後端關鍵設計決策對照（D55–D86、D98–D99、D106）</p>
   <div class="table-wrap">
     <table>
       <thead>
@@ -1273,6 +1273,8 @@ footer {
         <tr><td class="num">D81 / D83</td><td>2026-12-20</td><td>剝離執行期 <span class="kbd">numpy/safetensors</span> 依賴；補齊 RAII 防洩漏 Guards 與 exit 3/4 錯誤分離。</td></tr>
         <tr><td class="num">D85 / D86</td><td>2026-12-20</td><td>雙前端表面化原生引擎狀態，新增 Qt <span class="kbd">Engine Lab</span> 與 <span class="kbd">vkCmdWriteTimestamp</span> 逐層剖析。</td></tr>
         <tr><td class="num">D98</td><td>2026-12-21</td><td>落地持久化 <span class="kbd">vk::PipelineCache</span>（依 <span class="kbd">vendor_id / device_id / driver</span> 落盤）與 ThinLTO 發行連結（<span class="kbd">795fe14</span>；傳統引擎改位棋盤 <span class="kbd">SbaBB</span> 屬本文範圍外）。</td></tr>
+        <tr><td class="num">D99</td><td>2026-12-23</td><td>將 <span class="kbd">direct_io</span> 拆分為獨立 <span class="kbd">direct_in</span>（ReBAR 主機直寫）與 <span class="kbd">direct_out</span>（<span class="kbd">HOST_CACHED</span> 回讀），根治無 ReBAR/回讀緩慢問題。</td></tr>
+        <tr><td class="num">D106</td><td>2026-12-25</td><td><span class="kbd">sba-core</span> 改以純原生 Vulkan 為預設 feature（<span class="kbd">default = ["vulkan"]</span>），<span class="kbd">burn</span> / <span class="kbd">wgpu</span> 轉選用，並於 Colab Pro L4 驅動 v2.0 Stage-2 <span class="kbd">v2c</span> 10,000 局自對弈 [5]。</td></tr>
       </tbody>
     </table>
   </div>
@@ -1288,17 +1290,17 @@ footer {
       </thead>
       <tbody>
         <tr><td>1</td><td>Khronos Group, <i>Vulkan 1.3 Specification — Command Buffers, Synchronization, Timestamp Queries &amp; Pipeline Cache</i>. <a href="https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html" target="_blank" rel="noopener noreferrer">registry.khronos.org/vulkan</a></td></tr>
-        <tr><td>2</td><td>SBA Repository, <i>Native Vulkan Compute Backend &amp; Embedded SPIR-V Shaders</i>, <span class="kbd">src/sba-core/src/vulkan.rs</span> 與 <span class="kbd">src/sba-core/shaders/*.comp / *.spv</span>（dev <span class="kbd">795fe14</span> + ReBAR readback fix）。</td></tr>
+        <tr><td>2</td><td>SBA Repository, <i>Native Vulkan Compute Backend &amp; Embedded SPIR-V Shaders</i>, <span class="kbd">src/sba-core/src/vulkan.rs</span> 與 <span class="kbd">src/sba-core/shaders/*.comp / *.spv</span>（v2.0.0）。</td></tr>
         <tr><td>3</td><td>Khronos Group, <i>VK_KHR_cooperative_matrix Extension Specification</i>. <a href="https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VK_KHR_cooperative_matrix.html" target="_blank" rel="noopener noreferrer">VK_KHR_cooperative_matrix</a></td></tr>
         <tr><td>4</td><td>AMD GPUOpen, <i>Vulkan Memory Types on PC and How to Use Them (ReBAR / HOST_CACHED Readback Guidelines)</i>. <a href="https://gpuopen.com/learn/vulkan-device-memory/" target="_blank" rel="noopener noreferrer">gpuopen.com/learn/vulkan-device-memory</a></td></tr>
-        <tr><td>5</td><td>TofuShawn, <i>終極井字棋 AlphaZero 訓練與推論技術報告 v1.7</i>, <span class="kbd">docs/AlphaZero_UTTT_Technical_Report.html</span>（SBA 倉庫內建 Endfield 報告範本）。</td></tr>
-        <tr><td>6</td><td>SBA Repository, <i>Architecture &amp; Engineering Decision Log (D1–D98)</i>, <span class="kbd">docs/decisions.md</span>（RX 7900 XTX 交錯實測與架構演進紀錄）。</td></tr>
+        <tr><td>5</td><td>TofuShawn, <i>基於 AlphaZero 求解終極井字棋 — 完整技術與編碼報告 v1.8</i>, <span class="kbd">docs/AlphaZero_UTTT_Technical_Report.html</span>（搜尋演算法、Stage-1/2 訓練配方與消融實驗）。</td></tr>
+        <tr><td>6</td><td>SBA Repository, <i>Architecture &amp; Engineering Decision Log (D1–D106)</i>, <span class="kbd">docs/decisions.md</span>（RX 7900 XTX / Colab L4 實測與架構演進紀錄）。</td></tr>
       </tbody>
     </table>
   </div>
 
   <h3>A.4 版本紀錄</h3>
-  <p class="tbl-cap" id="tbl7">表 7　版本紀錄（v1.0–v1.2）</p>
+  <p class="tbl-cap" id="tbl7">表 7　版本紀錄（v1.0–v1.3）</p>
   <div class="table-wrap">
     <table>
       <thead>
@@ -1308,6 +1310,7 @@ footer {
         <tr><td>v1.0</td><td>2026-12-22</td><td>初版：套用倉庫 Endfield 報告模板（<span class="kbd">endfield-report.css</span>），整理單一命令緩衝區、三路 3×3 卷積與 ReBAR 記憶體路由。</td></tr>
         <tr><td>v1.1</td><td>2026-12-22</td><td>升級為完整獨立技術報告：對齊 <span class="kbd">docs/decisions.md</span>（D55–D86）補入 RX 7900 XTX 四代後端實測數據與延遲演進圖（圖 1、表 1）、修正輸入平面為 <span class="kbd">4×9×9=324</span> 與 16 Dispatches、新增 <span class="kbd">vulkan.rs</span> 逐字程式碼拆解（<span class="kbd">RuntimeState</span>、<span class="kbd">forward_with</span>、<span class="kbd">choose_fast_variant</span>）、補寫 §6 工程化與 Engine Lab（D77–D86）及附錄 A.2 決策對照表。</td></tr>
         <tr><td>v1.2</td><td>2026-12-22</td><td>校訂：<span class="kbd">forward_with</span> 區塊還原為第 925–968 行逐字原文（44 行全引）；補 <span class="kbd">D98</span> 管線快取歸因與表 6 對照列；同步交叉引用（AlphaZero 報告 v1.7、<span class="kbd">decisions.md</span> D1–D98）與 <span class="kbd">src/ui/qt_lab.py</span> 路徑。</td></tr>
+        <tr><td>v1.3</td><td>2026-12-26</td><td>同步 v2.0.0：表 6 補列 <span class="kbd">D99</span>（<span class="kbd">direct_in</span>/<span class="kbd">direct_out</span> 拆分）與 <span class="kbd">D106</span>（預設純 Vulkan 並驅動 Stage-2 <span class="kbd">v2c</span>）；同步交叉引用至 AlphaZero 報告 v1.8 與 <span class="kbd">decisions.md</span>（D1–D106）。</td></tr>
       </tbody>
     </table>
   </div>
@@ -1316,7 +1319,7 @@ footer {
 </main>
 
 <footer>
-  本報告 v1.2：依專案原始碼（<span class="kbd">src/sba-core/src/vulkan.rs</span>、<span class="kbd">src/sba-core/shaders/</span>）與 <span class="kbd">docs/decisions.md</span>（D55–D86、D98）並參照倉庫 Endfield 報告範本（<span class="kbd">docs/AlphaZero_UTTT_Technical_Report.html</span>）撰寫；所有程式碼區塊皆逐字引用並標註行號。文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；專案原始碼為 GPL-3.0-or-later。
+  本報告 v1.3：依專案原始碼（<span class="kbd">src/sba-core/src/vulkan.rs</span>、<span class="kbd">src/sba-core/shaders/</span>）與 <span class="kbd">docs/decisions.md</span>（D55–D86、D98–D99、D106）撰寫，搜尋演算法與訓練配方另見姊妹報告 <span class="kbd">docs/AlphaZero_UTTT_Technical_Report.html</span>（v1.8）；所有程式碼區塊皆逐字引用並標註行號。文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；專案原始碼為 GPL-3.0-or-later。
 </footer>
 
 <a class="to-top" href="#">↑ 回到頂端</a>

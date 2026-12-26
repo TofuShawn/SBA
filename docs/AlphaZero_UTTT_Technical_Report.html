@@ -20,14 +20,14 @@ window.MathJax = {
 <div class="page">
 
 <header class="hero">
-  <span class="kicker">技術與編碼報告 · v1.7</span>
+  <span class="kicker">技術與編碼報告 · v1.8</span>
   <label class="theme-toggle" for="theme-light"><span class="to-paper"><b>Light</b> 紙本模式</span><span class="to-dark"><b>Dark</b> 深色模式</span></label>
   <h1>基於 AlphaZero 求解終極井字棋<span class="sub-line">完整技術與編碼報告</span></h1>
   <div class="sub">AlphaZero for Ultimate Tic-Tac-Toe：遊戲側演算法、原生 C／Rust 引擎層與自對弈訓練管線</div>
   <div class="meta">
     <span><em class="mlabel">作者</em><b>TofuShawn</b></span>
     <span><em class="mlabel">讀者對象</em><b>AI 與遊戲引擎開發人員</b></span>
-    <span><em class="mlabel">日期與版本</em><b>2026-08-21（v1.6 改寫：2026-12-20；v1.7 改寫：2026-12-21，對應 dev / D97）</b></span>
+    <span><em class="mlabel">日期與版本</em><b>2026-08-21（v1.7：2026-12-21；v1.8：2026-12-26，對應 v2.0.0 / D1–D106）</b></span>
     <span><em class="mlabel">專案與授權</em><b>E:\Project\SBA · CC BY-NC 4.0 / GPL-3.0-or-later</b></span>
   </div>
 </header>
@@ -91,10 +91,10 @@ window.MathJax = {
     <div class="k-sub">40W / 0D / 0L（n = 40，±8%；w=0）</div>
   </div>
   <div class="kpi">
-    <div class="k-eyebrow">s1v4 對等預算（D75）</div>
-    <div class="k-val">70.0%</div>
+    <div class="k-eyebrow">Stage-2 v2c（v2.0.0）</div>
+    <div class="k-val">92.5%</div>
     <div class="k-label">800v800 對 C MCTS</div>
-    <div class="k-sub">18W / 6D / 6L（200v200 93.8%；1600v1600 63.3%）</div>
+    <div class="k-sub">36W/2D/2L（n=40）；1600v1600 81.2%；vs Plain@800 94.5%</div>
   </div>
   <div class="kpi">
     <div class="k-eyebrow">原生 C 引擎（D27）</div>
@@ -111,18 +111,19 @@ window.MathJax = {
 </div>
 
 <h3>1.1 摘要</h3>
-<p>終極井字棋（UTTT）由 9 個 3×3 小九宮格組成，每手棋的位置會強制指定對手下一手必須進入的區域（若目標區已定局或填滿才改為全盤自由落子）。這個遞移規則讓局部戰術與全域去向綁在一起，固定深度的傳統窮舉搜尋很難覆蓋其分支深度。本報告沿遊戲側與深度學習側整理以 AlphaZero[1,2] 自對弈求解 UTTT 的完整實作，正文走讀皆以 <span class="kbd">src/core/game.py</span>、<span class="kbd">src/az/rustbridge.py</span>、<span class="kbd">src/engines/ai.py</span>、<span class="kbd">src/az/alphazero.py</span>、<span class="kbd">src/engines/</span>（C 核心）與 <span class="kbd">src/sba-game/</span>、<span class="kbd">src/sba-core/</span>（Rust 規則與推論層）原始碼為準，設計決定與 ROCm 環境紀錄則見 <span class="kbd">docs/decisions.md</span>（D1–D97）及 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
+<p>終極井字棋（UTTT）由 9 個 3×3 小九宮格組成，每手棋的位置會強制指定對手下一手必須進入的區域（若目標區已定局或填滿才改為全盤自由落子）。此遞移規則使局部戰術與全域去向緊密耦合，固定深度的傳統窮舉搜尋難以覆蓋其有效分支深度。本報告聚焦於遊戲側搜尋演算法與深度學習側 AlphaZero[1,2] 自對弈訓練配方，正文程式碼走讀以 <span class="kbd">src/core/game.py</span>、<span class="kbd">src/az/rustbridge.py</span>、<span class="kbd">src/engines/ai.py</span>、<span class="kbd">src/az/alphazero.py</span>、<span class="kbd">src/engines/</span>（C 核心）與 <span class="kbd">src/sba-game/</span>、<span class="kbd">src/sba-core/</span>（Rust 規則與推論層）為準，工程決策與基準紀錄見 <span class="kbd">docs/decisions.md</span>（D1–D106）[16]；原生 Vulkan 計算管線、SPIR-V 著色器與 Cooperative Matrix 加速細節另載於獨立姊妹報告 <span class="kbd">docs/Vulkan_Technical_Report.html</span>。</p>
 
-<p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native search backend (<span class="kbd">sba_engine.dll</span> — Rust cdylib linking the C kernels, D25–D30, D97), a torch-free Rust inference worker (<span class="kbd">sba_debug serve</span>, D72), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) unified on single <span class="kbd">.safetensors</span> weights (D74). After fixing an unpatched macro-major D4 permutation bug (which scrambled 7/8 of Ultimate targets), unmasked priors/KL losses, <span class="kbd">Adam</span> vs <span class="kbd">AdamW</span> drift, policy target sharpening, and Stage-1 target sharpness (D75), the pure-network (<span class="kbd">w=0</span>) model <span class="kbd">s1v4</span> (15,000 cumulative games, <span class="kbd">sims=1600</span>, Colab Pro L4) achieves <b>100.0%</b> raw policy vs Random (40W/0D/0L) and beats C-engine MCTS at all three equal-budget tiers: <b>93.8%</b> at 200v200 (36W/3D/1L, n = 40), <b>70.0%</b> at 800v800 (18W/6D/6L, n = 30, up from the 23.3% baseline), and <b>63.3%</b> at 1600v1600 (15W/8D/7L, n = 30).</p>
+<p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero search and training pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native search backend (<span class="kbd">sba_engine.dll</span> — Rust cdylib linking the C kernels, D25–D30, D97–D104), a torch-free Rust/Vulkan inference worker (<span class="kbd">sba_debug serve</span>, D72, D76–D79, D106), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) unified on single <span class="kbd">.safetensors</span> weights (D74). After resolving a macro-major D4 permutation defect (which corrupted 7/8 of Ultimate targets), unmasked priors/KL losses, <span class="kbd">Adam</span> vs <span class="kbd">AdamW</span> drift, policy target sharpening, and Stage-1 target sharpness (D75), the pure-network (<span class="kbd">w=0</span>) Stage-1 model <span class="kbd">s1v4</span> (15,000 cumulative games, <span class="kbd">sims=1600</span>) attains <b>100.0%</b> raw policy vs Random (40W/0D/0L, n = 40) and surpasses C-engine MCTS across equal-budget tiers: <b>93.8%</b> at 200v200 (36W/3D/1L, n = 40), <b>70.0%</b> at 800v800 (18W/6D/6L, n = 30), and <b>63.3%</b> at 1600v1600 (15W/8D/7L, n = 30). Subsequent Stage-2 self-play (<span class="kbd">v2c</span>, +13,000 games at <span class="kbd">sims=1600</span> with terminal targets and a 100k sliding replay window, §6.5) further elevates equal-budget performance to <b>94.5%</b> vs Plain MCTS@800 (92W/5D/3L, n = 100), <b>92.5%</b> vs Heuristic C MCTS@800 (36W/2D/2L, n = 40), <b>81.2%</b> at 1600v1600 (31W/3D/6L, n = 40), and <b>78.8%</b> vs MCTS+GRAVE@1600 (27W/9D/4L, n = 40). Low-level Vulkan compute shaders and GPU profiling are documented separately in <span class="kbd">docs/Vulkan_Technical_Report.html</span>.</p>
 
-<p class="small"><b>閱讀慣例與版本基準（v1.7 / dev 795fe14）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史 2026-08 實測數據均保留原始數值供對照。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
+<p class="small"><b>閱讀慣例與版本基準（v1.8 / v2.0.0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記樣本局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史 2026-08 實測數據均保留原始數值供對照。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
 
 <h3>1.2 主要結果與工程紀錄</h3>
 <ul>
-  <li><b>傳統演算法家族</b>：實作 Basic、Minimax（alpha-beta）[10]、Minimax Pro、MCTS（UCT）[3]、RAVE[5,6]、GRAVE[7]、Flat MCTS、3<sup>9</sup> 殘局表與開局書（D12；現全數由 C 引擎承載，D65）。30 局/對、300 sims 循環賽測得 MCTS / RAVE / GRAVE 統計持平（51.7% / 48.3% / 45.0%，±9%，D21）。</li>
-  <li><b>早期 6000 局基線與 D22 初步改版（2026-08）</b>：舊配方（w=0.5）6000 局對隨機 38W/1D/1L（96.3%），但 800/800 對普通 MCTS 僅 23.3%（6W/2D/22L，n = 30；D22 另測 20.0%）；D22 初版 600 局拉升至 50.0%（13W/4D/13L），但後續稽核揭露當時多項修復仍未落地於程式碼（D75）。</li>
-  <li><b>D75 配方全面修復與純網路突破（2026-12）</b>：修正 macro-major D4 增強（<span class="kbd">_aug_perms(9)</span>）、合法動作遮罩 prior 與 KL/CE、切換真 <span class="kbd">AdamW</span>[13]、保留未銳化策略目標並提高 Stage-1 目標尖銳度（<span class="kbd">sims=800/1600</span>）後，純網路（<span class="kbd">w=0</span>）<span class="kbd">s1v4</span>（15,000 局）達 <b>RAW 100.0%</b>（40W/0D/0L）、<b>200v200 93.8%</b>（36W/3D/1L）、<b>800v800 70.0%</b>（18W/6D/6L，較舊基線 +46.7 pp）、<b>1600v1600 63.3%</b>（15W/8D/7L）；同時證實 Stage-2 <span class="kbd">terminal ±1</span> 會使 <span class="kbd">tanh</span> 飽和（10.7%）並使得分率崩跌至 16.3%–36.3%。</li>
-  <li><b>原生 C 引擎、Rust 狀態層與免 torch 推論</b>：規則由 Rust <span class="kbd">RustUltimateGame</span> 統一提供，搜尋熱路徑下沉 <span class="kbd">sba_engine.dll</span> 後 800 sims 自 530ms 壓到 14ms（~37×，D27）、8 執行緒根並行實測 5.8×（D30）；D72 讓 Ultimate 對弈/先驗可免 <span class="kbd">torch</span> 經 <span class="kbd">sba_debug serve</span> 執行；D74 收斂為單一 <span class="kbd">.safetensors</span> 權重並實測否決退步的 <span class="kbd">burn 0.21.0</span>。</li>
+  <li><b>傳統演算法家族</b>：實作 Basic、Minimax（alpha-beta）[10]、Minimax Pro、MCTS（UCT）[3]、RAVE[5,6]、GRAVE[7]、Flat MCTS、3<sup>9</sup> 殘局表與開局書（D12；現全數由 C 引擎承載，D65，v2.0 另增 MCTS+Hybrid、UBFM、Descent 與 MCPS，D104）。30 局/對、300 sims 循環賽測得 MCTS / RAVE / GRAVE 統計持平（51.7% / 48.3% / 45.0%，±9%，D21）。</li>
+  <li><b>早期 6000 局基線與 D22 初步改版（2026-08）</b>：舊配方（w=0.5）6000 局對隨機 38W/1D/1L（96.3%，n = 40，±8%），但 800/800 對普通 MCTS 僅 23.3%（6W/2D/22L，n = 30，±9%；D22 另測 20.0%）；D22 初版 600 局拉升至 50.0%（13W/4D/13L，n = 30，±9%），後續稽核揭露當時多項修復仍未落地於程式碼（D75）。</li>
+  <li><b>D75 配方全面修復與 Stage-1 純網路突破（2026-12）</b>：修正 macro-major D4 增強（<span class="kbd">_aug_perms(9)</span>）、合法動作遮罩 prior 與 KL/CE、切換真 <span class="kbd">AdamW</span>[13]、保留未銳化策略目標並提高 Stage-1 目標尖銳度（<span class="kbd">sims=800/1600</span>）後，純網路（<span class="kbd">w=0</span>）<span class="kbd">s1v4</span>（15,000 局）達 <b>RAW 100.0%</b>（40W/0D/0L，n = 40）、<b>200v200 93.8%</b>（36W/3D/1L，n = 40）、<b>800v800 70.0%</b>（18W/6D/6L，n = 30，較舊基線 +46.7 pp）、<b>1600v1600 63.3%</b>（15W/8D/7L，n = 30）；同時證實低緩衝 Stage-2 <span class="kbd">terminal ±1</span> 會使 <span class="kbd">tanh</span> 飽和（10.7%）並導致得分率急劇退化至 16.3%–36.3%。</li>
+  <li><b>v2.0 Stage-2 自對弈消融與突破（2026-12-25）</b>：接續 <span class="kbd">s1v4</span> 以高搜尋（<span class="kbd">sims=1600</span>）、大滑動視窗（60k→100k）、低微調學習率與真實終局勝負目標完成 13,000 局自對弈（<span class="kbd">v2b</span> → <span class="kbd">v2c</span>，§6.5），測得對 Plain MCTS@800 <b>94.5%</b>（92W/5D/3L，n = 100，±5%）、對 C MCTS（Heuristic）800v800 <b>92.5%</b>（36W/2D/2L，n = 40，±8%）與 1600v1600 <b>81.2%</b>（31W/3D/6L，n = 40，±8%）、對 MCTS+GRAVE@1600 <b>78.8%</b>（27W/9D/4L，n = 40，±8%）。</li>
+  <li><b>原生 C/Rust 引擎與 Vulkan 推論整合</b>：規則由 Rust <span class="kbd">RustUltimateGame</span> 統一提供，搜尋熱路徑下沉 <span class="kbd">sba_engine.dll</span> 後 800 sims 自 530 ms 壓至 14 ms（~37×，D27）、8 執行緒根並行實測 5.8×（D30）；D72/D76–D79/D106 讓 Ultimate 推論與自對弈可免 <span class="kbd">torch</span> 經原生 Vulkan CoopMat 執行（完整 GPU 管線詳見 <span class="kbd">docs/Vulkan_Technical_Report.html</span>）；D74 收斂為單一 <span class="kbd">.safetensors</span> 權重。</li>
 </ul>
 </section>
 
@@ -454,8 +455,8 @@ pub struct SbaState {
 <h3>3.1 Basic：吃子、擋棋與位置偏好</h3>
 <p><span class="kbd">get_basic_move()</span>（<span class="kbd">src/sba-engine/src/books.rs</span> 第 118–194 行，D97 自 <span class="kbd">src/analysis/books.py</span> 移植）是純規則基線對手，按固定優先序選步：</p>
 <ol>
-  <li><b>能贏就贏</b>：測試落子後 <span class="kbd">result == player</span>（第 128–132 行），有立即致勝手便直接回傳。</li>
-  <li><b>避免送勝</b>：過濾會讓對手下一手直接獲勝的敗著（第 134–152 行），若有安全步則僅從安全步挑選。</li>
+  <li><b>即時致勝優先</b>：測試落子後 <span class="kbd">result == player</span>（第 128–132 行），存在立即致勝手則優先回傳。</li>
+  <li><b>敗著過濾</b>：過濾會使對手於下一手立即獲勝的走法（第 134–152 行），若存在安全步則僅於安全步集合中挑選。</li>
   <li><b>位置偏好</b>：普通模式採「中心 → 角落 → 邊」（第 154–162 行）；終極模式依宏觀中心 +6、微觀中心 +4、宏觀角落 +2、微觀角落 +1 計分（第 163–191 行）。</li>
 </ol>
 
@@ -850,7 +851,7 @@ pub fn solver_move(game: &amp;Normal) -&gt; Option&lt;usize&gt; {
 
 <p><b>開局書</b>：<span class="kbd">Book::default_book()</span>（<span class="kbd">src/sba-engine/src/books.rs</span> 第 40–49 行）提供中心／角落起手的回應表，可由 <span class="kbd">config.toml</span> 覆寫；<span class="kbd">opening_book_move()</span>（第 197 行起）僅於 0–1 手觸發並驗證合法性（原 <span class="kbd">ULTIMATE_BOOK</span>／<span class="kbd">src/analysis/books.py</span> 已隨 D97 退役）。</p>
 
-<h3>3.7 優化重點小結</h3>
+<h3>3.7 優化重點總結</h3>
 <p class="tbl-cap" id="tbl1">表 1　優化項目與量測結論摘要</p>
 <table>
   <thead>
@@ -863,12 +864,12 @@ pub fn solver_move(game: &amp;Normal) -&gt; Option&lt;usize&gt; {
     <tr><td>動態 UCT 與 start_visits 解耦[9]</td><td>重用歷史訪問量會讓探索常數瞬間失效</td><td>ai.py 367、576–580</td></tr>
     <tr><td>物件池</td><td>高迭代下 MCTSNode 的 GC 壓力</td><td>ai.py 321–355</td></tr>
     <tr><td>D4 對稱去重</td><td>對稱等價走法重複展開浪費預算</td><td>ai.py 563–650</td></tr>
-    <tr><td>多執行緒並行 MCTS</td><td>單執行緒無法吃滿多核心；合併根統計近似全域搜尋</td><td>ai.py 1281–1316</td></tr>
+    <tr><td>多執行緒並行 MCTS</td><td>單執行緒無法充分利用多核心；合併根統計近似全域搜尋</td><td>ai.py 1281–1316</td></tr>
     <tr><td>啟發式 rollout</td><td>純隨機 rollout 樣本雜訊過大、評估弱（見 6.2 消融）</td><td>ai.py 478–497</td></tr>
     <tr><td>C rollout 核心（D25）</td><td>逐步 Python rollout 的跨界開銷；整段 rollout 一次呼叫完成（17.7×/次、整場搜尋 12.4×）</td><td>native/sba_rollout.c；ai.py 路由</td></tr>
     <tr><td>全後端 C 化（D27）</td><td>每迭代 Python 樹操作成為瓶頸；800 sims 530ms → 14ms（約 37×）</td><td>native/sba_mcts.c、sba_minimax.c；native/cengine.py</td></tr>
     <tr><td>每次呼叫獨立 arena（D29）</td><td>並發的助手分析與 AI 搜尋互踩共享緩衝（第三步卡死）</td><td>native/cengine.py</td></tr>
-    <tr><td>根節點平行化 + 樹重用（D30）</td><td>單執行緒吃不滿多核心；重用溫樹省重算（2/4/8 執行緒 1.8×/3.1×/5.8×）</td><td>native/sba_mcts.c；ai.py 合併</td></tr>
+    <tr><td>根節點平行化 + 樹重用（D30）</td><td>單執行緒無法充分利用多核心；重用溫樹省重算（2/4/8 執行緒 1.8×/3.1×/5.8×）</td><td>native/sba_mcts.c；ai.py 合併</td></tr>
   </tbody>
 </table>
 
@@ -1602,7 +1603,7 @@ fn mcts_move(
 <h2><span class="no">6</span>訓練表現、超參數與效能優化<span class="side dl">深度學習側為主</span></h2>
 
 <h3>6.0 訓練環境與硬體規格</h3>
-<p>早期（2026-08）基準與本機驗證於 Windows 原生 ROCm 桌機完成；v1.6 / D75 大規模配方驗證與 Round 1（<span class="kbd">s1v3</span> / <span class="kbd">s2v3</span> / <span class="kbd">s2v3_rm</span> / <span class="kbd">s1v4</span>）則於 Google Colab Pro L4 GPU 執行。硬體與 ROCm 細節見 <span class="kbd">docs/rocm-wsl2.md</span>[16]。</p>
+<p>早期（2026-08）基準與本機驗證於 Windows 原生 ROCm 桌機完成；v1.6 / D75 大規模配方驗證（<span class="kbd">s1v3</span> / <span class="kbd">s2v3</span> / <span class="kbd">s2v3_rm</span> / <span class="kbd">s1v4</span>）與 v2.0 Stage-2 自對弈消融（<span class="kbd">v2</span> / <span class="kbd">v2b</span> / <span class="kbd">v2c</span>）則於 Google Colab Pro L4 GPU 執行。硬體與工程基準紀錄見 <span class="kbd">docs/decisions.md</span>[16]，原生 Vulkan GPU 剖析詳見 <span class="kbd">docs/Vulkan_Technical_Report.html</span>。</p>
 <p class="tbl-cap" id="tbl2">表 2　硬體規格與在本專案中的角色</p>
 <table>
   <thead>
@@ -1624,11 +1625,11 @@ fn mcts_move(
     <tr><td>OS</td><td>Windows 10 Pro for Workstations（本機）/ Linux（Colab Pro）</td><td>原生執行；WSL2 僅為備案</td></tr>
     <tr><td>Python</td><td>3.13.1（本機）/ 3.12（CI）</td><td>spawn 池多進程（D75 已補齊 <span class="kbd">if __name__ == "__main__":</span> 保護）</td></tr>
     <tr><td>PyTorch</td><td>本機 <span class="kbd">2.10.0a0+rocm7.10.0a20251120</span>；Colab <span class="kbd">2.14.1+cu130</span></td><td>本機為 AMD 官方 Windows wheel；Colab L4 為 CUDA 13.0</td></tr>
-    <tr><td>ROCm / HIP</td><td>ROCm 7.10 pre-release（隨 wheel）；WSL2 fallback ROCm 6.2.4</td><td>Windows 原生為主力本地路徑（docs/rocm-wsl2.md）</td></tr>
+    <tr><td>ROCm / HIP</td><td>ROCm 7.10 pre-release（隨 wheel）；WSL2 fallback ROCm 6.2.4</td><td>Windows 原生為主力本地路徑（歷史 ROCm 紀錄）</td></tr>
     <tr><td>AMD 驅動</td><td>32.0.31035.1003（docs 記錄時點）</td><td>已註記偏舊，為 WSL2 <span class="kbd">/dev/kfd</span> 缺失主因</td></tr>
   </tbody>
 </table>
-<p class="src-label">來源：本機實測（<span class="kbd">python --version</span>、<span class="kbd">torch.__version__</span>、<span class="kbd">torch.cuda.is_available()</span>）與 Colab Pro L4 實測輸出；GPU / ROCm / 驅動細節見 docs/rocm-wsl2.md。</p>
+<p class="src-label">來源：本機實測（<span class="kbd">python --version</span>、<span class="kbd">torch.__version__</span>、<span class="kbd">torch.cuda.is_available()</span>）與 Colab Pro L4 實測輸出；原生 Vulkan GPU 管線細節見 <span class="kbd">docs/Vulkan_Technical_Report.html</span>。</p>
 
 <h3>6.1 超參數總表</h3>
 <p class="tbl-cap" id="tbl4">表 4　超參數總表：2026-08 量測值與現行預設（dev / D75）</p>
@@ -1710,12 +1711,122 @@ fn mcts_move(
   <div class="chart-wrap">
     <h4>舊配方訓練損失曲線（表 6 逐點）</h4>
     <div class="cap" id="fig1"><b>圖 1　訓練損失曲線（舊配方 800 局端點與 6000 局表 6 逐點）。</b> 6000 局（實線）繪製表 6 全部 12 個檢查點，清楚呈現 3500 局反彈至 3.087 的非單調震盪；800 局（虛線）僅記錄起訖端點（3.37 → 1.29）。</div>
-    <canvas id="chartLoss"></canvas>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 330" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
+  <text x="301.0" y="22" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111827">Legacy Recipe Training Loss (800g vs 6000g)</text>
+  <rect x="64" y="38" width="474" height="234" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="64" y1="272.0" x2="538" y2="272.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="272.0" x2="64" y2="272.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="275.5" text-anchor="end" font-size="10" fill="#374151">0.0</text>
+  <line x1="64" y1="233.0" x2="538" y2="233.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="233.0" x2="64" y2="233.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="236.5" text-anchor="end" font-size="10" fill="#374151">0.6</text>
+  <line x1="64" y1="194.0" x2="538" y2="194.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="194.0" x2="64" y2="194.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="197.5" text-anchor="end" font-size="10" fill="#374151">1.2</text>
+  <line x1="64" y1="155.0" x2="538" y2="155.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="155.0" x2="64" y2="155.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="158.5" text-anchor="end" font-size="10" fill="#374151">1.8</text>
+  <line x1="64" y1="116.0" x2="538" y2="116.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="116.0" x2="64" y2="116.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="119.5" text-anchor="end" font-size="10" fill="#374151">2.4</text>
+  <line x1="64" y1="77.0" x2="538" y2="77.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="77.0" x2="64" y2="77.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="80.5" text-anchor="end" font-size="10" fill="#374151">3.0</text>
+  <line x1="64" y1="38.0" x2="538" y2="38.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="38.0" x2="64" y2="38.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="41.5" text-anchor="end" font-size="10" fill="#374151">3.6</text>
+  <line x1="64.0" y1="38" x2="64.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="64.0" y1="272" x2="64.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="64.0" y="288" text-anchor="middle" font-size="10" fill="#374151">0</text>
+  <line x1="140.5" y1="38" x2="140.5" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="140.5" y1="272" x2="140.5" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="140.5" y="288" text-anchor="middle" font-size="10" fill="#374151">1000</text>
+  <line x1="216.9" y1="38" x2="216.9" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="216.9" y1="272" x2="216.9" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="216.9" y="288" text-anchor="middle" font-size="10" fill="#374151">2000</text>
+  <line x1="293.4" y1="38" x2="293.4" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="293.4" y1="272" x2="293.4" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="293.4" y="288" text-anchor="middle" font-size="10" fill="#374151">3000</text>
+  <line x1="369.8" y1="38" x2="369.8" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="369.8" y1="272" x2="369.8" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="369.8" y="288" text-anchor="middle" font-size="10" fill="#374151">4000</text>
+  <line x1="446.3" y1="38" x2="446.3" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="446.3" y1="272" x2="446.3" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="446.3" y="288" text-anchor="middle" font-size="10" fill="#374151">5000</text>
+  <line x1="522.7" y1="38" x2="522.7" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="522.7" y1="272" x2="522.7" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="522.7" y="288" text-anchor="middle" font-size="10" fill="#374151">6000</text>
+  <text x="301.0" y="305" text-anchor="middle" font-size="10.5" fill="#111827">Self-Play Games</text>
+  <text x="18" y="155.0" text-anchor="middle" font-size="10.5" fill="#111827" transform="rotate(-90 18 155.0)">Total Loss (Lp + Lv)</text>
+  <polyline fill="none" stroke="#2563eb" stroke-width="1.9" stroke-dasharray="6,4" points="64.0,52.9 125.2,188.2"/>
+  <circle cx="64.0" cy="52.9" r="3.4" fill="#2563eb"/>
+  <circle cx="125.2" cy="188.2" r="3.4" fill="#2563eb"/>
+  <polyline fill="none" stroke="#0d9488" stroke-width="2.0" points="102.2,87.0 140.5,112.0 178.7,136.0 216.9,94.9 255.1,107.4 293.4,116.5 331.6,71.3 369.8,131.3 408.0,147.3 446.3,198.4 484.5,231.2 522.7,265.9"/>
+  <circle cx="102.2" cy="87.0" r="3.0" fill="#0d9488"/>
+  <circle cx="140.5" cy="112.0" r="3.0" fill="#0d9488"/>
+  <circle cx="178.7" cy="136.0" r="3.0" fill="#0d9488"/>
+  <circle cx="216.9" cy="94.9" r="3.0" fill="#0d9488"/>
+  <circle cx="255.1" cy="107.4" r="3.0" fill="#0d9488"/>
+  <circle cx="293.4" cy="116.5" r="3.0" fill="#0d9488"/>
+  <circle cx="331.6" cy="71.3" r="3.0" fill="#0d9488"/>
+  <circle cx="369.8" cy="131.3" r="3.0" fill="#0d9488"/>
+  <circle cx="408.0" cy="147.3" r="3.0" fill="#0d9488"/>
+  <circle cx="446.3" cy="198.4" r="3.0" fill="#0d9488"/>
+  <circle cx="484.5" cy="231.2" r="3.0" fill="#0d9488"/>
+  <circle cx="522.7" cy="265.9" r="3.0" fill="#0d9488"/>
+  <circle cx="331.6" cy="71.3" r="5.0" fill="none" stroke="#dc2626" stroke-width="1.3"/>
+  <text x="339.6" y="67.3" font-size="9.5" font-weight="600" fill="#dc2626">3500g spike (3.087)</text>
+  <text x="516.7" y="257.9" text-anchor="end" font-size="9.5" fill="#0f766e">0.094</text>
+  <rect x="342" y="46" width="188" height="42" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#d1d5db" stroke-width="1"/>
+  <line x1="350" y1="59" x2="370" y2="59" stroke="#2563eb" stroke-width="1.9" stroke-dasharray="5,3"/>
+  <text x="376" y="62.5" font-size="9.8" fill="#111827">800g endpoints (3.37 → 1.29)</text>
+  <line x1="350" y1="76" x2="370" y2="76" stroke="#0d9488" stroke-width="2.0"/>
+  <text x="376" y="79.5" font-size="9.8" fill="#111827">6000g (Table 6, 12 ckpts)</text>
+</svg>
   </div>
   <div class="chart-wrap">
     <h4>舊配方評估勝率 vs 隨機（2026-08）</h4>
     <div class="cap" id="fig2"><b>圖 2　舊配方評估勝率 vs 隨機（歷史 run，2026-08）。</b> 400 局（w=0.5）97.5%、800 局 90%（取自 800 局 run 原始記錄）、6000 局 96.3%（38W/1D/1L，200 sims）。各點來自不同記錄 run，僅供歷史參考。</div>
-    <canvas id="chartEval"></canvas>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 330" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
+  <text x="301.0" y="22" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111827">Legacy Recipe Win Rate vs Random (2026-08)</text>
+  <rect x="64" y="38" width="474" height="234" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="64" y1="272.0" x2="538" y2="272.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="272.0" x2="64" y2="272.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="275.5" text-anchor="end" font-size="10" fill="#374151">60%</text>
+  <line x1="64" y1="216.3" x2="538" y2="216.3" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="216.3" x2="64" y2="216.3" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="219.8" text-anchor="end" font-size="10" fill="#374151">70%</text>
+  <line x1="64" y1="160.6" x2="538" y2="160.6" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="160.6" x2="64" y2="160.6" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="164.1" text-anchor="end" font-size="10" fill="#374151">80%</text>
+  <line x1="64" y1="104.9" x2="538" y2="104.9" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="104.9" x2="64" y2="104.9" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="108.4" text-anchor="end" font-size="10" fill="#374151">90%</text>
+  <line x1="64" y1="49.1" x2="538" y2="49.1" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="49.1" x2="64" y2="49.1" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="52.6" text-anchor="end" font-size="10" fill="#374151">100%</text>
+  <line x1="139.8" y1="38" x2="139.8" y2="272" stroke="#f3f4f6" stroke-width="0.8"/>
+  <line x1="139.8" y1="272" x2="139.8" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="139.8" y="289" text-anchor="middle" font-size="10" fill="#374151">400 games (w=0.5)</text>
+  <line x1="301.0" y1="38" x2="301.0" y2="272" stroke="#f3f4f6" stroke-width="0.8"/>
+  <line x1="301.0" y1="272" x2="301.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="301.0" y="289" text-anchor="middle" font-size="10" fill="#374151">800 games (run log)</text>
+  <line x1="462.2" y1="38" x2="462.2" y2="272" stroke="#f3f4f6" stroke-width="0.8"/>
+  <line x1="462.2" y1="272" x2="462.2" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="462.2" y="289" text-anchor="middle" font-size="10" fill="#374151">6000 games (200 sims)</text>
+  <text x="301.0" y="306" text-anchor="middle" font-size="10.5" fill="#111827">Historical Evaluation Checkpoints (Independent Runs)</text>
+  <text x="18" y="155.0" text-anchor="middle" font-size="10.5" fill="#111827" transform="rotate(-90 18 155.0)">Win Rate vs Random (%)</text>
+  <polyline fill="none" stroke="#0d9488" stroke-width="2.0" stroke-dasharray="6,4" points="139.8,63.1 301.0,104.9 462.2,69.8"/>
+  <circle cx="139.8" cy="63.1" r="4.2" fill="#0d9488"/>
+  <text x="139.8" y="78.1" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0f766e">97.5%</text>
+  <circle cx="301.0" cy="104.9" r="4.2" fill="#0d9488"/>
+  <text x="301.0" y="94.9" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0f766e">90.0%</text>
+  <circle cx="462.2" cy="69.8" r="4.2" fill="#0d9488"/>
+  <text x="462.2" y="84.8" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0f766e">96.3%</text>
+  <rect x="74" y="232" width="234" height="28" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#d1d5db" stroke-width="1"/>
+  <line x1="82" y1="246" x2="102" y2="246" stroke="#0d9488" stroke-width="2.0" stroke-dasharray="5,3"/>
+  <text x="108" y="249.5" font-size="9.8" fill="#111827">Legacy w=0.5 (distinct historical runs)</text>
+</svg>
   </div>
 </div>
 
@@ -1729,12 +1840,92 @@ fn mcts_move(
   <div class="chart-wrap">
     <h4>舊配方 Rollout 權重消融（2026-08）</h4>
     <div class="cap" id="fig3"><b>圖 3　舊配方 Rollout 權重消融（2026-08，D75 前）。</b> 僅反映修復前舊配方：w=0 停滯於 70–76%（圖取區間上界），w=0.5 達 97.5%。修復後純網路 w=0 結果見表 7–8。</div>
-    <canvas id="chartRollout"></canvas>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 330" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
+  <text x="301.0" y="22" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111827">Legacy Rollout Weight Ablation (Pre-D75, 2026-08)</text>
+  <rect x="64" y="38" width="474" height="234" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="64" y1="272.0" x2="538" y2="272.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="272.0" x2="64" y2="272.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="275.5" text-anchor="end" font-size="10" fill="#374151">0%</text>
+  <line x1="64" y1="228.7" x2="538" y2="228.7" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="228.7" x2="64" y2="228.7" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="232.2" text-anchor="end" font-size="10" fill="#374151">20%</text>
+  <line x1="64" y1="185.3" x2="538" y2="185.3" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="185.3" x2="64" y2="185.3" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="188.8" text-anchor="end" font-size="10" fill="#374151">40%</text>
+  <line x1="64" y1="142.0" x2="538" y2="142.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="142.0" x2="64" y2="142.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="145.5" text-anchor="end" font-size="10" fill="#374151">60%</text>
+  <line x1="64" y1="98.7" x2="538" y2="98.7" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="98.7" x2="64" y2="98.7" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="102.2" text-anchor="end" font-size="10" fill="#374151">80%</text>
+  <line x1="64" y1="55.3" x2="538" y2="55.3" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="55.3" x2="64" y2="55.3" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="58.8" text-anchor="end" font-size="10" fill="#374151">100%</text>
+  <line x1="64" y1="55.3" x2="538" y2="55.3" stroke="#2563eb" stroke-width="1.1" stroke-dasharray="5,4"/>
+  <text x="72" y="50.3" font-size="9.2" fill="#1d4ed8">Post-D75 pure net s1v4 (w=0, 0 search): 100.0%</text>
+  <rect x="119.8" y="107.3" width="78" height="164.7" rx="2" fill="#64748b"/>
+  <text x="158.8" y="101.3" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111827">76.0%</text>
+  <text x="158.8" y="287" text-anchor="middle" font-size="9.8" fill="#374151">Pure Net w=0</text>
+  <text x="158.8" y="300" text-anchor="middle" font-size="9.3" fill="#6b7280">(400g, upper)</text>
+  <rect x="262.0" y="107.3" width="78" height="164.7" rx="2" fill="#64748b"/>
+  <text x="301.0" y="101.3" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111827">76.0%</text>
+  <text x="301.0" y="287" text-anchor="middle" font-size="9.8" fill="#374151">Pure Net w=0</text>
+  <text x="301.0" y="300" text-anchor="middle" font-size="9.3" fill="#6b7280">(800g, upper)</text>
+  <rect x="404.2" y="60.8" width="78" height="211.2" rx="2" fill="#0d9488"/>
+  <text x="443.2" y="54.8" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111827">97.5%</text>
+  <text x="443.2" y="287" text-anchor="middle" font-size="9.8" fill="#374151">Rollout w=0.5</text>
+  <text x="443.2" y="300" text-anchor="middle" font-size="9.3" fill="#6b7280">(400g)</text>
+  <text x="18" y="155.0" text-anchor="middle" font-size="10.5" fill="#111827" transform="rotate(-90 18 155.0)">Win Rate vs Random (%)</text>
+</svg>
   </div>
   <div class="chart-wrap">
     <h4>多進程自對弈加速比（2026-08 ROCm）</h4>
     <div class="cap" id="fig4"><b>圖 4　多進程自對弈加速比（2026-08 本機 ROCm）。</b> 串行 3.17 s/局 → 2 / 4 / 8 workers 為 1.50× / 2.43× / 2.96×（每局時間量測）。</div>
-    <canvas id="chartSpeed"></canvas>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 330" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
+  <text x="301.0" y="22" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111827">Multiprocess Self-Play Speedup (ROCm, 2026-08)</text>
+  <rect x="64" y="38" width="474" height="234" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="64" y1="272.0" x2="538" y2="272.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="272.0" x2="64" y2="272.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="275.5" text-anchor="end" font-size="10" fill="#374151">0.0×</text>
+  <line x1="64" y1="238.6" x2="538" y2="238.6" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="238.6" x2="64" y2="238.6" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="242.1" text-anchor="end" font-size="10" fill="#374151">0.5×</text>
+  <line x1="64" y1="205.1" x2="538" y2="205.1" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="205.1" x2="64" y2="205.1" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="208.6" text-anchor="end" font-size="10" fill="#374151">1.0×</text>
+  <line x1="64" y1="171.7" x2="538" y2="171.7" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="171.7" x2="64" y2="171.7" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="175.2" text-anchor="end" font-size="10" fill="#374151">1.5×</text>
+  <line x1="64" y1="138.3" x2="538" y2="138.3" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="138.3" x2="64" y2="138.3" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="141.8" text-anchor="end" font-size="10" fill="#374151">2.0×</text>
+  <line x1="64" y1="104.9" x2="538" y2="104.9" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="104.9" x2="64" y2="104.9" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="108.4" text-anchor="end" font-size="10" fill="#374151">2.5×</text>
+  <line x1="64" y1="71.4" x2="538" y2="71.4" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="71.4" x2="64" y2="71.4" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="74.9" text-anchor="end" font-size="10" fill="#374151">3.0×</text>
+  <line x1="64" y1="38.0" x2="538" y2="38.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="38.0" x2="64" y2="38.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="41.5" text-anchor="end" font-size="10" fill="#374151">3.5×</text>
+  <rect x="97.4" y="205.1" width="66" height="66.9" rx="2" fill="#64748b"/>
+  <text x="130.4" y="199.1" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111827">1.00×</text>
+  <text x="130.4" y="287" text-anchor="middle" font-size="9.8" fill="#374151">1 worker</text>
+  <text x="130.4" y="300" text-anchor="middle" font-size="9.3" fill="#6b7280">(3.17 s/g)</text>
+  <rect x="211.1" y="171.7" width="66" height="100.3" rx="2" fill="#2563eb"/>
+  <text x="244.1" y="165.7" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111827">1.50×</text>
+  <text x="244.1" y="287" text-anchor="middle" font-size="9.8" fill="#374151">2 workers</text>
+  <text x="244.1" y="300" text-anchor="middle" font-size="9.3" fill="#6b7280">(2.11 s/g)</text>
+  <rect x="324.9" y="109.5" width="66" height="162.5" rx="2" fill="#0ea5e9"/>
+  <text x="357.9" y="103.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111827">2.43×</text>
+  <text x="357.9" y="287" text-anchor="middle" font-size="9.8" fill="#374151">4 workers</text>
+  <text x="357.9" y="300" text-anchor="middle" font-size="9.3" fill="#6b7280">(1.30 s/g)</text>
+  <rect x="438.6" y="74.1" width="66" height="197.9" rx="2" fill="#0d9488"/>
+  <text x="471.6" y="68.1" text-anchor="middle" font-size="10.5" font-weight="600" fill="#111827">2.96×</text>
+  <text x="471.6" y="287" text-anchor="middle" font-size="9.8" fill="#374151">8 workers</text>
+  <text x="471.6" y="300" text-anchor="middle" font-size="9.3" fill="#6b7280">(1.07 s/g)</text>
+  <text x="18" y="155.0" text-anchor="middle" font-size="10.5" fill="#111827" transform="rotate(-90 18 155.0)">Speedup vs Serial (×)</text>
+</svg>
   </div>
 </div>
 
@@ -1751,12 +1942,12 @@ fn mcts_move(
     <tr><td><span class="kbd">az_local_s1_800</span>（本機 S1）</td><td>2000g / 800 / root_mean</td><td>36W / 2D / 2L（92.5%）</td><td>g2000: 10W / 2D / 28L（27.5%）</td><td>—</td><td>0.0% / 0.7093</td></tr>
     <tr><td><span class="kbd">az_local_s2_800</span>（本機 S2）</td><td>+300g / 800 / terminal</td><td>92.5%</td><td>g300: 8W / 4D / 28L（25.0%）</td><td>—</td><td>0.6% / 0.8195</td></tr>
     <tr><td><span class="kbd">s1v3</span>（Colab L4 S1）</td><td>5000g / 800 / root_mean</td><td>40W / 0D / 0L（<b>100.0%</b>）</td><td>g5000: 29W / 2D / 9L（<b>75.0%</b>）</td><td>800v800: 6W / 1D / 23L（21.7%）</td><td>0.0% / 0.7400</td></tr>
-    <tr><td><span class="kbd">s2v3</span>（Colab L4 S2 對照）</td><td>自 s1v3 +750g / 800 / <b>terminal</b></td><td>98.8%–100.0%</td><td>g500: 4W / 5D / 31L（16.3%）</td><td>—（已證實崩跌中止）</td><td><b>10.7%</b> / 0.9317</td></tr>
+    <tr><td><span class="kbd">s2v3</span>（Colab L4 S2 對照）</td><td>自 s1v3 +750g / 800 / <b>terminal</b></td><td>98.8%–100.0%</td><td>g500: 4W / 5D / 31L（16.3%）</td><td>—（已證實急劇退化而中止）</td><td><b>10.7%</b> / 0.9317</td></tr>
     <tr><td><span class="kbd">s2v3_rm</span>（Colab L4 S2）</td><td>自 s1v3 +1500g / 800 / root_mean</td><td>g1250: 40W / 0D / 0L（100.0%）</td><td>g1250: 28W / 3D / 9L（73.8%）</td><td>800v800: 4W / 5D / 21L（21.7%）</td><td>1.4% / 0.7702</td></tr>
     <tr><td><b><span class="kbd">s1v4</span>（Round 1 冠軍）</b></td><td>s1v3 +10000g / <b>1600</b> / root_mean</td><td>40W / 0D / 0L（<b>100.0%</b>）</td><td>36W / 3D / 1L（<b>93.8%</b>）</td><td>800: 18W / 6D / 6L（<b>70.0%</b>）<br>1600: 15W / 8D / 7L（<b>63.3%</b>）</td><td>0.9% / <b>0.7274</b></td></tr>
   </tbody>
 </table>
-<p class="tbl-note">表註：配對開局 <span class="kbd">RAW POLICY</span>（0 搜尋）為 40 局 vs Random（<span class="kbd">seed=1234</span>）；<span class="kbd">200v200</span> 為 40 局（<span class="kbd">±8%</span>）；<span class="kbd">800v800</span> 與 <span class="kbd">1600v1600</span> 為 30 局（<span class="kbd">±9%</span>）；價值探針取 60 局隨機對局（<span class="kbd">seed=2026</span>）。<span class="kbd">s2v3</span> <span class="kbd">terminal</span> 實驗中政策頭維持 98.8%–100.0% 但 <span class="kbd">tanh</span> 飽和率自 0.0% 飆升至 10.7%（g250: 13W / 3D / 24L = 36.3%、g500: 4W / 5D / 31L = 16.3%、g750: 12W / 3D / 25L = 33.8%）；<span class="kbd">s2v3_rm</span> 終點（g1500）RAW 為 39W / 0D / 1L（97.5%），H2H 對 <span class="kbd">s1v3</span> @200（30g）為 g1250: 10W / 3D / 17L（38.3%）、g1500: 8W / 5D / 17L（35.0%）。</p>
+<p class="tbl-note">表註：配對開局 <span class="kbd">RAW POLICY</span>（0 搜尋）為 40 局 vs Random（<span class="kbd">seed=1234</span>）；<span class="kbd">200v200</span> 為 40 局（<span class="kbd">±8%</span>）；<span class="kbd">800v800</span> 與 <span class="kbd">1600v1600</span> 為 30 局（<span class="kbd">±9%</span>）；價值探針取 60 局隨機對局（<span class="kbd">seed=2026</span>）。<span class="kbd">s2v3</span> <span class="kbd">terminal</span> 實驗中政策頭維持 98.8%–100.0%，但 <span class="kbd">tanh</span> 飽和率自 0.0% 驟升至 10.7%（g250: 13W / 3D / 24L = 36.3%、g500: 4W / 5D / 31L = 16.3%、g750: 12W / 3D / 25L = 33.8%）；<span class="kbd">s2v3_rm</span> 終點（g1500）RAW 為 39W / 0D / 1L（97.5%），H2H 對 <span class="kbd">s1v3</span> @200（30g）為 g1250: 10W / 3D / 17L（38.3%）、g1500: 8W / 5D / 17L（35.0%）。</p>
 
 <p class="tbl-cap" id="tbl8">表 8　s1v4（Round 1，累計 15,000 局、sims=1600）訓練曲線、對等預算與價值探針</p>
 <table>
@@ -1776,12 +1967,185 @@ fn mcts_move(
   <div class="chart-wrap">
     <h4>D75 配方修復後評估曲線（200v200）</h4>
     <div class="cap" id="fig5"><b>圖 5　D75 配方修復後評估得分率（200v200 配對開局：s1v3 vs s1v4）。</b> s1v3（sims=800）於 5000 局達 75.0%；s1v4（sims=1600 續訓）於累計 15,000 局達 93.8%（36W/3D/1L），尚未見明顯平台期。</div>
-    <canvas id="chartPostFixEval"></canvas>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 330" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
+  <text x="301.0" y="22" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111827">Post-D75 200v200 Score vs C MCTS (n = 40, ±8%)</text>
+  <rect x="64" y="38" width="474" height="234" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="64" y1="272.0" x2="538" y2="272.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="272.0" x2="64" y2="272.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="275.5" text-anchor="end" font-size="10" fill="#374151">0%</text>
+  <line x1="64" y1="227.4" x2="538" y2="227.4" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="227.4" x2="64" y2="227.4" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="230.9" text-anchor="end" font-size="10" fill="#374151">20%</text>
+  <line x1="64" y1="182.9" x2="538" y2="182.9" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="182.9" x2="64" y2="182.9" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="186.4" text-anchor="end" font-size="10" fill="#374151">40%</text>
+  <line x1="64" y1="138.3" x2="538" y2="138.3" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="138.3" x2="64" y2="138.3" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="141.8" text-anchor="end" font-size="10" fill="#374151">60%</text>
+  <line x1="64" y1="93.7" x2="538" y2="93.7" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="93.7" x2="64" y2="93.7" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="97.2" text-anchor="end" font-size="10" fill="#374151">80%</text>
+  <line x1="64" y1="49.1" x2="538" y2="49.1" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="49.1" x2="64" y2="49.1" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="52.6" text-anchor="end" font-size="10" fill="#374151">100%</text>
+  <line x1="64" y1="160.6" x2="538" y2="160.6" stroke="#9ca3af" stroke-width="1.0" stroke-dasharray="5,4"/>
+  <text x="532" y="155.6" text-anchor="end" font-size="9.2" fill="#6b7280">50% parity</text>
+  <line x1="64.0" y1="38" x2="64.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="64.0" y1="272" x2="64.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="64.0" y="288" text-anchor="middle" font-size="10" fill="#374151">0</text>
+  <line x1="182.5" y1="38" x2="182.5" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="182.5" y1="272" x2="182.5" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="182.5" y="288" text-anchor="middle" font-size="10" fill="#374151">4000</text>
+  <line x1="301.0" y1="38" x2="301.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="301.0" y1="272" x2="301.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="301.0" y="288" text-anchor="middle" font-size="10" fill="#374151">8000</text>
+  <line x1="419.5" y1="38" x2="419.5" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="419.5" y1="272" x2="419.5" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="419.5" y="288" text-anchor="middle" font-size="10" fill="#374151">12000</text>
+  <line x1="538.0" y1="38" x2="538.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="538.0" y1="272" x2="538.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="538.0" y="288" text-anchor="middle" font-size="10" fill="#374151">16000</text>
+  <text x="301.0" y="305" text-anchor="middle" font-size="10.5" fill="#111827">Cumulative Self-Play Games</text>
+  <text x="18" y="155.0" text-anchor="middle" font-size="10.5" fill="#111827" transform="rotate(-90 18 155.0)">200v200 Score (%)</text>
+  <line x1="93.6" y1="204.0" x2="93.6" y2="239.7" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="90.6" y1="204.0" x2="96.6" y2="204.0" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="90.6" y1="239.7" x2="96.6" y2="239.7" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="123.2" y1="176.2" x2="123.2" y2="211.8" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="120.2" y1="176.2" x2="126.2" y2="176.2" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="120.2" y1="211.8" x2="126.2" y2="211.8" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="152.9" y1="165.0" x2="152.9" y2="200.7" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="149.9" y1="165.0" x2="155.9" y2="165.0" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="149.9" y1="200.7" x2="155.9" y2="200.7" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="182.5" y1="98.2" x2="182.5" y2="133.8" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="179.5" y1="98.2" x2="185.5" y2="98.2" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="179.5" y1="133.8" x2="185.5" y2="133.8" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="212.1" y1="87.0" x2="212.1" y2="122.7" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="209.1" y1="87.0" x2="215.1" y2="87.0" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <line x1="209.1" y1="122.7" x2="215.1" y2="122.7" stroke="#2563eb" stroke-width="1.0" opacity="0.45"/>
+  <polyline fill="none" stroke="#2563eb" stroke-width="2.1" points="93.6,221.9 123.2,194.0 152.9,182.9 182.5,116.0 212.1,104.9"/>
+  <circle cx="93.6" cy="221.9" r="3.4" fill="#2563eb"/>
+  <circle cx="123.2" cy="194.0" r="3.4" fill="#2563eb"/>
+  <circle cx="152.9" cy="182.9" r="3.4" fill="#2563eb"/>
+  <circle cx="182.5" cy="116.0" r="3.4" fill="#2563eb"/>
+  <circle cx="212.1" cy="104.9" r="3.4" fill="#2563eb"/>
+  <line x1="271.4" y1="92.6" x2="271.4" y2="128.3" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="268.4" y1="92.6" x2="274.4" y2="92.6" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="268.4" y1="128.3" x2="274.4" y2="128.3" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="330.6" y1="89.7" x2="330.6" y2="125.4" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="327.6" y1="89.7" x2="333.6" y2="89.7" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="327.6" y1="125.4" x2="333.6" y2="125.4" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="389.9" y1="56.3" x2="389.9" y2="91.9" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="386.9" y1="56.3" x2="392.9" y2="56.3" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="386.9" y1="91.9" x2="392.9" y2="91.9" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="449.1" y1="70.3" x2="449.1" y2="106.0" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="446.1" y1="70.3" x2="452.1" y2="70.3" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="446.1" y1="106.0" x2="452.1" y2="106.0" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="508.4" y1="49.1" x2="508.4" y2="80.8" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="505.4" y1="49.1" x2="511.4" y2="49.1" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <line x1="505.4" y1="80.8" x2="511.4" y2="80.8" stroke="#0d9488" stroke-width="1.0" opacity="0.45"/>
+  <polyline fill="none" stroke="#0d9488" stroke-width="2.1" points="271.4,110.4 330.6,107.5 389.9,74.1 449.1,88.1 508.4,63.0"/>
+  <circle cx="271.4" cy="110.4" r="3.4" fill="#0d9488"/>
+  <circle cx="330.6" cy="107.5" r="3.4" fill="#0d9488"/>
+  <circle cx="389.9" cy="74.1" r="3.4" fill="#0d9488"/>
+  <circle cx="449.1" cy="88.1" r="3.4" fill="#0d9488"/>
+  <circle cx="508.4" cy="63.0" r="3.4" fill="#0d9488"/>
+  <text x="504.4" y="53.0" text-anchor="end" font-size="9.8" font-weight="600" fill="#0f766e">93.8%</text>
+  <rect x="330" y="218" width="200" height="44" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#d1d5db" stroke-width="1"/>
+  <line x1="338" y1="232" x2="358" y2="232" stroke="#2563eb" stroke-width="2.1"/>
+  <text x="364" y="235.5" font-size="9.8" fill="#111827">s1v3 (5k, sims=800)</text>
+  <line x1="338" y1="249" x2="358" y2="249" stroke="#0d9488" stroke-width="2.1"/>
+  <text x="364" y="252.5" font-size="9.8" fill="#111827">s1v4 (+10k, sims=1600)</text>
+</svg>
   </div>
   <div class="chart-wrap">
     <h4>D75 10-bin 總損失收斂曲線</h4>
     <div class="cap" id="fig6"><b>圖 6　D75 配方修復後 10-bin 總損失收斂曲線（s1v3 vs s1v4）。</b> 兩段訓練全部 10 個 bin 嚴格單調下降，對比舊配方（表 6，3500 局反彈至 3.087）震盪顯著消失。</div>
-    <canvas id="chartPostFixLoss"></canvas>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 330" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
+  <text x="301.0" y="22" text-anchor="middle" font-size="12.5" font-weight="600" fill="#111827">Post-D75 10-Bin Total Loss (s1v3 vs s1v4)</text>
+  <rect x="64" y="38" width="474" height="234" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="64" y1="272.0" x2="538" y2="272.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="272.0" x2="64" y2="272.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="275.5" text-anchor="end" font-size="10" fill="#374151">0.16</text>
+  <line x1="64" y1="233.0" x2="538" y2="233.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="233.0" x2="64" y2="233.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="236.5" text-anchor="end" font-size="10" fill="#374151">0.18</text>
+  <line x1="64" y1="194.0" x2="538" y2="194.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="194.0" x2="64" y2="194.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="197.5" text-anchor="end" font-size="10" fill="#374151">0.20</text>
+  <line x1="64" y1="155.0" x2="538" y2="155.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="155.0" x2="64" y2="155.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="158.5" text-anchor="end" font-size="10" fill="#374151">0.22</text>
+  <line x1="64" y1="116.0" x2="538" y2="116.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="116.0" x2="64" y2="116.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="119.5" text-anchor="end" font-size="10" fill="#374151">0.24</text>
+  <line x1="64" y1="77.0" x2="538" y2="77.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="77.0" x2="64" y2="77.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="80.5" text-anchor="end" font-size="10" fill="#374151">0.26</text>
+  <line x1="64" y1="38.0" x2="538" y2="38.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="60" y1="38.0" x2="64" y2="38.0" stroke="#374151" stroke-width="1"/>
+  <text x="56" y="41.5" text-anchor="end" font-size="10" fill="#374151">0.28</text>
+  <line x1="64.0" y1="38" x2="64.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="64.0" y1="272" x2="64.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="64.0" y="288" text-anchor="middle" font-size="10" fill="#374151">1</text>
+  <line x1="116.7" y1="38" x2="116.7" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="116.7" y1="272" x2="116.7" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="116.7" y="288" text-anchor="middle" font-size="10" fill="#374151">2</text>
+  <line x1="169.3" y1="38" x2="169.3" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="169.3" y1="272" x2="169.3" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="169.3" y="288" text-anchor="middle" font-size="10" fill="#374151">3</text>
+  <line x1="222.0" y1="38" x2="222.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="222.0" y1="272" x2="222.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="222.0" y="288" text-anchor="middle" font-size="10" fill="#374151">4</text>
+  <line x1="274.7" y1="38" x2="274.7" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="274.7" y1="272" x2="274.7" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="274.7" y="288" text-anchor="middle" font-size="10" fill="#374151">5</text>
+  <line x1="327.3" y1="38" x2="327.3" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="327.3" y1="272" x2="327.3" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="327.3" y="288" text-anchor="middle" font-size="10" fill="#374151">6</text>
+  <line x1="380.0" y1="38" x2="380.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="380.0" y1="272" x2="380.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="380.0" y="288" text-anchor="middle" font-size="10" fill="#374151">7</text>
+  <line x1="432.7" y1="38" x2="432.7" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="432.7" y1="272" x2="432.7" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="432.7" y="288" text-anchor="middle" font-size="10" fill="#374151">8</text>
+  <line x1="485.3" y1="38" x2="485.3" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="485.3" y1="272" x2="485.3" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="485.3" y="288" text-anchor="middle" font-size="10" fill="#374151">9</text>
+  <line x1="538.0" y1="38" x2="538.0" y2="272" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="538.0" y1="272" x2="538.0" y2="276" stroke="#374151" stroke-width="1"/>
+  <text x="538.0" y="288" text-anchor="middle" font-size="10" fill="#374151">10</text>
+  <text x="301.0" y="305" text-anchor="middle" font-size="10.5" fill="#111827">Normalized Training Progress (10 Equal Bins)</text>
+  <text x="18" y="155.0" text-anchor="middle" font-size="10.5" fill="#111827" transform="rotate(-90 18 155.0)">Mean Total Loss (Lp + Lv)</text>
+  <polyline fill="none" stroke="#2563eb" stroke-width="2.1" points="64.0,62.0 116.7,101.2 169.3,126.5 222.0,138.2 274.7,156.8 327.3,164.2 380.0,170.8 432.7,181.5 485.3,185.6 538.0,190.3"/>
+  <circle cx="64.0" cy="62.0" r="3.0" fill="#2563eb"/>
+  <circle cx="116.7" cy="101.2" r="3.0" fill="#2563eb"/>
+  <circle cx="169.3" cy="126.5" r="3.0" fill="#2563eb"/>
+  <circle cx="222.0" cy="138.2" r="3.0" fill="#2563eb"/>
+  <circle cx="274.7" cy="156.8" r="3.0" fill="#2563eb"/>
+  <circle cx="327.3" cy="164.2" r="3.0" fill="#2563eb"/>
+  <circle cx="380.0" cy="170.8" r="3.0" fill="#2563eb"/>
+  <circle cx="432.7" cy="181.5" r="3.0" fill="#2563eb"/>
+  <circle cx="485.3" cy="185.6" r="3.0" fill="#2563eb"/>
+  <circle cx="538.0" cy="190.3" r="3.0" fill="#2563eb"/>
+  <polyline fill="none" stroke="#0d9488" stroke-width="2.1" points="64.0,175.9 116.7,182.5 169.3,192.1 222.0,205.7 274.7,212.1 327.3,222.3 380.0,231.6 432.7,236.3 485.3,240.2 538.0,242.6"/>
+  <circle cx="64.0" cy="175.9" r="3.0" fill="#0d9488"/>
+  <circle cx="116.7" cy="182.5" r="3.0" fill="#0d9488"/>
+  <circle cx="169.3" cy="192.1" r="3.0" fill="#0d9488"/>
+  <circle cx="222.0" cy="205.7" r="3.0" fill="#0d9488"/>
+  <circle cx="274.7" cy="212.1" r="3.0" fill="#0d9488"/>
+  <circle cx="327.3" cy="222.3" r="3.0" fill="#0d9488"/>
+  <circle cx="380.0" cy="231.6" r="3.0" fill="#0d9488"/>
+  <circle cx="432.7" cy="236.3" r="3.0" fill="#0d9488"/>
+  <circle cx="485.3" cy="240.2" r="3.0" fill="#0d9488"/>
+  <circle cx="538.0" cy="242.6" r="3.0" fill="#0d9488"/>
+  <text x="534.0" y="182.3" text-anchor="end" font-size="9.5" font-weight="600" fill="#1d4ed8">0.2019</text>
+  <text x="534.0" y="256.6" text-anchor="end" font-size="9.5" font-weight="600" fill="#0f766e">0.1751</text>
+  <rect x="330" y="46" width="200" height="44" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#d1d5db" stroke-width="1"/>
+  <line x1="338" y1="60" x2="358" y2="60" stroke="#2563eb" stroke-width="2.1"/>
+  <text x="364" y="63.5" font-size="9.8" fill="#111827">s1v3 (5k, sims=800)</text>
+  <line x1="338" y1="77" x2="358" y2="77" stroke="#0d9488" stroke-width="2.1"/>
+  <text x="364" y="80.5" font-size="9.8" fill="#111827">s1v4 (+10k, sims=1600)</text>
+</svg>
   </div>
 </div>
 
@@ -1800,7 +2164,7 @@ fn mcts_move(
 <p class="src-label">註：RX 7900 XTX（<span class="kbd">AZNet(9,128,5)</span>、<span class="kbd">batch=256</span>）拆解實測純 GPU forward 為 2.616 ms/call，但加上 <span class="kbd">.cpu().numpy()</span> 同步後升至 4.952 ms/call（Windows ROCm host sync +2.34 ms/wave）；<span class="kbd">mcts_search(800)</span> 空盤 64.2 ms 中 Python+FFI 佔 40.3 ms（63%），故 <span class="kbd">workers=1</span> 閒置超過一半 GPU。Colab L4 開至 <span class="kbd">workers=8</span> 時 VRAM 2,878 MiB、GPU 利用率 70–93%、溫度 75–77°C。加速比與「7.1 小時 → 62 分鐘」來自不同時期量測，不互推。</p>
 
 <h3>6.3 GPU 利用率診斷（優化歷程）</h3>
-<p>在 Windows 原生 ROCm（RX 7900 XTX，見 <span class="kbd">docs/rocm-wsl2.md</span>）與雲端 CUDA（Colab L4）上，158 萬參數微型網路＋串行 MCTS 的瓶頸是 <b>kernel 啟動、host 同步與 Python/FFI 比例</b>，優化目標應定為<b>對局吞吐</b>：</p>
+<p>在 Windows 原生 ROCm（RX 7900 XTX）與雲端 CUDA（Colab L4）上，158 萬參數微型網路＋串行 MCTS 的瓶頸在於 <b>kernel 啟動、host 同步與 Python/FFI 比例</b>，優化目標應定為<b>對局吞吐</b>（後續改以原生 Vulkan 單一 CommandBuffer 與 Cooperative Matrix 徹底繞過 PyTorch 同步瓶頸，詳見 <span class="kbd">docs/Vulkan_Technical_Report.html</span>）：</p>
 <ul>
   <li><b>壓縮啟動與同步開銷</b>：單次 conv kernel 啟動阻塞約 640 µs；改採 256 寬葉子並行批推理（§4.4）後，每搜尋同步次數由 160 次降至個位數（5–7 waves）。</li>
   <li><b>鎖定 MIOpen 形狀</b>：<span class="kbd">alphazero.py</span> 於啟動時設定 <span class="kbd">MIOPEN_FIND_MODE=1</span> 與固定 256 寬批次，避免重複查核；本機 7900 XTX 仍承受每 wave +2.34 ms 的 Windows 同步成本。</li>
@@ -1810,7 +2174,7 @@ fn mcts_move(
 <h3>6.4 診斷方法論：過擬合、策略崩塌與搜尋退化</h3>
 <ul>
   <li><b>過擬合（Loss vs 勝率分離）</b>：舊 <span class="kbd">replay_cap=100</span> + <span class="kbd">steps_per_game=5</span> 會讓 loss 非單調震盪（3500 局反升至 3.087）並快速過擬近期分布；將 <span class="kbd">replay_cap</span> 升至 3000、<span class="kbd">steps_per_game</span> 降為 1 並修復 D4 與遮罩後，<span class="kbd">s1v3</span> 與 <span class="kbd">s1v4</span> 全程 10-bin 損失嚴格單調下降。</li>
-  <li><b>Value Head 飽和（terminal ±1 vs root_mean）</b>：<span class="kbd">s2v3</span> 對照實驗證明：從已收斂策略接續純 <span class="kbd">terminal ±1</span> 目標時，策略頭仍保持 98.8%–100.0%，但 Value 頭 <span class="kbd">|v|&gt;0.9</span> 飆升至 10.7%、MSE 惡化至 0.9317，直接導致對戰得分率自 75.0% 崩跌至 16.3%。</li>
+  <li><b>Value Head 飽和（terminal ±1 vs root_mean）</b>：<span class="kbd">s2v3</span> 對照實驗證實：從已收斂策略接續低緩衝純 <span class="kbd">terminal ±1</span> 目標時，策略頭仍保持 98.8%–100.0%，但 Value 頭 <span class="kbd">|v|&gt;0.9</span> 驟升至 10.7%、MSE 惡化至 0.9317，致使對戰得分率自 75.0% 急劇退化至 16.3%。</li>
   <li><b>搜尋退化（已被 D75 突破）</b>：早期純網路（<span class="kbd">w=0</span>）停滯於 70–76%（vs 隨機）與 23.3%（vs MCTS@800）的主因並非 AlphaZero 架構本身無法求解 UTTT，而是 D4 錯位、無遮罩先驗/損失、誤用 <span class="kbd">Adam</span> 與過淺 Stage-1 蒸餾目標（<span class="kbd">sims=80</span>）的疊加缺陷。修復後純網路 <span class="kbd">s1v4</span> 在 200/800/1600 三個對等預算全面超越 C 端 MCTS。</li>
 </ul>
 
@@ -1821,12 +2185,12 @@ fn mcts_move(
     <tr><th>Run（起點）</th><th>關鍵配方（局數 / sims / target / replay / lr / steps）</th><th>牆鐘</th><th>10-bin 策略損失 \(L_p\)</th><th>10-bin 價值損失 \(L_v\)</th><th>實戰驗收（配對開局）</th></tr>
   </thead>
   <tbody>
-    <tr><td><span class="kbd">v2</span>（自 s1v4）</td><td>4,000g / 800 / <b>root_mean</b> / 6k / 3e-4 / 2</td><td>18.6 min</td><td>0.0600 → 0.0529</td><td><b>0.0221 → 0.0221</b>（回音室）</td><td>800v800 vs s1v4: 16W/7D/17L（48.8%）；vs MCTS@1600 跌至 18W/3D/9L（65.0%）</td></tr>
-    <tr><td><span class="kbd">v2b</span>（自 s1v4）</td><td>3,000g / 1600 / <b>terminal</b> / 60k / 1e-4 / 1</td><td>24.3 min</td><td>0.0956 → 0.1238</td><td>0.7662 → 0.7345</td><td>800v800 vs s1v4: <b>25W/6D/9L（70.0%）</b>；1600v1600 vs s1v4: <b>22W/8D/10L（65.0%）</b>；vs Plain@1600 (50g): <b>44W/4D/2L（92.0%）</b></td></tr>
-    <tr><td><span class="kbd">v2c</span>（自 v2b_3000）</td><td>10,000g / 1600 / <b>terminal</b> / 100k / 8e-5 / 1</td><td>80.1 min</td><td><b>0.1245 → 0.1118</b>（單調降）</td><td><b>0.6644 → 0.6368</b></td><td>vs Plain@800 (100g): <b>92W/5D/3L（94.5%）</b>；800v800 vs MCTS: <b>36W/2D/2L（92.5%）</b>；1600v1600 vs MCTS: <b>31W/3D/6L（81.2%）</b>；vs GRAVE@1600: <b>27W/9D/4L（78.8%）</b></td></tr>
+    <tr><td><span class="kbd">v2</span>（自 s1v4）</td><td>4,000g / 800 / <b>root_mean</b> / 6k / 3e-4 / 2</td><td>18.6 min</td><td>0.0600 → 0.0529</td><td><b>0.0221 → 0.0221</b>（自舉退化）</td><td>800v800 vs s1v4 (n=40, ±8%): 16W/7D/17L（48.8%）；vs MCTS@1600 (n=30, ±9%): 18W/3D/9L（65.0%）</td></tr>
+    <tr><td><span class="kbd">v2b</span>（自 s1v4）</td><td>3,000g / 1600 / <b>terminal</b> / 60k / 1e-4 / 1</td><td>24.3 min</td><td>0.0956 → 0.1238</td><td>0.7662 → 0.7345</td><td>800v800 vs s1v4 (n=40, ±8%): <b>25W/6D/9L（70.0%）</b>；1600v1600 vs s1v4 (n=40, ±8%): <b>22W/8D/10L（65.0%）</b>；vs Plain@1600 (n=50, ±7%): <b>44W/4D/2L（92.0%）</b></td></tr>
+    <tr><td><span class="kbd">v2c</span>（自 v2b_3000）</td><td>10,000g / 1600 / <b>terminal</b> / 100k / 8e-5 / 1</td><td>80.1 min</td><td><b>0.1245 → 0.1118</b>（單調降）</td><td><b>0.6644 → 0.6368</b></td><td>vs Plain@800 (n=100, ±5%): <b>92W/5D/3L（94.5%）</b>；800v800 vs MCTS (n=40, ±8%): <b>36W/2D/2L（92.5%）</b>；1600v1600 vs MCTS (n=40, ±8%): <b>31W/3D/6L（81.2%）</b>；vs GRAVE@1600 (n=40, ±8%): <b>27W/9D/4L（78.8%）</b></td></tr>
   </tbody>
 </table>
-<p class="tbl-note">對照結論：純 Stage-2 自對弈在無外部老師時，<span class="kbd">root_mean</span>＋小緩衝（6k ≈ 150 盤）會讓價值頭落入自我強化回音室（\(L_v \approx 0.022\) 假性收斂但實戰退化）；改以真實終局勝負 <span class="kbd">terminal</span> 搭配大滑動視窗（60k→100k ≈ 1,500–2,500 盤）、高搜尋目標（<span class="kbd">sims=1600</span>）、單步更新與低學習率微調（<span class="kbd">1e-4→1.6e-5</span>）後，不僅未再觸發早期 <span class="kbd">s2v3</span> 的飽和崩跌，且 <span class="kbd">v2c</span> 全程 10-bin 策略損失單調收斂並穩定超越 <span class="kbd">s1v4</span> 與所有古典引擎。</p>
+<p class="tbl-note">對照結論：純 Stage-2 自對弈在無外部教師訊號時，<span class="kbd">root_mean</span>＋小緩衝（6k ≈ 150 盤）會使價值頭陷入自我強化之自舉退化（self-bootstrapping collapse，\(L_v \approx 0.022\) 假性收斂但實戰退化）；改以真實終局勝負 <span class="kbd">terminal</span> 搭配大滑動視窗（60k→100k ≈ 1,500–2,500 盤）、高搜尋目標（<span class="kbd">sims=1600</span>）、單步更新與低學習率微調（<span class="kbd">1e-4→1.6e-5</span>）後，不僅未再觸發早期 <span class="kbd">s2v3</span> 的飽和退化，且 <span class="kbd">v2c</span> 全程 10-bin 策略損失單調收斂並顯著超越 <span class="kbd">s1v4</span> 與所有古典引擎。</p>
 
 <div class="chart-wrap">
   <h4>Stage-2 Ablation — In-Training 800v800 EVAL &amp; 10-Bin Loss Comparison</h4>
@@ -2142,18 +2506,18 @@ fn mcts_move(
 <section id="s7">
 <h2><span class="no">7</span>結論與後續方向<span class="side both">雙側</span></h2>
 
-<h3>7.1 小結</h3>
+<h3>7.1 結論摘要</h3>
 <ul>
-  <li><b>遊戲側</b>：Minimax Pro 與 MCTS 家族已全數下沉 C 後端（D51、D65）；在現行優化基準下，MCTS / RAVE / GRAVE 實測統計持平（D21）。</li>
-  <li><b>深度學習側（歷史 → D75 突破）</b>：舊配方 6000 局對等預算 MCTS 僅 23.3%（6W/2D/22L）；修復 macro-major D4、遮罩先驗/KL、真 <span class="kbd">AdamW</span>、未銳化策略目標與 Stage-1 尖銳度後（D75），純網路 <span class="kbd">s1v4</span>（累計 15,000 局、<span class="kbd">sims=1600</span>）達 <b>RAW 100.0%</b>（40W/0D/0L）、<b>200v200 93.8%</b>（36W/3D/1L）、<b>800v800 70.0%</b>（18W/6D/6L）、<b>1600v1600 63.3%</b>（15W/8D/7L），且證實早期低緩衝 <span class="kbd">terminal ±1</span> Stage-2（<span class="kbd">s2v3</span>）會造成 <span class="kbd">tanh</span> 飽和崩跌。</li>
-  <li><b>v2.0 補記（Stage-2 <span class="kbd">v2c</span> 自對弈突破，2026-12-25）</b>：從 <span class="kbd">s1v4</span> 改以<b>高搜索（<span class="kbd">sims=1600</span>）＋大緩衝（<span class="kbd">replay_cap=60k→100k</span>）＋低微調學習率（<span class="kbd">lr=1e-4→1.6e-5</span>）＋單步更新（<span class="kbd">steps_per_game=1</span>）</b>在 Colab L4 原生 Vulkan <span class="kbd">wave32</span> CoopMat 上完成累計 13,000 局 Stage-2 <span class="kbd">terminal</span> 自對弈後，成功打破早期 <span class="kbd">s2v3</span> 的過擬合與飽和崩跌。隨 v2.0.0 發布之 <span class="kbd">v2c</span> 權重（SHA-256 <span class="kbd">242f3f33…</span>）在同開局對照實測達：對 Plain MCTS @ 800（100 局）<b>94.5%</b>（92W/5D/3L）、對 C MCTS（Heuristic）800v800 <b>92.5%</b>（36W/2D/2L）與 1600v1600 <b>81.2%</b>（31W/3D/6L）、對古典最強 <span class="kbd">MCTS+GRAVE</span> 1600v1600 <b>78.8%</b>（27W/9D/4L），直接內戰 800v800 勝 <span class="kbd">s1v4</span> <b>61.2%</b>（20W/9D/11L）。</li>
-  <li><b>工程整合</b>：256 寬固定批次、單一 <span class="kbd">.safetensors</span> 權重（D74）、免 <span class="kbd">torch</span> Rust 推論（D72）、跨語言配方契約測試與 <span class="kbd">worker.rs</span> atomic <span class="kbd">Release</span>/<span class="kbd">Acquire</span> 競態修復（<span class="kbd">912b8d0</span>），讓訓練、測試與 CI 跨平台全綠。</li>
+  <li><b>遊戲側</b>：Minimax Pro 與 MCTS 家族已全數下沉 C 後端（D51、D65，v2.0 另增 MCTS+Hybrid、UBFM、Descent 與 MCPS，D104）；在現行優化基準下，MCTS / RAVE / GRAVE 實測統計持平（D21）。</li>
+  <li><b>深度學習側（歷史 → D75 突破）</b>：舊配方 6000 局對等預算 MCTS 僅 23.3%（6W/2D/22L，n = 30，±9%）；修復 macro-major D4、遮罩先驗/KL、真 <span class="kbd">AdamW</span>、未銳化策略目標與 Stage-1 尖銳度後（D75），純網路 <span class="kbd">s1v4</span>（累計 15,000 局、<span class="kbd">sims=1600</span>）達 <b>RAW 100.0%</b>（40W/0D/0L，n = 40）、<b>200v200 93.8%</b>（36W/3D/1L，n = 40）、<b>800v800 70.0%</b>（18W/6D/6L，n = 30）、<b>1600v1600 63.3%</b>（15W/8D/7L，n = 30），且證實早期低緩衝 <span class="kbd">terminal ±1</span> Stage-2（<span class="kbd">s2v3</span>）會造成 <span class="kbd">tanh</span> 飽和退化。</li>
+  <li><b>v2.0 Stage-2 <span class="kbd">v2c</span> 自對弈突破（2026-12-25）</b>：從 <span class="kbd">s1v4</span> 改以<b>高搜索（<span class="kbd">sims=1600</span>）＋大緩衝（<span class="kbd">replay_cap=60k→100k</span>）＋低微調學習率（<span class="kbd">lr=1e-4→1.6e-5</span>）＋單步更新（<span class="kbd">steps_per_game=1</span>）</b>在 Colab L4 原生 Vulkan <span class="kbd">wave32</span> CoopMat 上完成累計 13,000 局 Stage-2 <span class="kbd">terminal</span> 自對弈後，成功克服早期 <span class="kbd">s2v3</span> 的過擬合與飽和退化。隨 v2.0.0 發布之 <span class="kbd">v2c</span> 權重（SHA-256 <span class="kbd">242f3f33…</span>）在配對開局對照實測達：對 Plain MCTS @ 800（n = 100，±5%）<b>94.5%</b>（92W/5D/3L）、對 C MCTS（Heuristic）800v800（n = 40，±8%）<b>92.5%</b>（36W/2D/2L）與 1600v1600（n = 40，±8%）<b>81.2%</b>（31W/3D/6L）、對古典最強 <span class="kbd">MCTS+GRAVE</span> 1600v1600（n = 40，±8%）<b>78.8%</b>（27W/9D/4L），內戰 800v800 勝 <span class="kbd">s1v4</span>（n = 40，±8%）<b>61.2%</b>（20W/9D/11L）。</li>
+  <li><b>工程整合</b>：256 寬固定批次、單一 <span class="kbd">.safetensors</span> 權重（D74）、免 <span class="kbd">torch</span> Rust/Vulkan 推論（D72、D76–D79、D106）、跨語言配方契約測試與 <span class="kbd">worker.rs</span> atomic <span class="kbd">Release</span>/<span class="kbd">Acquire</span> 競態修復（<span class="kbd">912b8d0</span>），確保訓練、推論與 CI 跨平台穩定一致。</li>
 </ul>
 
 <h3>7.2 後續方向</h3>
 <ul>
-  <li><b>Round 2 訓練與混合價值目標</b>：由於 <span class="kbd">s1v4</span> 在 15,000 局尚未出現平台期，後續可測試混合目標（如 <span class="kbd">0.7 * root_mean + 0.3 * terminal</span>）搭配 Stage-1 replay carry-over，或延長 <span class="kbd">sims=1600/3200</span> 蒸餾，並補齊對 Minimax Pro／GRAVE 的標準化多預算對戰矩陣。</li>
-  <li><b>原生推論管線（<span class="kbd">docs/PROPOSAL.md</span>）</b>：Step 0–2 已落地並成為預設後端（D76–D79：載入期折疊 Conv+BatchNorm、單一 CommandBuffer、Vulkan <span class="kbd">ash</span> / CoopMat 卷積，<span class="kbd">sba_selfplay</span> 實測 12.5×）；餘項為 CPU SIMD 推論線與殘餘優化。</li>
+  <li><b>Round 2 訓練與混合價值目標</b>：後續可測試混合目標（如 <span class="kbd">0.7 * root_mean + 0.3 * terminal</span>）或延長 <span class="kbd">sims=1600/3200</span> Stage-2 自對弈，並補齊對 Minimax Pro／MCTS+Hybrid／MCPS 的多預算標準化對戰矩陣。</li>
+  <li><b>原生推論管線（詳見 <span class="kbd">docs/Vulkan_Technical_Report.html</span>）</b>：Step 0–2 已落地並成為預設後端（D76–D79、D106：載入期折疊 Conv+BatchNorm、單一 CommandBuffer、Vulkan <span class="kbd">ash</span> / CoopMat 卷積與持久化 pipeline cache，<span class="kbd">sba_selfplay</span> 實測 12.5×）；餘項為 CPU SIMD 推論線與跨平台驅動相容性驗證。</li>
   <li><b>低預算搜尋與訓練容錯</b>：評估 Gumbel AlphaZero[17]（可比預算 \(T \ge 162\)）、MuZero[14] / LightZero[15] 及等參數架構對照；為多進程 worker 補齊中斷後自動續訓，並評估微觀殘局（空格 ≤ 2）直查 <span class="kbd">build_micro_tablebase()</span> 與 158 萬參數網路 CPU 量化／剪枝。</li>
 </ul>
 </section>
@@ -2250,7 +2614,7 @@ fn mcts_move(
     <tr><td>Rollout 消融</td><td>w=0：70–76%（400/800 局）；w=0.5：97.5%（400 局）</td><td>訓練日誌 / 本機實測</td></tr>
     <tr><td>並行擴展</td><td>1.00× / 1.50× / 2.43× / 2.96×（串行 3.17 s/局）</td><td>本機實測</td></tr>
     <tr><td>6000 局牆鐘</td><td>7.1 小時（串行）→ 62 分鐘（8 workers）</td><td>訓練日誌 / 本機實測</td></tr>
-    <tr><td>GPU 診斷</td><td>conv kernel 啟動 ≈ 640 µs（佔自對弈 60%）；逐葉子同步 160 次/搜尋；8 執行緒慢 34%</td><td>本機實測（ROCm 環境，docs/rocm-wsl2.md）</td></tr>
+    <tr><td>GPU 診斷</td><td>conv kernel 啟動 ≈ 640 µs（佔自對弈 60%）；逐葉子同步 160 次/搜尋；8 執行緒慢 34%</td><td>本機實測（歷史 ROCm 環境；Vulkan 剖析見 <span class="kbd">docs/Vulkan_Technical_Report.html</span>）</td></tr>
     <tr><td>低訪問預算的樹規模</td><td>被訪問節點數：32 sims → 33／深度 1；128 → 129／2；800 → 801／3（樹總節點數 82，根節點首次訪問即全展開 81 子節點）</td><td>設計文件 v1.1 §17.1（走訪整棵樹，seed 3）</td></tr>
     <tr><td>低預算先導對局（10 局／項、seed 99）</td><td>MCTS 對 RAVE／GRAVE：32 sims 70.0%／75.0%；64 sims 70.0%／65.0%；128 sims 35.0%／50.0%</td><td>設計文件 v1.1 §17.2（<span class="kbd">SBA.py --bench</span>）</td></tr>
     <tr><td>Transformer 參數量（閉式解）</td><td>\(d=128\)、\(L=4\) → 550,018；5 組設定與程式實測全數相符</td><td>設計文件 v1.1 §6.4</td></tr>
@@ -2275,8 +2639,8 @@ fn mcts_move(
   <li><b>BATCH_SIZE 演進</b>：D13 記錄 16、D17 固定 256；現行程式碼為 256。</li>
   <li><b>損失曲線與勝率圖基準</b>：圖 1 中 800 局（3.37→1.29）僅起訖端點以虛線示意，6000 局已改繪表 6 全部 12 個檢查點（呈現 3500 局 3.087 震盪）；圖 1–4 為 2026-08 舊配方歷史量測，圖 5–6 為 D75 修復後同量規（<span class="kbd">open=2, seed=2026</span>）之單次完整 run。</li>
   <li><b>加速比與牆鐘不互推</b>：「3.17 s/局 → 2.96×」與「7.1 h → 62 min」屬不同時期量測，不可直接相乘比較。</li>
-  <li><b>硬體與樣本誤差棒</b>：本機量測於 Windows 原生 ROCm（RX 7900 XTX，WSL2 僅作備案見 <span class="kbd">docs/rocm-wsl2.md</span>）；D75 大規模戰役於 Google Colab Pro L4 GPU（CUDA 13.0，12 vCPU）執行。所有對戰分數保守誤差上界為 \(n=40\Rightarrow\pm 8\%\)、\(n=30\Rightarrow\pm 9\%\)。</li>
-  <li><b>程式碼區塊逐字對齊</b>：v1.7 程式碼區塊已全數同步並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對。</li>
+  <li><b>硬體與樣本誤差棒</b>：本機量測於 Windows 原生 ROCm（RX 7900 XTX）；D75 與 v2.0 大規模戰役於 Google Colab Pro L4 GPU（CUDA 13.0 / Vulkan，12 vCPU）執行。所有對戰分數保守誤差上界為 \(n=100\Rightarrow\pm 5\%\)、\(n=50\Rightarrow\pm 7\%\)、\(n=40\Rightarrow\pm 8\%\)、\(n=30\Rightarrow\pm 9\%\)。</li>
+  <li><b>程式碼區塊逐字對齊</b>：程式碼區塊已全數同步並通過 <span class="kbd">docs/static-build/check-report-blocks.py</span> 逐字核對。</li>
 </ol>
 
 <h3 id="a4">A.4 參考文獻</h3>
@@ -2302,7 +2666,7 @@ fn mcts_move(
     <tr><td>13</td><td>Loshchilov, I., Hutter, F. “Decoupled Weight Decay Regularization.” <i>ICLR 2019</i>. <a href="https://arxiv.org/abs/1711.05101">arXiv:1711.05101</a></td><td>AdamW 與權重衰減：§1.2、§6.1、A.1（D22）</td></tr>
     <tr><td>14</td><td>Schrittwieser, J., et al. “Mastering Atari, Go, chess and shogi by planning with a learned model.” <i>Nature</i> 588(7839):604–609, 2020. <a href="https://doi.org/10.1038/s41586-020-03051-4">doi:10.1038/s41586-020-03051-4</a></td><td>MuZero（未來方向）：§7.2</td></tr>
     <tr><td>15</td><td>Niu, Y., et al. “LightZero: A Unified Benchmark for Monte Carlo Tree Search in General Sequential Decision Scenarios.” <i>NeurIPS 2023</i> (Spotlight). <a href="https://arxiv.org/abs/2310.08348">arXiv:2310.08348</a></td><td>LightZero 基準（未來方向）：§7.2</td></tr>
-    <tr><td>16</td><td>本專案內部工程文件：<span class="kbd">docs/decisions.md</span>（D1–D106 決策紀錄）、<span class="kbd">docs/benchmarks.md</span>（全引擎基準）</td><td>專案決策與基準規格：§1.1、§6.0、§6.5、A.1</td></tr>
+    <tr><td>16</td><td>本專案內部工程文件：<span class="kbd">docs/decisions.md</span>（D1–D106 決策紀錄）、<span class="kbd">docs/benchmarks.md</span>（全引擎基準）、<span class="kbd">docs/Vulkan_Technical_Report.html</span>（原生 Vulkan 後端報告）</td><td>專案決策、基準與 GPU 管線：§1.1、§6.0、§6.3、§6.5、§7.2、A.1</td></tr>
     <tr><td>17</td><td>Danihelka, J., et al. “Policy improvement by planning with Gumbel.” <i>ICLR 2022</i>. <a href="https://openreview.net/forum?id=bERaNdoegnO">OpenReview</a></td><td>Gumbel AlphaZero 與低預算 policy improvement：§7.2</td></tr>
     <tr><td>18</td><td>Shannon, C. E. “Programming a Computer for Playing Chess.” <i>Philosophical Magazine</i> 41(314):256–275, 1950. <a href="https://doi.org/10.1080/14786445008521796">doi:10.1080/14786445008521796</a></td><td>Minimax 博弈樹搜尋起源：§3.2、A.1（D101）</td></tr>
     <tr><td>19</td><td>Winands, M. H. M., Björnsson, Y., Saito, J.-T. “Monte-Carlo Tree Search Solver.” <i>Computers and Games (CG 2008)</i>, LNCS 5131:25–36, 2008. <a href="https://doi.org/10.1007/978-3-540-87608-3_3">doi:10.1007/978-3-540-87608-3_3</a></td><td>MCTS-Solver 精確勝負證明：A.1（D104）</td></tr>
@@ -2381,13 +2745,13 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 10 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
     <tr><td>v1.6</td><td>2026-12-20</td><td>對齊 <span class="kbd">dev</span> <span class="kbd">912b8d0</span> / D70–D75：更新 §1、§2.6、§4.2、§4.3.2、§4.5、§5.1、§6.0–6.4、§7、A.1–A.3；新增表 7–8 與圖 5–6（完整 <span class="kbd">s1v2</span>→<span class="kbd">s1v3</span>→<span class="kbd">s2v3</span>→<span class="kbd">s2v3_rm</span>→<span class="kbd">s1v4</span> 消融與 10-bin 收斂曲線、RX 7900 XTX vs Colab L4 剖析）</td></tr>
     <tr><td>v1.7</td><td>2026-12-21</td><td>同步程式碼區塊、行內行號與退役<b>現況</b>註記至 <span class="kbd">dev</span> <span class="kbd">795fe14</span>（D94/D97）：§2.4–§2.6、§3.1–§3.8、§4.1–§4.3、§5.1–§5.4、§7.2、A.1–A.3；表 10 補列 D76–D97；正文歷史敘述與量測數據保留 v1.6 基準</td></tr>
-    <tr><td>v1.8</td><td>2026-12-26</td><td>新增 §6.5、雙面板向量圖 7–8（<span class="kbd">v2/v2b/v2c</span> 消融對照與 <span class="kbd">v2c</span> MA200＋<span class="kbd">loss_v/loss_p</span> 比值）與 §7.1 補記；表 10 延伸至 D106、表 12 擴充至 22 筆文獻（補齊 Shannon 1950、MCTS-Solver、Implicit Minimax、Descent/UBFM、MCPS）</td></tr>
+    <tr><td>v1.8</td><td>2026-12-26</td><td>新增 §6.5、雙面板向量圖 7–8（<span class="kbd">v2/v2b/v2c</span> 消融對照與 <span class="kbd">v2c</span> MA200＋<span class="kbd">loss_v/loss_p</span> 比值）與 §7.1 總結；統一圖 1–6 為內嵌向量 SVG 並移除 Chart.js 依賴；表 10 延伸至 D106、表 12 擴充至 22 筆文獻；全面調整學術語氣、補齊樣本數與誤差上界並釐清與 <span class="kbd">Vulkan_Technical_Report.html</span> 之交叉引用</td></tr>
   </tbody>
 </table>
 </section>
 
 <footer>
-  本報告 v1.7：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/、src/sba-engine/、src/sba-game/ 與 src/sba-core/，dev 795fe14 現況；正文敘述沿 v1.6 / dev 912b8d0 基準）與 docs/decisions.md（D1–D97）、docs/rocm-wsl2.md 撰寫；
+  本報告 v1.8：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/、src/sba-engine/、src/sba-game/ 與 src/sba-core/，對應 v2.0.0）與 docs/decisions.md（D1–D106）撰寫，Vulkan 計算管線細節另見 docs/Vulkan_Technical_Report.html；
   所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later；內嵌元件保留各自授權：Noto Sans TC © 2014–2021 Adobe（SIL OFL 1.1，見 docs/assets/fonts/OFL.txt）、highlight.js 主題（BSD-3-Clause）與 MathJax 3（Apache-2.0）。
 </footer>
 
@@ -2395,188 +2759,7 @@ python docs/static-build/check-report-blocks.py
 
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script>hljs.highlightAll();</script>
-<script>
-Chart.defaults.font.family = '"Noto Sans TC","Microsoft JhengHei","Segoe UI",sans-serif';
-Chart.defaults.color = '#8b8f96';
-Chart.defaults.borderColor = 'rgba(139, 143, 150, 0.22)';
-
-new Chart(document.getElementById('chartLoss'), {
-  type: 'line',
-  data: {
-    labels: [0, 200, 400, 600, 800, 1200, 1600, 2000, 2400, 2800, 3200, 3600, 4000, 4400, 4800, 5200, 5600, 6000],
-    datasets: [
-      {
-        label: '800 局訓練 (3.37 → 1.29)',
-        data: [{x: 0, y: 3.37}, {x: 800, y: 1.29}],
-        borderColor: '#60a5fa',
-        backgroundColor: '#60a5fa',
-        pointRadius: 4,
-        borderDash: [7, 5],
-        tension: 0,
-        spanGaps: true
-      },
-      {
-        label: '6000 局訓練 (表 6 逐點)',
-        data: [
-          {x: 500, y: 2.846}, {x: 1000, y: 2.461}, {x: 1500, y: 2.093},
-          {x: 2000, y: 2.724}, {x: 2500, y: 2.533}, {x: 3000, y: 2.392},
-          {x: 3500, y: 3.087}, {x: 4000, y: 2.164}, {x: 4500, y: 1.918},
-          {x: 5000, y: 1.132}, {x: 5500, y: 0.627}, {x: 6000, y: 0.094}
-        ],
-        borderColor: '#14b8a6',
-        backgroundColor: '#14b8a6',
-        pointRadius: 3.5,
-        tension: 0,
-        spanGaps: true
-      }
-    ]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      x: { type: 'linear', title: { display: true, text: '自對弈局數' }, min: 0 },
-      y: { title: { display: true, text: '總損失 (Lp + Lv)' }, min: 0 }
-    },
-    plugins: { legend: { position: 'bottom' } }
-  }
-});
-
-new Chart(document.getElementById('chartEval'), {
-  type: 'line',
-  data: {
-    labels: ['400 局', '800 局', '6000 局'],
-    datasets: [{
-      label: '對隨機勝率 %（含 rollout, w=0.5）',
-      data: [97.5, 90, 96.3],
-      borderColor: '#14b8a6',
-      backgroundColor: '#14b8a6',
-      pointRadius: 5,
-      borderDash: [7, 5],
-      tension: 0.15
-    }]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      y: { min: 60, max: 100, title: { display: true, text: '勝率 %' } }
-    },
-    plugins: { legend: { position: 'bottom' } }
-  }
-});
-
-new Chart(document.getElementById('chartRollout'), {
-  type: 'bar',
-  data: {
-    labels: ['純網路 w=0（400 局）', '純網路 w=0（800 局）', '含 rollout w=0.5（400 局）'],
-    datasets: [{
-      label: '對隨機勝率 %',
-      data: [76, 76, 97.5],
-      backgroundColor: ['#64748b', '#64748b', '#14b8a6'],
-      borderRadius: 2
-    }]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      y: { min: 0, max: 100, title: { display: true, text: '勝率 %' } }
-    },
-    plugins: { legend: { display: false } }
-  }
-});
-
-new Chart(document.getElementById('chartSpeed'), {
-  type: 'bar',
-  data: {
-    labels: ['1 worker（串行）', '2 workers', '4 workers', '8 workers'],
-    datasets: [{
-      label: '加速比 ×',
-      data: [1.00, 1.50, 2.43, 2.96],
-      backgroundColor: ['#64748b', '#60a5fa', '#2dd4bf', '#14b8a6'],
-      borderRadius: 2
-    }]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      y: { min: 0, title: { display: true, text: '加速比（對串行）' } }
-    },
-    plugins: { legend: { display: false } }
-  }
-});
-
-new Chart(document.getElementById('chartPostFixEval'), {
-  type: 'line',
-  data: {
-    datasets: [
-      {
-        label: 's1v3 (sims=800)',
-        data: [{x: 1000, y: 22.5}, {x: 2000, y: 35.0}, {x: 3000, y: 40.0}, {x: 4000, y: 70.0}, {x: 5000, y: 75.0}],
-        borderColor: '#60a5fa',
-        backgroundColor: '#60a5fa',
-        pointRadius: 4,
-        tension: 0.1
-      },
-      {
-        label: 's1v4 (sims=1600, 接續 s1v3)',
-        data: [{x: 7000, y: 72.5}, {x: 9000, y: 73.8}, {x: 11000, y: 88.8}, {x: 13000, y: 82.5}, {x: 15000, y: 93.8}],
-        borderColor: '#14b8a6',
-        backgroundColor: '#14b8a6',
-        pointRadius: 5,
-        tension: 0.1
-      }
-    ]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      x: { type: 'linear', title: { display: true, text: '累計自對弈局數' }, min: 0, max: 16000 },
-      y: { min: 0, max: 100, title: { display: true, text: '200v200 得分率 %' } }
-    },
-    plugins: { legend: { position: 'bottom' } }
-  }
-});
-
-new Chart(document.getElementById('chartPostFixLoss'), {
-  type: 'line',
-  data: {
-    labels: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
-    datasets: [
-      {
-        label: 's1v3 (5k, sims=800)',
-        data: [0.2677, 0.2476, 0.2346, 0.2286, 0.2191, 0.2153, 0.2119, 0.2064, 0.2043, 0.2019],
-        borderColor: '#60a5fa',
-        backgroundColor: '#60a5fa',
-        pointRadius: 3,
-        tension: 0.1
-      },
-      {
-        label: 's1v4 (+10k, sims=1600)',
-        data: [0.2093, 0.2059, 0.2010, 0.1940, 0.1907, 0.1855, 0.1807, 0.1783, 0.1763, 0.1751],
-        borderColor: '#14b8a6',
-        backgroundColor: '#14b8a6',
-        pointRadius: 3,
-        tension: 0.1
-      }
-    ]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      x: { title: { display: true, text: '分段區間（10-bin 等分）' } },
-      y: { min: 0.15, max: 0.28, title: { display: true, text: '平均總損失 (Lp + Lv)' } }
-    },
-    plugins: { legend: { position: 'bottom' } }
-  }
-});
-</script>
 </body>
 </html>
