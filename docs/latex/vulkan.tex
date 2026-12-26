@@ -120,6 +120,8 @@ Table~\ref{tab:rx7900} and Figure~\ref{fig:latency} trace six backend generation
     \textbf{Native Vulkan + Kernel Fusion (Phase A)} & \textbf{1.63\,ms} ($1.51$ min) & \textbf{37.7} ($40.7$ peak) & \textbf{21.7$\times$} & \textbf{4.67\,s} ($139.0\,\text{pos/s}$) & \textbf{22.8$\times$} \\
     \bottomrule
   \end{tabular}}
+  \vspace{0.35em}
+  \par\raggedright\footnotesize\textit{Note:} Self-play wall time is omitted for \code{burn 0.21.0} (rejected in D74 after its $27.6\%$ batch-256 regression) and for PyTorch ROCm (local Python training stack, excluded from the zero-Python native \code{sba\_selfplay} benchmark).
 \end{table}
 
 \begin{figure}[t]
