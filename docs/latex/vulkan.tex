@@ -20,6 +20,8 @@
 \definecolor{citegreen}{HTML}{0F766E}
 \definecolor{codebg}{HTML}{F8FAFC}
 \definecolor{codeborder}{HTML}{CBD5E1}
+\definecolor{kwcolor}{HTML}{1D4ED8}
+\definecolor{cmcolor}{HTML}{64748B}
 
 \hypersetup{
   colorlinks=true,
@@ -30,8 +32,18 @@
   pdfauthor={TofuShawn}
 }
 
+\lstdefinelanguage{Rust}{
+  keywords={fn, let, mut, struct, impl, match, if, else, return, unsafe, as, pub, use, true, false, Some, None, Ok, Err},
+  sensitive=true,
+  morecomment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]"
+}
+
 \lstset{
-  basicstyle=\ttfamily\small,
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{kwcolor}\bfseries,
+  commentstyle=\color{cmcolor}\itshape,
   backgroundcolor=\color{codebg},
   frame=single,
   rulecolor=\color{codeborder},
@@ -60,22 +72,27 @@
 
 % ── Abstract ──────────────────────────────────────────────────────────────
 \begin{abstract}
-Deploying neural-guided Monte Carlo Tree Search (AlphaZero) in desktop applications and self-play loops often suffers from heavy framework dependencies (PyTorch/CUDA/ROCm) or severe SIMT underutilization in portable GPU runtimes. This report presents the architecture, kernel design, and cross-vendor benchmarks of SBA's native Vulkan compute backend (\path{src/sba-core/src/vulkan.rs}), built directly on \code{ash 0.38} with compile-time embedded SPIR-V compute shaders and zero runtime dependencies beyond the operating system Vulkan loader. Targeting the Ultimate Tic-Tac-Toe residual network \code{AZNet(9, 128, 5)} ($1.58\text{M}$ parameters, $240.15\,\text{MFLOPs}$/board), the engine combines four key mechanisms: (1)~static Conv+BatchNorm folding at weight load with all 16 dispatches recorded into a single \code{VkCommandBuffer}; (2)~three-way adaptive $3\times 3$ convolution routing across 9-tap Split-K ($N \le 16$), cross-vendor FP16 \nolinkurl{VK_KHR_cooperative_matrix} (\code{wave64} on AMD RDNA3 and \code{wave32} on NVIDIA/Intel/Apple, $N > 16$), and tiled FP32 fallbacks; (3)~asymmetric host-device memory routing splitting write-only ReBAR (\code{direct\_in}) from strictly \code{HOST\_CACHED} readback (\code{direct\_out}) to eliminate 10--$50\times$ uncached PCIe BAR read stalls; and (4)~Phase~A kernel fusion with persistent \code{vk::PipelineCache} and per-dispatch GPU timestamp profiling. On an AMD Radeon RX 7900 XTX, batch-256 latency drops from $35.38\,\text{ms}$ (\code{burn/wgpu}) to $2.05\,\text{ms}$ (Step~2 CoopMat) and \textbf{1.63\,ms} ($1.51\,\text{ms}$ min, $37.7\,\text{TFLOP/s}$, $21.7\times$ faster than \code{wgpu} and $2.3\times$ faster than local PyTorch ROCm at $3.76\,\text{ms}$), accelerating 16-game $\times$ 800-sim self-play by \textbf{22.8$\times$} ($106.31\,\text{s} \to 4.67\,\text{s}$). On a cloud NVIDIA L4 (\code{wave32}), single-position latency reaches \textbf{0.182\,ms} ($13.3\times$ faster than PyTorch CUDA FP16) and batch-256 reaches $1.72\,\text{ms}$ min, with $200/200$ top-1 move parity ($\text{KL} = 0.0000$).
+Deploying neural-guided Monte Carlo Tree Search (AlphaZero) in desktop applications and self-play loops often suffers from heavy framework dependencies (PyTorch/CUDA/ROCm) or severe SIMT underutilization in portable GPU runtimes. This report presents the architecture, kernel design, and cross-vendor benchmarks of SBA's native Vulkan compute backend (\path{src/sba-core/src/vulkan.rs}, $\approx 3{,}000$ lines), built directly on \code{ash 0.38} with compile-time embedded SPIR-V compute shaders and zero runtime dependencies beyond the operating system Vulkan loader. Targeting the Ultimate Tic-Tac-Toe dual-head residual network \code{AZNet(9, 128, 5)} ($1.58\text{M}$ parameters, $240.15\,\text{MFLOPs}$/board), the engine integrates five core mechanisms: (1)~static Conv+BatchNorm folding at weight load with all dispatches recorded into a single \code{VkCommandBuffer}; (2)~three-way adaptive $3\times 3$ convolution routing across 9-tap Split-K ($N \le 16$), cross-vendor FP16 \nolinkurl{VK_KHR_cooperative_matrix} (\code{wave64} on AMD RDNA3 and \code{wave32} on NVIDIA/Intel/Apple, $N > 16$), and tiled FP32 fallbacks; (3)~Phase~A kernel fusion (fused FP16 input-packing/stem and fused dual-head $1\times 1$ projections) paired with double-buffered asynchronous submission (\code{PipeSlot}); (4)~asymmetric host-device memory routing splitting write-only ReBAR (\code{direct\_in}) from strictly \code{HOST\_CACHED} readback (\code{direct\_out}) to eliminate 10--$50\times$ uncached PCIe BAR read stalls; and (5)~persistent \code{vk::PipelineCache}, RAII resource guards, and per-dispatch GPU timestamp profiling. On an AMD Radeon RX 7900 XTX, batch-256 latency drops from $35.38\,\text{ms}$ (\code{burn/wgpu}) to $2.05\,\text{ms}$ (Step~2 CoopMat) and \textbf{1.63\,ms} ($1.51\,\text{ms}$ min, $37.7\,\text{TFLOP/s}$, $21.7\times$ faster than \code{wgpu} and $2.3\times$ faster than local PyTorch ROCm at $3.76\,\text{ms}$), accelerating 16-game $\times$ 800-sim self-play by \textbf{22.8$\times$} ($106.31\,\text{s} \to 4.67\,\text{s}$). On a cloud NVIDIA L4 (\code{wave32}), single-position latency reaches \textbf{0.182\,ms} ($13.3\times$ faster than PyTorch CUDA FP16) and batch-256 reaches $1.72\,\text{ms}$ min, with $200/200$ top-1 move parity ($\text{KL} = 0.0000$).
 \end{abstract}
 
-\noindent\textbf{Keywords:} Vulkan Compute, Cooperative Matrix, SPIR-V, AlphaZero Inference, ReBAR Memory Routing, Kernel Fusion.
+\noindent\textbf{Keywords:} Vulkan Compute, Cooperative Matrix, SPIR-V, Kernel Fusion, ReBAR Memory Routing, AlphaZero Inference.
 
 \section{Introduction}
 \label{sec:intro}
 
 AlphaZero-style game engines~\cite{silver2017mastering,silver2018general} pair Monte Carlo Tree Search with a dual-head convolutional residual network (ResNet)~\cite{he2016deep} whose policy and value heads are evaluated at high frequency across variable batch sizes: single-position prior evaluation ($N = 1$), interactive analysis ($N \le 16$), and leaf-parallel batched MCTS or multi-game self-play ($N \in [64, 256]$). On a $1.58\text{M}$-parameter network such as SBA's Ultimate Tic-Tac-Toe backbone \code{AZNet(9, 128, 5)} ($240.15\,\text{MFLOPs}$/position, $61.48\,\text{GFLOPs}$ at $N=256$), end-to-end latency is routinely dominated by framework launch overhead, host-device synchronization, and poor matrix-unit utilization rather than raw GPU peak throughput.
 
-Following the Rust-first core consolidation (D55), SBA initially evaluated the portable Rust deep-learning stack \code{burn/wgpu}. Three controlled profiling rounds (D57, D64, D74) revealed structural bottlenecks: \code{cubecl-linalg} failed to engage cooperative matrix instructions whenever $K \bmod 32 \neq 0 \land N \bmod 64 = 0$, capping Radeon RX 7900 XTX utilization near $1.74\,\text{TFLOP/s}$ ($35.38\,\text{ms}$ for batch-256), while upgrading from \code{burn 0.16.1} to \code{0.21.0} regressed latency by $27.6\%$ ($43.38\,\text{ms}$). Because the network topology is fixed ($9\times 9$ spatial grid, 5 residual blocks), writing a purpose-built Vulkan 1.3~\cite{khronos2024vulkan} compute backend in Rust via \code{ash 0.38}~\cite{ash2024rust} with compile-time embedded SPIR-V~\cite{khronos2024spirv} shaders proved both faster than PyTorch~\cite{paszke2019pytorch} and dramatically lighter to distribute.\footnote{Search algorithms, training recipe ablations, and playing-strength benchmarks are documented in the companion paper \path{docs/latex/main.tex} and \path{docs/AlphaZero_UTTT_Technical_Report.html} (v1.8).}
+Following the Rust-first core consolidation (D55), SBA initially evaluated the portable Rust deep-learning stack \code{burn}~\cite{tracel2024burn} over \code{wgpu}~\cite{wgpu2024rust} to ship inference without bundling PyTorch~\cite{paszke2019pytorch}. Three controlled profiling rounds (D57, D64, D74) exposed two structural ceilings:
+\begin{itemize}
+  \item \textbf{SIMT saturation ceiling (D64)}: \code{cubecl-linalg} failed its boundary check whenever $K \bmod 32 \neq 0 \land N \bmod 64 = 0$, leaving hardware cooperative matrix (\code{cmma}) paths unengaged. On a Radeon RX 7900 XTX, sustained throughput plateaued near $0.72$--$1.74\,\text{TFLOP/s}$ ($\approx 1$--$3\%$ of peak), pinning batch-256 latency at $34.01$--$35.38\,\text{ms}$.
+  \item \textbf{Upstream version regression (D74)}: Upgrading from \code{burn 0.16.1} to \code{0.21.0} regressed batch-256 latency by $27.6\%$ ($34.01 \to 43.38\,\text{ms}$) and 800-simulation MCTS search by $25.1\%$ ($115.99 \to 145.16\,\text{ms}$), forcing a rollback.
+\end{itemize}
+Because the target topology is fixed ($9\times 9$ spatial grid, 5 residual blocks), implementing a purpose-built Vulkan 1.3~\cite{khronos2024vulkan} compute backend in Rust via \code{ash 0.38}~\cite{ash2024rust} with compile-time embedded SPIR-V~\cite{khronos2024spirv} shaders proved both faster than PyTorch and dramatically lighter to distribute.\footnote{Search algorithms, training recipe ablations, and playing-strength benchmarks are documented in the companion paper \path{docs/latex/main.tex} and \path{docs/AlphaZero_UTTT_Technical_Report.html} (v1.8).}
 
 \section{Backend Evolution and Cross-Vendor Benchmarks}
 \label{sec:bench}
 
-Table~\ref{tab:rx7900} and Figure~\ref{fig:latency} trace six backend generations on an AMD Radeon RX 7900 XTX (RDNA3, \code{wave64}) for \code{AZNet(9, 128, 5)}. Native Vulkan Step~1 (FP32 LDS tiling, D76) immediately cut batch-256 latency by $7.5\times$ ($35.38 \to 4.72\,\text{ms}$). Step~2 (FP16 \code{VK\_KHR\_cooperative\_matrix}~\cite{khronos2024coopmat}, D79) reduced latency to $2.05\,\text{ms}$, surpassing local PyTorch ROCm ($3.76\,\text{ms}$) without any ROCm or Python runtime. Phase~A kernel fusion further compressed batch-256 to \textbf{1.63\,ms} ($1.51\,\text{ms}$ min, $37.7\,\text{TFLOP/s}$ sustained / $40.7\,\text{TFLOP/s}$ peak) and accelerated 16-game $\times$ 800-sim self-play by \textbf{22.8$\times$} ($106.31\,\text{s} \to 4.67\,\text{s}$, $139.0\,\text{pos/s}$; scaling to $155.3\,\text{pos/s}$ at 64 games $\times$ 16 threads).
+Table~\ref{tab:rx7900} and Figure~\ref{fig:latency} trace six backend generations on an AMD Radeon RX 7900 XTX (RDNA3, \code{wave64}) for \code{AZNet(9, 128, 5)}. Native Vulkan Step~1 (FP32 LDS tiling, D76) immediately cut batch-256 latency by $7.5\times$ ($35.38 \to 4.72\,\text{ms}$). Step~2 (FP16 \nolinkurl{VK_KHR_cooperative_matrix}~\cite{khronos2024coopmat}, D79) halved latency again to $2.05\,\text{ms}$, outperforming local PyTorch ROCm ($3.76\,\text{ms}$) without any ROCm or Python runtime. Phase~A kernel fusion and double-buffered pipelining further compressed batch-256 to \textbf{1.63\,ms} ($1.51\,\text{ms}$ min, $37.7\,\text{TFLOP/s}$ sustained / $40.7\,\text{TFLOP/s}$ peak) and accelerated 16-game $\times$ 800-sim self-play by \textbf{22.8$\times$} ($106.31\,\text{s} \to 4.67\,\text{s}$, $139.0\,\text{pos/s}$; scaling to $155.3\,\text{pos/s}$ at 64 games $\times$ 16 threads).
 
 \begin{table}[htbp]
   \centering
@@ -127,27 +144,42 @@ Table~\ref{tab:l4} validates cross-vendor portability on a cloud NVIDIA L4 (\cod
 \section{Single-Command-Buffer Pipeline and Static BN Folding}
 \label{sec:pipeline}
 
-Following the dual-head ResNet topology of AlphaZero~\cite{silver2017mastering,he2016deep}, \code{AZNet(9, 128, 5)} consists of a $3\times 3$ stem convolution ($4 \to 128$), 5 residual blocks with identity skip connections (each containing two $3\times 3$ convolutions at 128 channels with Batch Normalization~\cite{ioffe2015batch} and ReLU), and parallel policy ($128\to 8 \to 81$ logits) and value ($128\to 8 \to 64 \to 1 + \tanh$) heads. It consumes $N \times 4 \times 9 \times 9 = N \times 324$ \code{float32} input features and produces $N \times 82$ outputs. To eliminate CPU submission overhead, the entire forward pass is recorded into a \textbf{single \code{VkCommandBuffer}} with lightweight compute-to-compute \code{vkCmdPipelineBarrier} transitions, requiring only one \code{vkQueueSubmit} and one \code{vkWaitForFences} per batch~\cite{khronos2024vulkan}:
+Following the dual-head ResNet topology of AlphaZero~\cite{silver2017mastering,he2016deep}, \code{AZNet(9, 128, 5)} consists of a $3\times 3$ stem convolution ($4 \to 128$), 5 residual blocks with identity skip connections (each containing two $3\times 3$ convolutions at 128 channels with Batch Normalization~\cite{ioffe2015batch} and ReLU), and parallel policy ($128\to 8 \to 81$ logits) and value ($128\to 8 \to 64 \to 1 + \tanh$) heads. Analytic arithmetic cost per board position is pinned in D86 (\path{tests/test_qt_lab.py}) as
+\begin{equation}
+  \text{FLOPs}_{\text{pos}} = 2 \cdot 81 \Big( \underbrace{4\cdot 128 \cdot 9}_{\text{stem}} + \underbrace{10 \cdot 128^2 \cdot 9}_{\text{5 res blocks}} + \underbrace{2 \cdot 128 \cdot 8}_{\text{1}\times\text{1 heads}} \Big) + 2\big(648\cdot 81 + 648\cdot 64 + 64\big) = 240{,}145{,}040,
+  \label{eq:flops}
+\end{equation}
+yielding $61.48\,\text{GFLOPs}$ at $N=256$. Of this total, the 10 backbone $3\times 3$ convolutions account for $99.1\%$ of arithmetic and $\approx 91\%$ of measured GPU wall time on RX 7900 XTX, while the remaining 6 dispatches account for only $8$--$9\%$.
+
+It consumes $N \times 4 \times 9 \times 9 = N \times 324$ \code{float32} input features and produces $N \times 82$ outputs. To eliminate CPU submission overhead, the entire forward pass is recorded into a \textbf{single \code{VkCommandBuffer}} with lightweight compute-to-compute \code{vkCmdPipelineBarrier} transitions, requiring only one \code{vkQueueSubmit} and one \code{vkWaitForFences} per batch~\cite{khronos2024vulkan}:
 \begin{enumerate}
-  \item \textbf{Dispatch 1 (\code{pack\_input.spv})}: Packs $N \times 324$ planar board inputs into GPU-aligned tensor layout.
-  \item \textbf{Dispatch 2 (Stem Conv $3\times 3$ + ReLU)}: Maps $4 \to 128$ channels via \code{conv\_generic.spv}.
+  \item \textbf{Dispatch 1 (\code{pack\_input.spv})}: Packs $N \times 324$ planar board inputs into GPU-aligned tensor layout (fused with Dispatch 2 in Phase~A via \code{conv\_in\_c4\_to\_c128\_f16}).
+  \item \textbf{Dispatch 2 (Stem Conv $3\times 3$ + ReLU)}: Maps $4 \to 128$ channels via \code{conv\_generic.spv} (or fused FP16 stem).
   \item \textbf{Dispatches 3--12 (5 Residual Blocks, 10 Conv $3\times 3$ layers)}: Ping-pong VRAM activation buffers; accounts for $\approx 91\%$ of total GPU compute time.
-  \item \textbf{Dispatches 13--16 (Parallel Policy \& Value Heads)}: Dual $1\times 1$ channel reductions ($128 \to 8$) followed by vectorized \code{pol\_fc} ($648 \to 81$ via 162 \code{vec4} dot products) and fused \code{val\_fc} ($648 \to 64 \to 1 + \tanh$).
+  \item \textbf{Dispatches 13--16 (Parallel Policy \& Value Heads)}: Dual $1\times 1$ channel reductions ($128 \to 8$, fused into a single \code{head\_dual\_c128\_f16} dispatch in Phase~A) followed by vectorized \code{pol\_fc} ($648 \to 81$ via 162 \code{vec4} dot products) and fused \code{val\_fc} ($648 \to 64 \to 1 + \tanh$).
 \end{enumerate}
 
 \paragraph{Four Low-Overhead Engineering Primitives.}
-(i)~\emph{Static Conv+BN Folding}: At \code{.safetensors}~\cite{huggingface2023safetensors} load time (\path{src/sba-core/src/weights.rs}), BatchNorm~\cite{ioffe2015batch} parameters $(\mu, \sigma^2, \gamma, \beta)$ are algebraically absorbed into convolution weights $\tilde{W} = W \cdot \gamma / \sqrt{\sigma^2 + \epsilon}$ and bias $\tilde{b} = (b - \mu)\gamma/\sqrt{\sigma^2 + \epsilon} + \beta$, removing all runtime BN dispatches and memory traffic.
-(ii)~\emph{32-byte Push Constants}: Per-layer tensor dimensions and residual flags pass directly via \code{PUSH\_SIZE = 32} bytes, avoiding uniform buffer updates.
+(i)~\emph{Static Conv+BN Folding}: At \code{.safetensors}~\cite{huggingface2023safetensors} load time (\path{src/sba-core/src/weights.rs}), BatchNorm~\cite{ioffe2015batch} parameters $(\mu, \sigma^2, \gamma, \beta)$ are algebraically absorbed into convolution weights and biases:
+\begin{equation}
+  \tilde{W}_c = \frac{\gamma_c}{\sqrt{\sigma_c^2 + \epsilon}}\, W_c, \qquad
+  \tilde{b}_c = \frac{\gamma_c}{\sqrt{\sigma_c^2 + \epsilon}}\,(b_c - \mu_c) + \beta_c,
+\end{equation}
+removing all runtime BN dispatches and intermediate memory traffic.
+(ii)~\emph{32-byte Push Constants}: Per-layer tensor dimensions and residual flags pass directly via \code{PUSH\_SIZE = 32} bytes, avoiding uniform buffer allocation and synchronization.
 (iii)~\emph{Exact Row Execution}: Unlike PyTorch/MIOpen which pads batches to width 256 to prevent kernel re-benchmarking, Vulkan dispatches exact $N$ rows with zero wasted FLOPs.
-(iv)~\emph{Persistent \code{vk::PipelineCache}} (D98): Compiled pipelines are cached on disk keyed by \code{vendor\_id / device\_id / driver\_version} for instant cold restarts.
+(iv)~\emph{Persistent \code{vk::PipelineCache}} (D98): Compiled pipelines are serialized to disk keyed by \code{vendor\_id / device\_id / driver\_version} for near-instant cold restarts.
 
-\section{Three-Way Adaptive $3\times 3$ Convolution and SPIR-V Kernels}
+\section{Adaptive $3\times 3$ Convolutions, Phase A Fusion, and Pipelining}
 \label{sec:conv}
 
-Because the $9\times 9$ spatial grid has only 81 cells, the implicit GEMM height $M = 81 N$ spans two orders of magnitude: $M = 81$ at $N=1$ versus $M = 20{,}736$ at $N=256$. No single tile size saturates both regimes. SBA therefore dispatches the 10 backbone $C=128$ convolutions across three adaptive paths (Table~\ref{tab:dispatch}, Figure~\ref{fig:dispatch}):
+\subsection{FP32 Bottleneck Diagnosis and Three-Way Dispatch}
+Because the $9\times 9$ spatial grid has only 81 cells, the implicit GEMM height $M = 81 N$ spans two orders of magnitude: $M = 81$ at $N=1$ versus $M = 20{,}736$ at $N=256$. Profiling the Step~1 FP32 shared-memory (LDS) kernel revealed that widening the register tile to $8\times 8$ actually regressed performance due to VGPR pressure, and a pure-FMA diagnostic took $0.226\,\text{ms}$/layer against $0.380\,\text{ms}$ actual---confirming a hard ceiling in LDS bandwidth and FP32 issue rate.
+
+SBA therefore dispatches the 10 backbone $C=128$ convolutions across three adaptive paths (Table~\ref{tab:dispatch}, Figure~\ref{fig:dispatch}):
 \begin{itemize}
   \item \textbf{Priority 1 --- Split-K ($N \le 16$)}: Unrolls the 9 spatial filter taps across parallel workgroups, expanding $N=1$ occupancy from 12 to 108 workgroups ($9\times$) and reducing single-board priors to $0.18$--$0.45\,\text{ms}$, followed by a fused reduction/bias/residual/ReLU pass.
-  \item \textbf{Priority 2 --- FP16 Cooperative Matrix ($N > 16$)}: Invokes \nolinkurl{VK_KHR_cooperative_matrix}~\cite{khronos2024coopmat} ($16\times 16\times 16$ FP16$\times$FP16$\to$FP32 accumulation, \code{COOP\_TILE\_M = 64}) with automatic subgroup selection (\code{wave64} on AMD RDNA3, \code{wave32} on NVIDIA/Intel/Apple). Policy logit max drift vs.\ PyTorch FP32 is $\approx 5\times 10^{-4}$ (softmax $\approx 3\times 10^{-5}$), preserving $200/200$ top-1 move parity.
+  \item \textbf{Priority 2 --- FP16 Cooperative Matrix ($N > 16$)}: Invokes \nolinkurl{VK_KHR_cooperative_matrix}~\cite{khronos2024coopmat} ($16\times 16\times 16$ FP16$\times$FP16$\to$FP32 accumulation, \code{COOP\_TILE\_M = 64}) with automatic subgroup selection (\code{wave64} on AMD RDNA3, \code{wave32} on NVIDIA/Intel/Apple), cutting single-layer conv time from $0.380\,\text{ms}$ to $0.172\,\text{ms}$ ($35.6\,\text{TFLOP/s}$ in Step~2). Policy logit max drift vs.\ PyTorch FP32 is $\approx 5\times 10^{-4}$ (softmax $\approx 3\times 10^{-5}$), preserving $200/200$ top-1 move parity.
   \item \textbf{Priority 3 --- Tiled FP32 Fallback}: Engaged when matrix extensions are absent or \code{SBA\_VK\_FP32\_CONV=1} is set ($64\times 64$ or $32\times 32$ shared-memory tiles, max error $<1.3\times 10^{-6}$).
 \end{itemize}
 
@@ -175,7 +207,16 @@ Because the $9\times 9$ spatial grid has only 81 cells, the implicit GEMM height
   \label{fig:dispatch}
 \end{figure}
 
-All compute shaders (\path{src/sba-core/shaders/*.comp}) are pre-compiled via \code{glslc} into standard SPIR-V~\cite{khronos2024spirv} binaries and embedded via \code{include\_bytes!}, eliminating any Vulkan SDK build or runtime dependency. Table~\ref{tab:shaders} catalogs the core embedded SPIR-V modules.
+\subsection{Phase A Kernel Fusion and Double-Buffered Pipelining}
+Moving beyond Step~2 ($2.05\,\text{ms}$), Phase~A eliminates non-backbone dispatch overhead and CPU-GPU serialization via three complementary upgrades in \path{src/sba-core/src/vulkan.rs}:
+\begin{enumerate}
+  \item \textbf{Fused FP16 Input + Stem (\code{conv\_in\_c4\_to\_c128\_f16.comp})}: Merges planar input packing and the $4\to 128$ stem convolution into a single dispatch emitting FP16 activations directly into the residual tower, eliminating one full barrier and halving activation bandwidth.
+  \item \textbf{Fused Dual $1\times 1$ Head (\code{head\_dual\_c128\_f16.comp})}: Computes both the policy ($128\to 8$) and value ($128\to 8$) bottleneck projections in a single pass over the final residual activation tensor, saving a full VRAM read of the $N\times 81\times 128$ tensor.
+  \item \textbf{Double-Buffered \code{PipeSlot} Submission}: Allocates a second independent runtime buffer, fence, and command-cache slot (\code{pipe\_slot}, lazily initialized on demand) so self-play worker threads can expand the next MCTS wave on CPU while the previous batch executes asynchronously on GPU. Together, these optimizations cut batch-256 latency from $2.05\,\text{ms}$ to $1.63\,\text{ms}$ ($1.51\,\text{ms}$ min) and nearly double 16-game self-play throughput ($8.52\,\text{s} \to 4.67\,\text{s}$, $22.8\times$ over \code{burn/wgpu}).
+\end{enumerate}
+
+\subsection{SPIR-V Shader Inventory and Dispatch Implementation}
+All compute shaders (\path{src/sba-core/shaders/*.comp}) are pre-compiled via \code{glslc} into standard SPIR-V~\cite{khronos2024spirv} binaries and embedded via \code{include\_bytes!}, eliminating any Vulkan SDK build or runtime dependency. Table~\ref{tab:shaders} catalogs the embedded SPIR-V modules, and Listing~1 shows the verbatim FP32 fallback tile selector in \code{vulkan.rs}.
 
 \begin{table}[htbp]
   \centering
@@ -184,33 +225,75 @@ All compute shaders (\path{src/sba-core/shaders/*.comp}) are pre-compiled via \c
   \small
   \begin{tabularx}{\linewidth}{@{}cllX@{}}
     \toprule
-    \# & SPIR-V Module & Stage & Responsibility and Key Optimization \\
+    \# & Shader Source & Stage & Responsibility and Key Optimization \\
     \midrule
-    1 & \code{pack\_input.spv} & Input & Packs $N\times 324$ planar board features into GPU-aligned layout \\
-    2 & \code{conv3x3\_c128\_splitk.spv} & Conv $3\times 3$ & $N\le 16$: 9-tap spatial Split-K partial-sum expansion \\
-    3 & \code{conv3x3\_c128\_reduce.spv} & Conv $3\times 3$ & Reduces 9 Split-K partial sums with fused bias, skip-add, and ReLU \\
-    4 & \code{conv3x3\_c128\_coop.spv} & Conv $3\times 3$ & $N>16$: FP16$\times$FP16$\to$FP32 \code{VK\_KHR\_cooperative\_matrix} (\code{w64}/\code{w32}) \\
-    5 & \code{conv3x3\_c128\_large.spv} & Conv $3\times 3$ & FP32 large-batch fallback ($64\times 64$ tile, 256 threads, $4\times 4$ reg) \\
-    6 & \code{conv3x3\_c128\_small.spv} & Conv $3\times 3$ & FP32 small-batch fallback ($32\times 32$ tile, 64 threads) \\
-    7 & \code{conv\_generic.spv} & Stem/Gen & General channel-count $3\times 3$ convolution (Stem $4\to C$) \\
-    8 & \code{head\_conv1x1.spv} & Heads & General $1\times 1$ bottleneck projection ($C\to 8$) \\
-    9 & \code{head\_conv1x1\_c128.spv} & Heads & Specialized unrolled $1\times 1$ projection for $C=128$ \\
-    10 & \code{pol\_fc.spv} & Policy & $648\to 81$ FC via 162 vectorized \code{vec4} dot products \\
-    11 & \code{val\_fc.spv} & Value & Fused $648\to 64$ (ReLU) $\to 1$ ($\tanh$) single-dispatch head \\
+    1 & \code{pack\_input.comp} & Input & Packs $N\times 324$ planar board features into GPU-aligned layout \\
+    2 & \code{conv\_in\_c4\_to\_c128\_f16.comp} & Stem (Phase A) & Fused planar pack + $4\to 128$ stem emitting FP16 activations \\
+    3 & \code{conv3x3\_c128\_splitk.comp} & Conv $3\times 3$ & $N\le 16$: 9-tap spatial Split-K partial-sum expansion \\
+    4 & \code{conv3x3\_c128\_reduce.comp} & Conv $3\times 3$ & Reduces 9 Split-K partial sums with fused bias, skip-add, and ReLU \\
+    5 & \code{conv3x3\_c128\_coop.comp} & Conv $3\times 3$ & $N>16$: FP16$\to$FP32 CoopMat (\code{wave64} \& \code{wave32} variants) \\
+    6 & \code{conv3x3\_c128.comp} & Conv $3\times 3$ & FP32 tiled fallback ($64\times 64$ large / $32\times 32$ small variants) \\
+    7 & \code{conv\_generic.comp} & Stem/Gen & General channel-count $3\times 3$ convolution (Stem $4\to C$) \\
+    8 & \code{head\_conv1x1.comp} & Heads & General $1\times 1$ bottleneck projection ($C\to 8$) \\
+    9 & \code{head\_conv1x1\_c128.comp} & Heads & Specialized unrolled $1\times 1$ projection for $C=128$ \\
+    10 & \code{head\_dual\_c128\_f16.comp} & Heads (Phase A) & Single-pass fused Policy + Value $1\times 1$ head from FP16 tower \\
+    11 & \code{pol\_fc.comp} & Policy & $648\to 81$ FC via 162 vectorized \code{vec4} dot products \\
+    12 & \code{val\_fc.comp} & Value & Fused $648\to 64$ (ReLU) $\to 1$ ($\tanh$) single-dispatch head \\
     \bottomrule
   \end{tabularx}
 \end{table}
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[language=Rust,caption={Verbatim fallback tile selector (\code{src/sba-core/src/vulkan.rs}, lines 1963--1977).}]
+fn choose_fast_variant(&self, n: usize) -> Option<(u32, u32, vk::Pipeline)> {
+    let small_tile = n <= 16;
+    match (self.pipelines.fast_large, self.pipelines.fast_small) {
+        (Some(large), Some(small)) => {
+            if small_tile {
+                Some((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small))
+            } else {
+                Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large))
+            }
+        }
+        (None, Some(small)) => Some((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small)),
+        (Some(large), None) => Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large)),
+        (None, None) => None,
+    }
+}
+\end{lstlisting}
+\end{minipage}
 
 \section{Asymmetric Memory Routing: ReBAR Writes vs.\ \code{HOST\_CACHED} Reads}
 \label{sec:rebar}
 
 On modern discrete GPUs with Resizable BAR (ReBAR) enabled, VRAM exposes \code{DEVICE\_LOCAL | HOST\_VISIBLE | HOST\_COHERENT}~\cite{amd2023gpuopen}. Using a single boolean (\code{direct\_io}) to bypass staging buffers in both directions triggers a severe hardware pitfall: ReBAR VRAM is mapped as \emph{Write-Combining (WC), Uncached} on the CPU. While sequential CPU writes stream at full PCIe bandwidth, any CPU read misses L1/L2/L3 caches and stalls across the PCIe bus on every transaction---degrading readback by $10$--$50\times$.
 
-Decision D99 resolves this by splitting \code{RuntimeState} into two independent flags (Figure~\ref{fig:rebar}, Table~\ref{tab:vram}):
+Decision D99 resolves this by splitting \code{RuntimeState} into two independent flags (Listing~2, Figure~\ref{fig:rebar}, Table~\ref{tab:vram}):
 \begin{itemize}
   \item \code{direct\_in}: Enabled whenever \code{DEVICE\_LOCAL | HOST\_VISIBLE | HOST\_COHERENT} is available (both ReBAR discrete GPUs and unified APUs), allowing zero-staging WC direct input writes.
   \item \code{direct\_out}: Enabled \emph{strictly} when \code{HOST\_CACHED} is also present (unified APU/iGPU memory). Discrete GPUs always set \code{direct\_out = false}, letting the GPU DMA-push the $N \times 82$ outputs into cached system staging RAM before CPU readout.
 \end{itemize}
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[language=Rust,caption={Asymmetric I/O flags in \code{RuntimeState} (\code{src/sba-core/src/vulkan.rs}, lines 442--457).}]
+struct RuntimeState {
+    capacity: usize,
+    /// True when `bufs.input` lives in ReBAR / unified
+    /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory (fast CPU sequential
+    /// writes, zero input staging copy).
+    direct_in: bool,
+    /// True ONLY when `bufs.out` lives in host-cached unified memory
+    /// (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT | HOST_CACHED`). Never set
+    /// on discrete GPU write-combined PCIe BAR memory, where CPU reads stall.
+    direct_out: bool,
+    bufs: RuntimeBuffers,
+    staging_in: GpuBuffer,
+    staging_out: GpuBuffer,
+    desc_pool: vk::DescriptorPool,
+    desc_sets: Vec<vk::DescriptorSet>,
+}
+\end{lstlisting}
+\end{minipage}
 
 \begin{figure}[t]
   \centering
@@ -238,20 +321,31 @@ Decision D99 resolves this by splitting \code{RuntimeState} into two independent
 \section{Production Packaging, RAII Safety, and Timestamp Profiling}
 \label{sec:prod}
 
-To ship reliably across Windows and Linux desktops without Python numerical stacks (D77--D86, D106):
+Bridging a high-TFLOP/s prototype to a reliable cross-platform desktop release required four engineering layers (D77--D86, D106):
 \begin{enumerate}
-  \item \textbf{Default Pure-Vulkan Build (D106)}: \code{sba-core} compiles with \code{default = ["vulkan"]} (\code{burn}/\code{wgpu} are opt-in features), dynamically loading \code{vulkan-1.dll} / \code{libvulkan.so.1} at runtime; cold release builds complete in $\approx 19\,\text{s}$.
-  \item \textbf{RAII Guards and Distinct Exit Codes (D83)}: \code{BuildGuard} and \code{InitGuard} release all partially allocated Vulkan instances, devices, pipelines, and buffers on driver failure. \code{sba\_debug} distinguishes weight errors (\code{exit 3}) from Vulkan init failures (\code{exit 4}) for clean UI diagnostics.
-  \item \textbf{Live \code{vkCmdWriteTimestamp} Profiling (D85--D86)}: The \code{sba\_debug bench} command records GPU hardware timestamps around every dispatch, feeding real-time per-layer microsecond breakdowns and measured TFLOP/s directly into the Qt \emph{Engine Lab} UI (\path{src/ui/qt_lab.py}) with zero hardcoded numbers.
+  \item \textbf{Unified \code{worker::BatchNet} Trait (D77)}: Unifies \code{BurnNet} and \code{VulkanNet} behind a single batch interface so \code{sba\_selfplay} and \code{sba\_debug serve} inherit full Vulkan acceleration transparently. \code{VulkanNet} declares \code{unsafe impl Send} via exclusive ownership of its persistently mapped buffers and serialized \code{VkCommandPool} execution on a dedicated worker thread.
+  \item \textbf{Default Pure-Vulkan Build (D106)}: \code{sba-core} compiles with \code{default = ["vulkan"]} (\code{burn}/\code{wgpu} are opt-in features), dynamically loading \code{vulkan-1.dll} / \code{libvulkan.so.1} at runtime; cold Windows release builds complete in $\approx 19\,\text{s}$, while \code{numpy} and \code{safetensors} are moved to \code{requirements-train.txt} so desktop and TUI players require zero Python ML dependencies (D81).
+  \item \textbf{RAII Guards and Distinct Exit Codes (D83)}: \code{BuildGuard} and \code{InitGuard} release all partially allocated Vulkan instances, devices, pipelines, and buffers on driver failure. \code{sba\_debug} separates weight errors (\code{exit 3}) from Vulkan init failures (\code{exit 4}), surfacing exact stderr diagnostics in the UI.
+  \item \textbf{Live \nolinkurl{vkCmdWriteTimestamp} Profiling (D85--D86)}: The \code{sba\_debug bench} command brackets every dispatch with hardware GPU timestamps, feeding live per-layer microsecond breakdowns and achieved TFLOP/s directly into the Qt \emph{Engine Lab} UI (\path{src/ui/qt_lab.py}) under a strict ``real measurements only'' rule---no developer-machine benchmarks are ever hardcoded.
 \end{enumerate}
+
+\section{Known Trade-Offs and Future Work}
+\label{sec:tradeoffs}
+
+Keeping the entire Vulkan engine maintainable within $\approx 3{,}000$ lines of Rust involves deliberate trade-offs that guide future iterations:
+\begin{itemize}
+  \item \textbf{Fixed Topology Specialization}: The fastest kernels (\code{c128\_coop}, \code{head\_dual\_c128\_f16}) specialize on $C=128$ and $9\times 9$ spatial layout; changing channel width falls back gracefully to \code{conv\_generic} until corresponding specialized shaders are compiled.
+  \item \textbf{Headless CI Coverage via Software Vulkan}: Headless GitHub Actions runners currently exercise \code{--no-default-features --features cpu} (D73, D78). Integrating a software Vulkan ICD (such as Mesa Lavapipe) in Linux CI would enable automated SPIR-V binding and numerical parity regression checks on every pull request.
+  \item \textbf{INT8 / CPU SIMD Fallback Path}: For low-power laptops without Vulkan 1.3 drivers or \code{VK\_KHR\_cooperative\_matrix}, adding an AVX2/NEON INT8 or FP16 CPU backend would extend torch-free performance to legacy hardware.
+\end{itemize}
 
 \section{Conclusion}
 \label{sec:conclusion}
 
-SBA's native Vulkan compute backend demonstrates that a compact, self-contained Rust + SPIR-V engine ($\approx 2{,}300$ lines) can outperform both portable GPU frameworks ($21.7\times$ over \code{burn/wgpu}) and full vendor ML stacks ($2.3\times$ over PyTorch ROCm at $N=256$; $13.3\times$ over PyTorch CUDA FP16 at $N=1$) on small-batch AlphaZero ResNets. Combining static BN folding, single-command-buffer submission, adaptive Split-K / cross-vendor FP16 Cooperative Matrix dispatch, Phase~A kernel fusion, and asymmetric ReBAR/\code{HOST\_CACHED} memory routing delivers $1.63\,\text{ms}$ batch-256 inference and $22.8\times$ self-play acceleration with zero runtime ML dependencies.
+SBA's native Vulkan compute backend demonstrates that a compact, self-contained Rust + SPIR-V engine can outperform both portable GPU frameworks ($21.7\times$ over \code{burn/wgpu}) and full vendor ML stacks ($2.3\times$ over PyTorch ROCm at $N=256$; $13.3\times$ over PyTorch CUDA FP16 at $N=1$) on small-batch AlphaZero ResNets. Combining static BN folding, single-command-buffer submission, adaptive Split-K / cross-vendor FP16 Cooperative Matrix dispatch, Phase~A kernel fusion, double-buffered \code{PipeSlot} pipelining, and asymmetric ReBAR/\code{HOST\_CACHED} memory routing delivers $1.63\,\text{ms}$ batch-256 inference and $22.8\times$ self-play acceleration with zero runtime ML dependencies.
 
 \appendix
-\section{Compile-Time Constants and Reproducibility}
+\section{Constants, Engineering Decisions, and Reproducibility}
 \label{app:const}
 
 \begin{table}[H]
@@ -268,6 +362,29 @@ SBA's native Vulkan compute backend demonstrates that a compact, self-contained 
     \code{FAST\_TILE\_M\_SMALL} / \code{N\_SMALL} & $32\times 32$ & Small-batch FP32 and Split-K conv output block (64 threads) \\
     \code{SPLIT\_TAPS} / \code{SPLIT\_MAX\_BATCH} & $9$ / $16$ & $3\times 3$ spatial taps and batch threshold for Split-K path \\
     \code{COOP\_MIN\_BATCH} / \code{COOP\_TILE\_M} & $16$ / $64$ & Minimum batch and $M$-tile height for FP16 CoopMat path \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+  \centering
+  \caption{Engineering decision index for the Vulkan compute backend (\code{docs/decisions.md}, D55--D106).}
+  \label{tab:decisions}
+  \footnotesize
+  \begin{tabularx}{\linewidth}{@{}clX@{}}
+    \toprule
+    ID & Date & Summary \\
+    \midrule
+    D55--D64 & 2026-11 & Rust-first core consolidation; \code{burn/wgpu} SIMT ceiling confirmed at $34.01\,\text{ms}$ batch-256 \\
+    D74 & 2026-12-19 & Unified \code{.safetensors} checkpoints; rejected \code{burn 0.21.0} ($27.6\%$ regression to $43.38\,\text{ms}$) \\
+    D76 & 2026-12-20 & Native Vulkan Step~1 (\code{ash 0.38} + embedded SPIR-V + static Conv+BN folding): $4.72\,\text{ms}$ \\
+    D77--D78 & 2026-12-20 & Unified \code{BatchNet} trait in \code{sba\_selfplay} ($7.3\times$ speedup); packaged \code{bin/sba\_debug} \\
+    D79 & 2026-12-20 & Step~2 FP16 \code{VK\_KHR\_cooperative\_matrix}: $2.05\,\text{ms}$ batch-256, $12.5\times$ self-play speedup \\
+    D81--D83 & 2026-12-20 & Stripped runtime \code{numpy}/\code{safetensors}; added RAII guards and exit 3/4 separation \\
+    D85--D86 & 2026-12-20 & Live \code{vkCmdWriteTimestamp} profiling and Qt \emph{Engine Lab} UI; analytic FLOPs pinned \\
+    D98 & 2026-12-21 & Persistent \code{vk::PipelineCache} keyed by vendor/device/driver and ThinLTO release builds \\
+    D99 & 2026-12-21 & Split \code{direct\_io} into asymmetric \code{direct\_in} (ReBAR WC) and \code{direct\_out} (\code{HOST\_CACHED}) \\
+    D106 & 2026-12-25 & Pure Vulkan default (\code{default = ["vulkan"]}); Phase~A fusion ($1.63\,\text{ms}$, $22.8\times$) + L4 \code{wave32} \\
     \bottomrule
   \end{tabularx}
 \end{table}
