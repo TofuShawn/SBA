@@ -58,7 +58,7 @@ window.MathJax = {
   <li><a href="#fig5">圖 5</a>　D75 配方修復後評估得分率（200v200 配對開局：s1v3 vs s1v4）。</li>
   <li><a href="#fig6">圖 6</a>　D75 配方修復後 10-bin 總損失收斂曲線（s1v3 vs s1v4）。</li>
   <li><a href="#fig7">圖 7</a>　v2.0 Stage-2 消融對照雙面板曲線（v2 vs v2b vs v2c：800v800 Eval 與 10-bin Lv/Lp）。</li>
-  <li><a href="#fig8">圖 8</a>　az_ultimate_v2c.csv 論文級雙面板訓練曲線（MA200 損失＋EVAL 節點與 Value/Policy 損失比）。</li>
+  <li><a href="#fig8">圖 8</a>　az_ultimate_v2c.csv 10,000 局訓練損失（MA200＋EVAL 節點）與 Value/Policy 損失比。</li>
 </ol>
 <h3>表（Tables）</h3>
 <ol>
@@ -2017,7 +2017,7 @@ fn mcts_move(
 
 <div class="chart-wrap" style="margin-top:16px;">
   <h4>az_ultimate_v2c.csv — Stage 2 Training Loss (10,000 games) &amp; Value/Policy Ratio</h4>
-  <div class="cap" id="fig8"><b>圖 8　az_ultimate_v2c.csv 論文級雙面板訓練曲線（10,000 局 Stage-2）。</b> 上圖為逐局原始總損失（淺灰）與 MA200 平滑曲線（黑：總損失、橘：<span class="kbd">loss_v</span>、藍：<span class="kbd">loss_p</span>）搭配綠色虛線 EVAL 節點；下圖為 <span class="kbd">loss_v / loss_p</span>（MA200）比值隨訓練之演變（穩定於 5.0–6.0 區間，顯示 <span class="kbd">terminal</span> 價值雜訊未壓垮策略頭）。</div>
+  <div class="cap" id="fig8"><b>圖 8　az_ultimate_v2c.csv 10,000 局訓練損失（MA200＋EVAL 節點）與 Value/Policy 損失比。</b> 上圖為逐局原始總損失（淺灰）與 MA200 平滑曲線（黑：總損失、橘：<span class="kbd">loss_v</span>、藍：<span class="kbd">loss_p</span>）搭配綠色虛線 EVAL 節點；下圖為 <span class="kbd">loss_v / loss_p</span>（MA200）比值隨訓練之演變（穩定於 5.0–6.0 區間，顯示 <span class="kbd">terminal</span> 價值雜訊未壓垮策略頭）。</div>
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
   <text x="507.0" y="26" text-anchor="middle" font-size="14" font-weight="600" fill="#111827">az_ultimate_v2c.csv — Stage 2 Training Loss (10,000 games) &amp; EVAL Progression</text>
   <rect x="74" y="44" width="866" height="262" fill="#ffffff" stroke="#374151" stroke-width="1"/>
@@ -2381,7 +2381,7 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 10 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
     <tr><td>v1.6</td><td>2026-12-20</td><td>對齊 <span class="kbd">dev</span> <span class="kbd">912b8d0</span> / D70–D75：更新 §1、§2.6、§4.2、§4.3.2、§4.5、§5.1、§6.0–6.4、§7、A.1–A.3；新增表 7–8 與圖 5–6（完整 <span class="kbd">s1v2</span>→<span class="kbd">s1v3</span>→<span class="kbd">s2v3</span>→<span class="kbd">s2v3_rm</span>→<span class="kbd">s1v4</span> 消融與 10-bin 收斂曲線、RX 7900 XTX vs Colab L4 剖析）</td></tr>
     <tr><td>v1.7</td><td>2026-12-21</td><td>同步程式碼區塊、行內行號與退役<b>現況</b>註記至 <span class="kbd">dev</span> <span class="kbd">795fe14</span>（D94/D97）：§2.4–§2.6、§3.1–§3.8、§4.1–§4.3、§5.1–§5.4、§7.2、A.1–A.3；表 10 補列 D76–D97；正文歷史敘述與量測數據保留 v1.6 基準</td></tr>
-    <tr><td>v1.8</td><td>2026-12-26</td><td>新增 §6.5、論文級雙面板向量圖 7–8（<span class="kbd">v2/v2b/v2c</span> 消融對照與 <span class="kbd">v2c</span> MA200＋<span class="kbd">loss_v/loss_p</span> 比值）與 §7.1 補記；表 10 延伸至 D106、表 12 擴充至 22 筆文獻（補齊 Shannon 1950、MCTS-Solver、Implicit Minimax、Descent/UBFM、MCPS）</td></tr>
+    <tr><td>v1.8</td><td>2026-12-26</td><td>新增 §6.5、雙面板向量圖 7–8（<span class="kbd">v2/v2b/v2c</span> 消融對照與 <span class="kbd">v2c</span> MA200＋<span class="kbd">loss_v/loss_p</span> 比值）與 §7.1 補記；表 10 延伸至 D106、表 12 擴充至 22 筆文獻（補齊 Shannon 1950、MCTS-Solver、Implicit Minimax、Descent/UBFM、MCPS）</td></tr>
   </tbody>
 </table>
 </section>
