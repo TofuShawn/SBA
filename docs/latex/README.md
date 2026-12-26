@@ -1,20 +1,20 @@
-# SBA AlphaZero Technical Paper (LaTeX / arXiv Preprint Edition)
+# SBA Technical Papers (LaTeX / arXiv Preprint Edition)
 
-English arXiv-style single-column LaTeX edition of the SBA Ultimate Tic-Tac-Toe technical report (corresponding to `v1.8` / `v2.0.0`, decisions D1–D106).
+English arXiv-style single-column LaTeX editions of SBA's two technical reports (corresponding to `v2.0.0`, decisions D1–D106).
 
 ## Files
 
-- `main.tex` — Paper source (arXiv single-column preprint layout, `booktabs`, `natbib`, `hyperref`).
-- `references.bib` — 21 verified peer-reviewed / arXiv BibTeX references with clickable DOI / arXiv / conference links.
-- `figures/fig1.pdf` .. `figures/fig8.pdf` — Vector PDF figures exported directly from the inline SVGs in `docs/AlphaZero_UTTT_Technical_Report.html`.
+- `main.tex` / `main.pdf` — AlphaZero Ultimate Tic-Tac-Toe search algorithms & training recipe ablation paper (`references.bib`, `figures/fig1.pdf`–`fig8.pdf`).
+- `vulkan.tex` / `vulkan.pdf` — Native Vulkan compute backend & Cooperative Matrix inference paper (`vulkan_refs.bib`, `figures/vk_fig1.pdf`–`vk_fig3.pdf`).
 
 ## Build
 
-Using [Tectonic](https://tectonic-typesetting.github.io/) (recommended, single-command build with automatic package & BibTeX resolution):
+Using [Tectonic](https://tectonic-typesetting.github.io/) (recommended):
 
 ```bash
 cd docs/latex
 tectonic main.tex
+tectonic vulkan.tex
 ```
 
 Or with standard TeX Live (`latexmk`):
@@ -22,6 +22,5 @@ Or with standard TeX Live (`latexmk`):
 ```bash
 cd docs/latex
 latexmk -pdf main.tex
+latexmk -pdf vulkan.tex
 ```
-
-Output: `docs/latex/main.pdf` (gitignored if you prefer not to track compiled PDFs, or attach directly to GitHub Releases).
