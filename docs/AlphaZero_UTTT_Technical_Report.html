@@ -57,9 +57,8 @@ window.MathJax = {
   <li><a href="#fig4">圖 4</a>　多進程自對弈加速比（2026-08 本機 ROCm）。</li>
   <li><a href="#fig5">圖 5</a>　D75 配方修復後評估得分率（200v200 配對開局：s1v3 vs s1v4）。</li>
   <li><a href="#fig6">圖 6</a>　D75 配方修復後 10-bin 總損失收斂曲線（s1v3 vs s1v4）。</li>
-  <li><a href="#fig7">圖 7</a>　v2.0 Stage-2 訓練中 800v800 評估得分率曲線（v2 vs v2b vs v2c）。</li>
-  <li><a href="#fig8">圖 8</a>　v2.0 Stage-2 10-bin 策略／價值損失收斂對照（v2 vs v2b vs v2c）。</li>
-  <li><a href="#fig9">圖 9</a>　az_ultimate_v2c.csv 論文級雙面板訓練曲線（MA200 損失＋EVAL 節點與 Value/Policy 損失比）。</li>
+  <li><a href="#fig7">圖 7</a>　v2.0 Stage-2 消融對照雙面板曲線（v2 vs v2b vs v2c：800v800 Eval 與 10-bin Lv/Lp）。</li>
+  <li><a href="#fig8">圖 8</a>　az_ultimate_v2c.csv 論文級雙面板訓練曲線（MA200 損失＋EVAL 節點與 Value/Policy 損失比）。</li>
 </ol>
 <h3>表（Tables）</h3>
 <ol>
@@ -1829,22 +1828,196 @@ fn mcts_move(
 </table>
 <p class="tbl-note">對照結論：純 Stage-2 自對弈在無外部老師時，<span class="kbd">root_mean</span>＋小緩衝（6k ≈ 150 盤）會讓價值頭落入自我強化回音室（\(L_v \approx 0.022\) 假性收斂但實戰退化）；改以真實終局勝負 <span class="kbd">terminal</span> 搭配大滑動視窗（60k→100k ≈ 1,500–2,500 盤）、高搜尋目標（<span class="kbd">sims=1600</span>）、單步更新與低學習率微調（<span class="kbd">1e-4→1.6e-5</span>）後，不僅未再觸發早期 <span class="kbd">s2v3</span> 的飽和崩跌，且 <span class="kbd">v2c</span> 全程 10-bin 策略損失單調收斂並穩定超越 <span class="kbd">s1v4</span> 與所有古典引擎。</p>
 
-<div class="grid2">
-  <div class="chart-wrap">
-    <h4>v2.0 Stage-2 訓練中評估曲線（800v800）</h4>
-    <div class="cap" id="fig7"><b>圖 7　v2.0 Stage-2 訓練中 800v800 評估得分率曲線（v2 vs v2b vs v2c）。</b> 每點 40 局（配對開局 open=2 vs C MCTS@800）：小緩衝 <span class="kbd">v2</span> 在 38.8%–68.8% 劇烈震盪；<span class="kbd">v2b</span> 迅速拉升至 71.2%–85.0%；<span class="kbd">v2c</span> 接續長訓 10,000 局後於 8k–10k 穩居 71.2%–77.5%（終點 28W/4D/8L = 75.0%）。</div>
-    <canvas id="chartStage2Eval"></canvas>
-  </div>
-  <div class="chart-wrap">
-    <h4>v2.0 Stage-2 10-bin 損失收斂對照（Lp / Lv）</h4>
-    <div class="cap" id="fig8"><b>圖 8　v2.0 Stage-2 10-bin 策略／價值損失收斂對照（v2 vs v2b vs v2c）。</b> <span class="kbd">v2</span> 的 <span class="kbd">root_mean</span> 價值損失假性壓低至 0.022 卻實戰退化；<span class="kbd">v2c</span> 在 100k 緩衝下雙頭同步收斂（\(L_p: 0.1245 \to 0.1118\)，\(L_v: 0.6644 \to 0.6368\)）。</div>
-    <canvas id="chartStage2Loss"></canvas>
-  </div>
+<div class="chart-wrap">
+  <h4>Stage-2 Ablation — In-Training 800v800 EVAL &amp; 10-Bin Loss Comparison</h4>
+  <div class="cap" id="fig7"><b>圖 7　v2.0 Stage-2 消融對照雙面板曲線（v2 vs v2b vs v2c）。</b> 上圖：訓練中 800v800 評估得分率（每點 40 局、配對開局 open=2，灰虛線為 <span class="kbd">s1v4</span> 70.0% 基準），小緩衝 <span class="kbd">v2</span> 在 38.8%–68.8% 劇烈震盪，<span class="kbd">v2b</span> 拉升至 71.2%–85.0%，<span class="kbd">v2c</span> 長跑 10,000 局穩居 71.2%–77.5%；下圖：10-bin 策略／價值損失對照，<span class="kbd">v2</span> 價值損失坍塌於 0.022 卻實戰退化，而 <span class="kbd">v2c</span> 雙頭同步收斂。</div>
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
+  <text x="507.0" y="25" text-anchor="middle" font-size="14" font-weight="600" fill="#111827">Stage-2 Ablation — In-Training 800v800 EVAL (v2 vs v2b vs v2c)</text>
+  <rect x="74" y="42" width="866" height="224" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="74" y1="266.0" x2="940" y2="266.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="266.0" x2="74" y2="266.0" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="270.0" text-anchor="end" font-size="11" fill="#374151">30%</text>
+  <line x1="74" y1="228.7" x2="940" y2="228.7" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="228.7" x2="74" y2="228.7" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="232.7" text-anchor="end" font-size="11" fill="#374151">40%</text>
+  <line x1="74" y1="191.3" x2="940" y2="191.3" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="191.3" x2="74" y2="191.3" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="195.3" text-anchor="end" font-size="11" fill="#374151">50%</text>
+  <line x1="74" y1="154.0" x2="940" y2="154.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="154.0" x2="74" y2="154.0" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="158.0" text-anchor="end" font-size="11" fill="#374151">60%</text>
+  <line x1="74" y1="116.7" x2="940" y2="116.7" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="116.7" x2="74" y2="116.7" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="120.7" text-anchor="end" font-size="11" fill="#374151">70%</text>
+  <line x1="74" y1="79.3" x2="940" y2="79.3" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="79.3" x2="74" y2="79.3" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="83.3" text-anchor="end" font-size="11" fill="#374151">80%</text>
+  <line x1="74" y1="42.0" x2="940" y2="42.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="42.0" x2="74" y2="42.0" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="46.0" text-anchor="end" font-size="11" fill="#374151">90%</text>
+  <line x1="74" y1="116.7" x2="940" y2="116.7" stroke="#9ca3af" stroke-width="1.0" stroke-dasharray="6,4"/>
+  <text x="934" y="111.7" text-anchor="end" font-size="9.5" fill="#6b7280">s1v4 baseline (70.0%)</text>
+  <line x1="74.0" y1="42" x2="74.0" y2="266" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="74.0" y1="266" x2="74.0" y2="270" stroke="#374151" stroke-width="1"/>
+  <text x="74.0" y="282" text-anchor="middle" font-size="10.5" fill="#374151">0</text>
+  <line x1="247.2" y1="42" x2="247.2" y2="266" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="247.2" y1="266" x2="247.2" y2="270" stroke="#374151" stroke-width="1"/>
+  <text x="247.2" y="282" text-anchor="middle" font-size="10.5" fill="#374151">2000</text>
+  <line x1="420.4" y1="42" x2="420.4" y2="266" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="420.4" y1="266" x2="420.4" y2="270" stroke="#374151" stroke-width="1"/>
+  <text x="420.4" y="282" text-anchor="middle" font-size="10.5" fill="#374151">4000</text>
+  <line x1="593.6" y1="42" x2="593.6" y2="266" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="593.6" y1="266" x2="593.6" y2="270" stroke="#374151" stroke-width="1"/>
+  <text x="593.6" y="282" text-anchor="middle" font-size="10.5" fill="#374151">6000</text>
+  <line x1="766.8" y1="42" x2="766.8" y2="266" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="766.8" y1="266" x2="766.8" y2="270" stroke="#374151" stroke-width="1"/>
+  <text x="766.8" y="282" text-anchor="middle" font-size="10.5" fill="#374151">8000</text>
+  <line x1="940.0" y1="42" x2="940.0" y2="266" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="940.0" y1="266" x2="940.0" y2="270" stroke="#374151" stroke-width="1"/>
+  <text x="940.0" y="282" text-anchor="middle" font-size="10.5" fill="#374151">10000</text>
+  <text x="20" y="154.0" text-anchor="middle" font-size="11.5" fill="#111827" transform="rotate(-90 20 154.0)">800v800 Score (%)</text>
+  <polyline fill="none" stroke="#dc2626" stroke-width="2.0" stroke-dasharray="5,3" points="117.3,163.3 160.6,205.5 203.9,126.0 247.2,139.8 290.5,135.3 333.8,135.3 377.1,233.1 420.4,121.1"/>
+  <circle cx="117.3" cy="163.3" r="3.2" fill="#dc2626"/>
+  <circle cx="160.6" cy="205.5" r="3.2" fill="#dc2626"/>
+  <circle cx="203.9" cy="126.0" r="3.2" fill="#dc2626"/>
+  <circle cx="247.2" cy="139.8" r="3.2" fill="#dc2626"/>
+  <circle cx="290.5" cy="135.3" r="3.2" fill="#dc2626"/>
+  <circle cx="333.8" cy="135.3" r="3.2" fill="#dc2626"/>
+  <circle cx="377.1" cy="233.1" r="3.2" fill="#dc2626"/>
+  <circle cx="420.4" cy="121.1" r="3.2" fill="#dc2626"/>
+  <polyline fill="none" stroke="#2563eb" stroke-width="2.0" points="117.3,107.3 160.6,60.7 203.9,126.0 247.2,130.9 290.5,102.5 333.8,112.2"/>
+  <circle cx="117.3" cy="107.3" r="3.2" fill="#2563eb"/>
+  <circle cx="160.6" cy="60.7" r="3.2" fill="#2563eb"/>
+  <circle cx="203.9" cy="126.0" r="3.2" fill="#2563eb"/>
+  <circle cx="247.2" cy="130.9" r="3.2" fill="#2563eb"/>
+  <circle cx="290.5" cy="102.5" r="3.2" fill="#2563eb"/>
+  <circle cx="333.8" cy="112.2" r="3.2" fill="#2563eb"/>
+  <polyline fill="none" stroke="#0d9488" stroke-width="2.0" points="160.6,144.7 247.2,130.9 333.8,126.0 420.4,112.2 507.0,126.0 593.6,121.1 680.2,163.3 766.8,88.7 853.4,112.2 940.0,98.0"/>
+  <circle cx="160.6" cy="144.7" r="3.2" fill="#0d9488"/>
+  <circle cx="247.2" cy="130.9" r="3.2" fill="#0d9488"/>
+  <circle cx="333.8" cy="126.0" r="3.2" fill="#0d9488"/>
+  <circle cx="420.4" cy="112.2" r="3.2" fill="#0d9488"/>
+  <circle cx="507.0" cy="126.0" r="3.2" fill="#0d9488"/>
+  <circle cx="593.6" cy="121.1" r="3.2" fill="#0d9488"/>
+  <circle cx="680.2" cy="163.3" r="3.2" fill="#0d9488"/>
+  <circle cx="766.8" cy="88.7" r="3.2" fill="#0d9488"/>
+  <circle cx="853.4" cy="112.2" r="3.2" fill="#0d9488"/>
+  <circle cx="940.0" cy="98.0" r="3.2" fill="#0d9488"/>
+  <rect x="710" y="200" width="220" height="58" rx="3" fill="#ffffff" fill-opacity="0.93" stroke="#d1d5db" stroke-width="1"/>
+  <line x1="718" y1="214" x2="738" y2="214" stroke="#dc2626" stroke-width="2.0" stroke-dasharray="5,3"/>
+  <text x="744" y="217.5" font-size="10.5" fill="#111827">v2 (root_mean, 6k, 800s)</text>
+  <line x1="718" y1="230" x2="738" y2="230" stroke="#2563eb" stroke-width="2.0"/>
+  <text x="744" y="233.5" font-size="10.5" fill="#111827">v2b (terminal, 60k, 1600s)</text>
+  <line x1="718" y1="246" x2="738" y2="246" stroke="#0d9488" stroke-width="2.0"/>
+  <text x="744" y="249.5" font-size="10.5" fill="#111827">v2c (terminal, 100k, 1600s)</text>
+  <text x="507.0" y="302" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111827">10-Bin Policy &amp; Value Loss Comparison (Lv / Lp)</text>
+  <rect x="74" y="318" width="866" height="196" fill="#ffffff" stroke="#374151" stroke-width="1"/>
+  <line x1="74" y1="514.0" x2="940" y2="514.0" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="514.0" x2="74" y2="514.0" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="518.0" text-anchor="end" font-size="11" fill="#374151">0.0</text>
+  <line x1="74" y1="467.9" x2="940" y2="467.9" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="467.9" x2="74" y2="467.9" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="471.9" text-anchor="end" font-size="11" fill="#374151">0.2</text>
+  <line x1="74" y1="421.8" x2="940" y2="421.8" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="421.8" x2="74" y2="421.8" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="425.8" text-anchor="end" font-size="11" fill="#374151">0.4</text>
+  <line x1="74" y1="375.6" x2="940" y2="375.6" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="375.6" x2="74" y2="375.6" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="379.6" text-anchor="end" font-size="11" fill="#374151">0.6</text>
+  <line x1="74" y1="329.5" x2="940" y2="329.5" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="70" y1="329.5" x2="74" y2="329.5" stroke="#374151" stroke-width="1"/>
+  <text x="66" y="333.5" text-anchor="end" font-size="11" fill="#374151">0.8</text>
+  <line x1="74.0" y1="318" x2="74.0" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="74.0" y1="514" x2="74.0" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="74.0" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 1</text>
+  <line x1="170.2" y1="318" x2="170.2" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="170.2" y1="514" x2="170.2" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="170.2" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 2</text>
+  <line x1="266.4" y1="318" x2="266.4" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="266.4" y1="514" x2="266.4" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="266.4" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 3</text>
+  <line x1="362.7" y1="318" x2="362.7" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="362.7" y1="514" x2="362.7" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="362.7" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 4</text>
+  <line x1="458.9" y1="318" x2="458.9" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="458.9" y1="514" x2="458.9" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="458.9" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 5</text>
+  <line x1="555.1" y1="318" x2="555.1" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="555.1" y1="514" x2="555.1" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="555.1" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 6</text>
+  <line x1="651.3" y1="318" x2="651.3" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="651.3" y1="514" x2="651.3" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="651.3" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 7</text>
+  <line x1="747.6" y1="318" x2="747.6" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="747.6" y1="514" x2="747.6" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="747.6" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 8</text>
+  <line x1="843.8" y1="318" x2="843.8" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="843.8" y1="514" x2="843.8" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="843.8" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 9</text>
+  <line x1="940.0" y1="318" x2="940.0" y2="514" stroke="#e5e7eb" stroke-width="0.8"/>
+  <line x1="940.0" y1="514" x2="940.0" y2="518" stroke="#374151" stroke-width="1"/>
+  <text x="940.0" y="531" text-anchor="middle" font-size="11" fill="#374151">Bin 10</text>
+  <text x="507.0" y="548" text-anchor="middle" font-size="11.5" fill="#111827">Normalized Training Progress (10 Equal Bins)</text>
+  <text x="20" y="416.0" text-anchor="middle" font-size="11.5" fill="#111827" transform="rotate(-90 20 416.0)">Mean Loss (Lv / Lp)</text>
+  <polyline fill="none" stroke="#2563eb" stroke-width="2.0" points="74.0,337.3 170.2,347.6 266.4,349.8 362.7,350.4 458.9,350.2 555.1,347.8 651.3,347.1 747.6,347.1 843.8,345.1 940.0,344.6"/>
+  <circle cx="74.0" cy="337.3" r="2.8" fill="#2563eb"/>
+  <circle cx="170.2" cy="347.6" r="2.8" fill="#2563eb"/>
+  <circle cx="266.4" cy="349.8" r="2.8" fill="#2563eb"/>
+  <circle cx="362.7" cy="350.4" r="2.8" fill="#2563eb"/>
+  <circle cx="458.9" cy="350.2" r="2.8" fill="#2563eb"/>
+  <circle cx="555.1" cy="347.8" r="2.8" fill="#2563eb"/>
+  <circle cx="651.3" cy="347.1" r="2.8" fill="#2563eb"/>
+  <circle cx="747.6" cy="347.1" r="2.8" fill="#2563eb"/>
+  <circle cx="843.8" cy="345.1" r="2.8" fill="#2563eb"/>
+  <circle cx="940.0" cy="344.6" r="2.8" fill="#2563eb"/>
+  <polyline fill="none" stroke="#0d9488" stroke-width="2.0" points="74.0,360.8 170.2,365.3 266.4,366.8 362.7,367.9 458.9,368.8 555.1,367.7 651.3,368.1 747.6,368.2 843.8,367.1 940.0,367.2"/>
+  <circle cx="74.0" cy="360.8" r="2.8" fill="#0d9488"/>
+  <circle cx="170.2" cy="365.3" r="2.8" fill="#0d9488"/>
+  <circle cx="266.4" cy="366.8" r="2.8" fill="#0d9488"/>
+  <circle cx="362.7" cy="367.9" r="2.8" fill="#0d9488"/>
+  <circle cx="458.9" cy="368.8" r="2.8" fill="#0d9488"/>
+  <circle cx="555.1" cy="367.7" r="2.8" fill="#0d9488"/>
+  <circle cx="651.3" cy="368.1" r="2.8" fill="#0d9488"/>
+  <circle cx="747.6" cy="368.2" r="2.8" fill="#0d9488"/>
+  <circle cx="843.8" cy="367.1" r="2.8" fill="#0d9488"/>
+  <circle cx="940.0" cy="367.2" r="2.8" fill="#0d9488"/>
+  <polyline fill="none" stroke="#ea580c" stroke-width="2.0" points="74.0,485.3 170.2,485.8 266.4,486.1 362.7,486.5 458.9,487.3 555.1,487.7 651.3,487.6 747.6,487.8 843.8,488.1 940.0,488.2"/>
+  <circle cx="74.0" cy="485.3" r="2.8" fill="#ea580c"/>
+  <circle cx="170.2" cy="485.8" r="2.8" fill="#ea580c"/>
+  <circle cx="266.4" cy="486.1" r="2.8" fill="#ea580c"/>
+  <circle cx="362.7" cy="486.5" r="2.8" fill="#ea580c"/>
+  <circle cx="458.9" cy="487.3" r="2.8" fill="#ea580c"/>
+  <circle cx="555.1" cy="487.7" r="2.8" fill="#ea580c"/>
+  <circle cx="651.3" cy="487.6" r="2.8" fill="#ea580c"/>
+  <circle cx="747.6" cy="487.8" r="2.8" fill="#ea580c"/>
+  <circle cx="843.8" cy="488.1" r="2.8" fill="#ea580c"/>
+  <circle cx="940.0" cy="488.2" r="2.8" fill="#ea580c"/>
+  <polyline fill="none" stroke="#dc2626" stroke-width="2.0" stroke-dasharray="5,3" points="74.0,508.9 170.2,508.8 266.4,509.1 362.7,508.9 458.9,508.8 555.1,508.9 651.3,508.9 747.6,509.1 843.8,509.1 940.0,508.9"/>
+  <circle cx="74.0" cy="508.9" r="2.8" fill="#dc2626"/>
+  <circle cx="170.2" cy="508.8" r="2.8" fill="#dc2626"/>
+  <circle cx="266.4" cy="509.1" r="2.8" fill="#dc2626"/>
+  <circle cx="362.7" cy="508.9" r="2.8" fill="#dc2626"/>
+  <circle cx="458.9" cy="508.8" r="2.8" fill="#dc2626"/>
+  <circle cx="555.1" cy="508.9" r="2.8" fill="#dc2626"/>
+  <circle cx="651.3" cy="508.9" r="2.8" fill="#dc2626"/>
+  <circle cx="747.6" cy="509.1" r="2.8" fill="#dc2626"/>
+  <circle cx="843.8" cy="509.1" r="2.8" fill="#dc2626"/>
+  <circle cx="940.0" cy="508.9" r="2.8" fill="#dc2626"/>
+  <rect x="710" y="380" width="220" height="72" rx="3" fill="#ffffff" fill-opacity="0.93" stroke="#d1d5db" stroke-width="1"/>
+  <line x1="718" y1="394" x2="738" y2="394" stroke="#2563eb" stroke-width="2.0"/>
+  <text x="744" y="397.5" font-size="10.2" fill="#111827">v2b Lv (60k terminal)</text>
+  <line x1="718" y1="410" x2="738" y2="410" stroke="#0d9488" stroke-width="2.0"/>
+  <text x="744" y="413.5" font-size="10.2" fill="#111827">v2c Lv (100k terminal)</text>
+  <line x1="718" y1="426" x2="738" y2="426" stroke="#ea580c" stroke-width="2.0"/>
+  <text x="744" y="429.5" font-size="10.2" fill="#111827">v2c Lp (KL 0.1245 -> 0.1118)</text>
+  <line x1="718" y1="442" x2="738" y2="442" stroke="#dc2626" stroke-width="2.0" stroke-dasharray="5,3"/>
+  <text x="744" y="445.5" font-size="10.2" fill="#111827">v2 Lv (6k root_mean collapse)</text>
+</svg>
 </div>
 
 <div class="chart-wrap" style="margin-top:16px;">
   <h4>az_ultimate_v2c.csv — Stage 2 Training Loss (10,000 games) &amp; Value/Policy Ratio</h4>
-  <div class="cap" id="fig9"><b>圖 9　az_ultimate_v2c.csv 論文級雙面板訓練曲線（10,000 局 Stage-2）。</b> 上圖為逐局原始總損失（淺灰）與 MA200 平滑曲線（黑：總損失、橘：<span class="kbd">loss_v</span>、藍：<span class="kbd">loss_p</span>）搭配綠色虛線 EVAL 節點；下圖為 <span class="kbd">loss_v / loss_p</span>（MA200）比值隨訓練之演變（穩定於 5.0–6.0 區間，顯示 <span class="kbd">terminal</span> 價值雜訊未壓垮策略頭）。</div>
+  <div class="cap" id="fig8"><b>圖 8　az_ultimate_v2c.csv 論文級雙面板訓練曲線（10,000 局 Stage-2）。</b> 上圖為逐局原始總損失（淺灰）與 MA200 平滑曲線（黑：總損失、橘：<span class="kbd">loss_v</span>、藍：<span class="kbd">loss_p</span>）搭配綠色虛線 EVAL 節點；下圖為 <span class="kbd">loss_v / loss_p</span>（MA200）比值隨訓練之演變（穩定於 5.0–6.0 區間，顯示 <span class="kbd">terminal</span> 價值雜訊未壓垮策略頭）。</div>
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;font-family:'Inter','Noto Sans TC',sans-serif;">
   <text x="507.0" y="26" text-anchor="middle" font-size="14" font-weight="600" fill="#111827">az_ultimate_v2c.csv — Stage 2 Training Loss (10,000 games) &amp; EVAL Progression</text>
   <rect x="74" y="44" width="866" height="262" fill="#ffffff" stroke="#374151" stroke-width="1"/>
@@ -2208,7 +2381,7 @@ python docs/static-build/check-report-blocks.py
     <tr><td>v1.5</td><td>2026-12-05</td><td>全書對齊 v0.6.0（Rust 狀態層＋唯一 C 搜尋後端，D65）；表 10 對照延伸至 D69；A.4 參考文獻核對（修正 #4 頁碼、#16 內部路徑與 [16]/[17] 雙向引用）；文字排版重整與精簡（booktabs 表格、移除 1.3 非目標與冗餘段落、修正 A4 列印分頁與目錄對齊）</td></tr>
     <tr><td>v1.6</td><td>2026-12-20</td><td>對齊 <span class="kbd">dev</span> <span class="kbd">912b8d0</span> / D70–D75：更新 §1、§2.6、§4.2、§4.3.2、§4.5、§5.1、§6.0–6.4、§7、A.1–A.3；新增表 7–8 與圖 5–6（完整 <span class="kbd">s1v2</span>→<span class="kbd">s1v3</span>→<span class="kbd">s2v3</span>→<span class="kbd">s2v3_rm</span>→<span class="kbd">s1v4</span> 消融與 10-bin 收斂曲線、RX 7900 XTX vs Colab L4 剖析）</td></tr>
     <tr><td>v1.7</td><td>2026-12-21</td><td>同步程式碼區塊、行內行號與退役<b>現況</b>註記至 <span class="kbd">dev</span> <span class="kbd">795fe14</span>（D94/D97）：§2.4–§2.6、§3.1–§3.8、§4.1–§4.3、§5.1–§5.4、§7.2、A.1–A.3；表 10 補列 D76–D97；正文歷史敘述與量測數據保留 v1.6 基準</td></tr>
-    <tr><td>v1.8</td><td>2026-12-26</td><td>新增 §6.5、圖 7–9（含論文級雙面板 MA200 損失與 <span class="kbd">loss_v/loss_p</span> 比值圖）與 §7.1 補記；表 10 延伸至 D106、表 12 擴充至 22 筆文獻（補齊 Shannon 1950、MCTS-Solver、Implicit Minimax、Descent/UBFM、MCPS）</td></tr>
+    <tr><td>v1.8</td><td>2026-12-26</td><td>新增 §6.5、論文級雙面板向量圖 7–8（<span class="kbd">v2/v2b/v2c</span> 消融對照與 <span class="kbd">v2c</span> MA200＋<span class="kbd">loss_v/loss_p</span> 比值）與 §7.1 補記；表 10 延伸至 D106、表 12 擴充至 22 筆文獻（補齊 Shannon 1950、MCTS-Solver、Implicit Minimax、Descent/UBFM、MCPS）</td></tr>
   </tbody>
 </table>
 </section>
@@ -2400,99 +2573,6 @@ new Chart(document.getElementById('chartPostFixLoss'), {
     scales: {
       x: { title: { display: true, text: '分段區間（10-bin 等分）' } },
       y: { min: 0.15, max: 0.28, title: { display: true, text: '平均總損失 (Lp + Lv)' } }
-    },
-    plugins: { legend: { position: 'bottom' } }
-  }
-});
-
-new Chart(document.getElementById('chartStage2Eval'), {
-  type: 'line',
-  data: {
-    datasets: [
-      {
-        label: 'v2 (root_mean, 6k, 800s)',
-        data: [{x:500,y:57.5},{x:1000,y:46.2},{x:1500,y:67.5},{x:2000,y:63.8},{x:2500,y:65.0},{x:3000,y:65.0},{x:3500,y:38.8},{x:4000,y:68.8}],
-        borderColor: '#f87171',
-        backgroundColor: '#f87171',
-        borderDash: [4, 3],
-        pointRadius: 3,
-        tension: 0.1
-      },
-      {
-        label: 'v2b (terminal, 60k, 1600s)',
-        data: [{x:500,y:72.5},{x:1000,y:85.0},{x:1500,y:67.5},{x:2000,y:66.2},{x:2500,y:73.8},{x:3000,y:71.2}],
-        borderColor: '#60a5fa',
-        backgroundColor: '#60a5fa',
-        pointRadius: 4,
-        tension: 0.1
-      },
-      {
-        label: 'v2c (terminal, 100k, 1600s)',
-        data: [{x:1000,y:62.5},{x:2000,y:66.2},{x:3000,y:67.5},{x:4000,y:71.2},{x:5000,y:67.5},{x:6000,y:68.8},{x:7000,y:57.5},{x:8000,y:77.5},{x:9000,y:71.2},{x:10000,y:75.0}],
-        borderColor: '#14b8a6',
-        backgroundColor: '#14b8a6',
-        pointRadius: 4,
-        tension: 0.1
-      }
-    ]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      x: { type: 'linear', min: 0, max: 10500, title: { display: true, text: 'Stage-2 局數' } },
-      y: { min: 30, max: 95, title: { display: true, text: '800v800 得分率 %（40 局）' } }
-    },
-    plugins: { legend: { position: 'bottom' } }
-  }
-});
-
-new Chart(document.getElementById('chartStage2Loss'), {
-  type: 'line',
-  data: {
-    labels: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
-    datasets: [
-      {
-        label: 'v2c Lv (100k terminal)',
-        data: [0.6644, 0.6450, 0.6385, 0.6335, 0.6297, 0.6345, 0.6328, 0.6321, 0.6371, 0.6368],
-        borderColor: '#14b8a6',
-        backgroundColor: '#14b8a6',
-        pointRadius: 3,
-        tension: 0.1
-      },
-      {
-        label: 'v2b Lv (60k terminal)',
-        data: [0.7662, 0.7217, 0.7120, 0.7096, 0.7103, 0.7206, 0.7236, 0.7238, 0.7324, 0.7345],
-        borderColor: '#60a5fa',
-        backgroundColor: '#60a5fa',
-        pointRadius: 3,
-        tension: 0.1
-      },
-      {
-        label: 'v2 Lv (6k root_mean 坍塌)',
-        data: [0.0221, 0.0224, 0.0214, 0.0223, 0.0224, 0.0221, 0.0220, 0.0212, 0.0212, 0.0221],
-        borderColor: '#f87171',
-        backgroundColor: '#f87171',
-        borderDash: [4, 3],
-        pointRadius: 3,
-        tension: 0.1
-      },
-      {
-        label: 'v2c Lp (KL 單調降)',
-        data: [0.1245, 0.1222, 0.1212, 0.1191, 0.1157, 0.1141, 0.1144, 0.1135, 0.1123, 0.1118],
-        borderColor: '#f59e0b',
-        backgroundColor: '#f59e0b',
-        pointRadius: 3,
-        tension: 0.1
-      }
-    ]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    scales: {
-      x: { title: { display: true, text: '分段區間（10-bin 等分）' } },
-      y: { min: 0, max: 0.85, title: { display: true, text: '平均損失 (Lv / Lp)' } }
     },
     plugins: { legend: { position: 'bottom' } }
   }
