@@ -100,7 +100,7 @@ Any UTTT state $s$ is encoded into a fixed $4\times 9\times 9$ float32 tensor $\
 \begin{enumerate}
   \item Plane 0: current player's stones (binary).
   \item Plane 1: opponent's stones (binary).
-  \item Plane 2: side-to-move indicator (all $1$ if X to move, all $0$ if O to move).
+  \item Plane 2: side-to-move indicator (all $1$ if X to move, all $0$ if O to move). Although parity could in principle be inferred from total stone count, supplying an explicit colour plane lets early $3\times 3$ convolutions sense first-mover tempo directly without global counting, following standard AlphaZero encoding~\cite{silver2018general}.
   \item Plane 3: legal-move indicator mask ($1$ on cells in $\mathcal{L}(s)$, $0$ elsewhere).
 \end{enumerate}
 A critical indexing distinction exists between the flat policy vector and the 2D convolutional grid. Policy logits and targets use \emph{macro-major} indexing $k = 9m + i$ ($m,i \in \{0,\dots,8\}$), whereas the CNN operates on \emph{spatial} row-major coordinates $(r,c)$ with
@@ -141,13 +141,36 @@ The native search library \code{sba\_engine} (\code{src/sba-engine/} linking \co
   \end{tabularx}
 \end{table}
 
-Table~\ref{tab:classical} summarizes the native performance gains and classical comparisons. Under the optimized C backend at 300 simulations ($n=30$ per pairing, $\pm 9\%$), UCT, RAVE, and GRAVE are statistically indistinguishable, superseding earlier small-sample observations (D8/D12 $\to$ D21). Depth-4 Minimax outperforms MCTS only at low budgets, with the crossover occurring around 1,200--1,600 simulations (D20).
+Table~\ref{tab:classical} summarizes the native performance gains and low-budget round-robin comparisons. Under the optimized C backend at 300 simulations ($n=30$ per pairing, $\pm 9\%$), UCT, RAVE, and GRAVE are statistically indistinguishable, superseding earlier small-sample observations (D8/D12 $\to$ D21). Depth-4 Minimax outperforms MCTS only at low budgets, with the crossover occurring around 1,200--1,600 simulations (D20). When the search budget scales to 1,600 simulations / depth 5 against a canonical Plain MCTS@800 ladder ($n=40$, $\pm 8\%$; Table~\ref{tab:classical_ladder}), AMAF-guided \code{MCTS+GRAVE} with heuristic rollouts pulls clearly ahead at \textbf{85.0\%} (\score{33}{2}{5}), establishing it as the strongest classical baseline evaluated in Section~\ref{sec:stage2}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Classical engine ladder at 1,600 simulations (or depth 5) vs.\ Plain MCTS@800 (no heuristic, \code{tree\_reuse=false}, \code{opening\_book=false}, $n=40$ games/engine, conservative $\sigma \approx \pm 8\%$). Rollout engines use default heuristic rollouts.}
+  \label{tab:classical_ladder}
+  \small
+  \begin{tabularx}{\linewidth}{@{}Xccc@{}}
+    \toprule
+    Classical Engine & Budget / Setting & Record (W/D/L) & Score vs.\ Plain@800 \\
+    \midrule
+    \textbf{MCTS+GRAVE} (strongest classical) & 1600 sims (heuristic) & \score{33}{2}{5} & \textbf{85.0\%} \\
+    Descent & 1600 sims (eval-based) & \score{29}{7}{4} & 81.2\% \\
+    MCTS+RAVE & 1600 sims (heuristic) & \score{31}{2}{7} & 80.0\% \\
+    Minimax (alpha-beta) & depth 5 (eval-based) & \score{27}{9}{4} & 78.8\% \\
+    MCTS+MCPS & 1600 sims (heuristic) & \score{28}{6}{6} & 77.5\% \\
+    Minimax Pro (PVS + TT + LMR) & depth 5 (eval-based) & \score{27}{7}{6} & 76.2\% \\
+    UBFM & 1600 sims (eval-based) & \score{26}{7}{7} & 73.8\% \\
+    MCTS (UCT) & 1600 sims (heuristic) & \score{26}{5}{9} & 71.2\% \\
+    Flat MCTS & 1600 sims (heuristic) & \score{25}{5}{10} & 68.8\% \\
+    MCTS+Hybrid (Solver + Implicit MM) & 1600 sims (heuristic) & \score{22}{5}{13} & 61.2\% \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
 
 \section{AlphaZero Network, Batched PUCT, and Training Recipe}
 \label{sec:az}
 
 \subsection{Residual Network Architecture (\code{AZNet})}
-The neural network \code{AZNet(9, 128, 5)} follows the dual-head residual architecture of~\cite{silver2017mastering,he2016deep} with Batch Normalization~\cite{ioffe2015batch}: an input $3\times 3$ convolution ($4 \to 128$ channels), $5$ residual blocks (two $3\times 3$ convolutions with 128 channels each), a policy head ($1\times 1$ conv to 2 channels $\to$ linear layer to 81 logits), and a value head ($1\times 1$ conv to 1 channel $\to$ 64-unit ReLU MLP $\to \tanh$ scalar $v \in [-1,1]$). Total parameter count is $1{,}579{,}658$ ($\approx 1.58\text{M}$), serialized in a single \code{.safetensors} checkpoint (D74). At inference time, BatchNorm parameters are statically folded into the preceding convolution weights inside the Rust/Vulkan backend (\code{src/sba-core}).
+The neural network \code{AZNet(9, 128, 5)} follows the dual-head residual architecture of~\cite{silver2017mastering,he2016deep} with Batch Normalization~\cite{ioffe2015batch}: an input $3\times 3$ convolution ($4 \to 128$ channels), $5$ residual blocks (two $3\times 3$ convolutions with 128 channels each), a policy head ($1\times 1$ conv $128 \to 8$ channels $\to$ flattened $648 \to 81$ logits), and a value head ($1\times 1$ conv $128 \to 8$ channels $\to$ flattened $648 \to 64$-unit ReLU MLP $\to \tanh$ scalar $v \in [-1,1]$). Total training parameter count is $1{,}579{,}658$ ($\approx 1.58\text{M}$, reducing to $1{,}576{,}810$ inference parameters after BatchNorm folding), serialized in a single \code{.safetensors} checkpoint (D74). At inference time, BatchNorm parameters are statically folded into the preceding convolution weights inside the Rust/Vulkan backend (\code{src/sba-core}).
 
 \subsection{Batched PUCT with Virtual Loss and FPU Reduction}
 Tree search selects child $a \in \mathcal{L}(s)$ maximizing the PUCT criterion~\cite{rosin2011multi,silver2017mastering}:
@@ -155,7 +178,7 @@ Tree search selects child $a \in \mathcal{L}(s)$ maximizing the PUCT criterion~\
   a^* = \arg\max_{a \in \mathcal{L}(s)} \left[ Q_{\text{cur}}(s,a) + c_{\text{puct}} \, P(s,a) \frac{\sqrt{N(s) + N_v(s)}}{1 + N(s,a) + N_v(s,a)} \right],
   \label{eq:puct}
 \end{equation}
-where $c_{\text{puct}} = 1.5$, $Q_{\text{cur}}(s,a) = -Q(s,a)$ reflects zero-sum perspective negation, $N_v$ denotes in-flight virtual visits ($\text{VL} = 2.0$, D13) to diversify leaf selection within a batch, and unvisited children receive First Play Urgency (FPU) reduction of $0.25$ relative to the parent's value estimate (D102). Prior probabilities $P(s,a)$ are masked to $\mathcal{L}(s)$ before softmax normalization, with root Dirichlet noise $\text{Dir}(\alpha=0.3)$, $\varepsilon=0.25$ during self-play. Leaf evaluations are padded to a fixed batch width of 256 (D17) to avoid dynamic kernel recompilation and amortize host-device latency.
+where $c_{\text{puct}} = 1.5$, $Q_{\text{cur}}(s,a) = -Q(s,a)$ reflects zero-sum perspective negation, $N_v$ denotes in-flight virtual visits ($\text{VL} = 2.0$, D13) to diversify leaf selection within a batch, and unvisited children receive First Play Urgency (FPU) reduction of $0.25$ relative to the parent's value estimate (D102). Prior probabilities $P(s,a)$ are masked to $\mathcal{L}(s)$ before softmax normalization, with root Dirichlet noise $\text{Dir}(\alpha=0.3)$, $\varepsilon=0.25$ during self-play. Under the legacy PyTorch/MIOpen training path, leaf evaluations are padded to a fixed batch width of 256 (D17) to avoid dynamic kernel re-benchmarking; in contrast, the native Vulkan backend (\path{docs/latex/vulkan.tex}) dispatches exact row counts with zero padding overhead.
 
 \subsection{Loss Function, $D_4$ Augmentation, and Optimization}
 Given self-play or distilled tuples $(s_t, \boldsymbol{\pi}_t, z_t)$, the training objective is
@@ -279,9 +302,9 @@ Code audit (D75) isolated five root causes behind the legacy failure: (1)~unconj
 
 Notably, naive Stage-2 continuation with a small replay buffer (\code{s2v3}, terminal $\pm 1$ targets) preserved raw policy accuracy ($98.8$--$100.0\%$) yet drove value-head saturation ($|v|>0.9$) from $0.0\%$ to $10.7\%$ and degraded 200v200 score from $75.0\%$ to $16.3\%$.
 
-\subsection{Stage-2 Self-Play Ablation (\code{v2} $\to$ \code{v2b} $\to$ \code{v2c})}
+\subsection{Stage-2 Self-Play Recipe Progression (\code{v2} $\to$ \code{v2b} $\to$ \code{v2c})}
 \label{sec:stage2}
-With native Vulkan \code{wave32} Cooperative Matrix inference accelerating Colab L4 Stage-2 self-play to $0.28$--$0.49\,\text{s/game}$, we conducted a controlled three-run Stage-2 ablation starting from \code{s1v4} (Table~\ref{tab:stage2}, Figs.~\ref{fig:stage2_ablation}--\ref{fig:v2c_curve}).
+With native Vulkan \code{wave32} Cooperative Matrix inference accelerating Colab L4 Stage-2 self-play to $0.28$--$0.49\,\text{s/game}$, we conducted a three-run Stage-2 recipe progression starting from \code{s1v4} (Table~\ref{tab:stage2}, Figs.~\ref{fig:stage2_ablation}--\ref{fig:v2c_curve}). Because \code{v2} $\to$ \code{v2b} simultaneously adjusts value target, replay window, simulation count, learning rate, and update frequency, these runs serve as a staged recipe comparison rather than a strict one-factor-at-a-time ablation.
 
 \begin{table}[t]
   \centering
@@ -316,11 +339,11 @@ With native Vulkan \code{wave32} Cooperative Matrix inference accelerating Colab
   \label{fig:v2c_curve}
 \end{figure}
 
-Three findings emerge from this ablation:
+Three empirical observations emerge from this progression:
 \begin{enumerate}
-  \item \textbf{Self-bootstrapping collapse under \code{root\_mean} without an external teacher}: In \code{v2}, regressing onto the network's own root value within a tiny 6k-position buffer ($\approx 150$ games) drove $L_v$ down to $0.0221$ as an echo of its own predictions, yet degraded actual playing strength to $48.8\%$ (\score{16}{7}{17}) against \code{s1v4}.
-  \item \textbf{Stable terminal-value learning via large sliding windows and gentle fine-tuning}: Switching to ground-truth terminal outcomes $\pm 1$ with a 60k$\to$100k replay buffer ($\approx 1{,}500$--$2{,}500$ games), \code{sims=1600}, \code{steps\_per\_game=1}, and cosine-decayed learning rate ($10^{-4} \to 1.6\times 10^{-5}$) prevented the \code{tanh} saturation observed in \code{s2v3} and lifted \code{v2b} to $70.0\%$ (\score{25}{6}{9}) over \code{s1v4} at 800v800.
-  \item \textbf{Long-horizon monotonic policy convergence (\code{v2c})}: Continuing for 10,000 games reduced 10-bin $L_p$ monotonically ($0.1245 \to 0.1118$), while $L_v$ reached a trough of $0.6297$ at Bin~5 and thereafter stabilized in $0.63$--$0.64$ without saturation---consistent with the gradual rise in $L_v / L_p \in [5.0, 6.0]$ as policy loss kept shrinking (Fig.~\ref{fig:v2c_curve}). Final head-to-head benchmarks confirm decisive margins over every classical engine (Table~\ref{tab:final_bench}).
+  \item \textbf{Self-bootstrapping collapse under small-buffer \code{root\_mean} (\code{v2})}: Regressing onto the network's own root value without an external teacher within a tight 6k-position buffer ($\approx 150$ games, \code{steps=2}) drove $L_v$ down to $0.0221$ as an echo of its own predictions, yet degraded actual playing strength to $48.8\%$ (\score{16}{7}{17}) against \code{s1v4}.
+  \item \textbf{Stable terminal-value transition and expected $L_p$ shift (\code{v2b})}: Switching to ground-truth terminal outcomes $\pm 1$ with a 60k replay window ($\approx 1{,}500$ games), \code{sims=1600}, \code{steps\_per\_game=1}, and cosine-decayed learning rate ($10^{-4} \to 1.6\times 10^{-5}$) prevented the \code{tanh} saturation observed in \code{s2v3} and lifted \code{v2b} to $70.0\%$ (\score{25}{6}{9}) over \code{s1v4} at 800v800. Notably, \code{v2b}'s 10-bin $L_p$ rose from $0.0956$ to $0.1238$ over these 3,000 games---an expected distribution-shift effect as the replay buffer transitions from fixed Stage-1 C-MCTS teacher targets to evolving self-play positions with root Dirichlet noise.
+  \item \textbf{Long-horizon monotonic policy convergence (\code{v2c})}: Continuing for 10,000 games under a 100k sliding window reduced 10-bin $L_p$ monotonically ($0.1245 \to 0.1118$) on the stabilized self-play distribution, while $L_v$ reached a trough of $0.6297$ at Bin~5 and thereafter stabilized in $0.63$--$0.64$ without saturation---consistent with the gradual rise in $L_v / L_p \in [5.0, 6.0]$ as policy loss kept shrinking (Fig.~\ref{fig:v2c_curve}). Final head-to-head benchmarks confirm decisive margins over every classical engine (Table~\ref{tab:final_bench}).
 \end{enumerate}
 
 \begin{table}[t]
@@ -351,7 +374,7 @@ On a 1.58M-parameter network, Python/PyTorch self-play is bound by kernel launch
 \label{sec:discussion}
 
 \paragraph{Limitations.}
-First, while $n=40$--$100$ paired-opening evaluations establish clear separation between \code{v2c} and classical engines (all margins exceed $3.5\sigma$), subtle Elo differences between intermediate Stage-2 checkpoints remain within $\pm 8\%$ sampling noise. Second, \code{AZNet(9, 128, 5)} was fixed throughout; iso-parameter architectural comparisons (e.g., Vision Transformer / attention backbones with AMAF priors) remain unexplored.
+Four limitations qualify our results. First, while $n=40$--$100$ paired-opening evaluations establish clear separation ($>3.5\sigma$) between \code{v2c} and classical engines, we did not run a high-sample ($n\ge 200$) direct head-to-head match between \code{v2c} and \code{v2b}; because their $n=40$ scores against \code{s1v4}@800 ($61.2\%$ vs.\ $70.0\%$) lie within $0.8\sigma$ sampling noise, \code{v2c}'s selection rests primarily on its monotonic 100k-window policy convergence and full multi-engine ladder rather than a statistically significant direct defeat of \code{v2b}. Second, because \code{v2} $\to$ \code{v2b} modified five hyperparameters jointly, isolating the exact individual contribution of \code{root\_mean} vs.\ buffer size and \code{steps\_per\_game} requires future single-factor ablations. Third, all matchups in Table~\ref{tab:final_bench} are \emph{equal-simulation} rather than \emph{equal-time} benchmarks: because single-threaded C11 \code{SbaBB} MCTS@800 completes in $0.63$--$14\,\text{ms}$ while Vulkan L4 Wave MCTS@800 takes $7.26\,\text{ms}$, classical engines can execute more simulations under a fixed wall-clock budget (e.g., $20$--$50\,\text{ms}$/move), warranting dedicated equal-time testing. Fourth, \code{AZNet(9, 128, 5)} was fixed throughout; iso-parameter architectural comparisons (e.g., Vision Transformer backbones with AMAF priors) remain unexplored.
 
 \paragraph{Future Work.}
 Promising extensions include: (i)~evaluating Gumbel AlphaZero~\cite{danihelka2022policy} for principled policy improvement at low simulation budgets ($T \le 200$); (ii)~hybrid value targets ($0.7\,v_{\text{root}} + 0.3\,z$) or extended \code{sims=3200} Stage-2 self-play; (iii)~model-based planning baselines such as MuZero~\cite{schrittwieser2020mastering} and standardized LightZero benchmarks~\cite{niu2023lightzero}; and (iv)~CPU SIMD/INT8 quantization for edge deployment without a Vulkan GPU.
