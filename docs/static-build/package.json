@@ -2,9 +2,14 @@
   "name": "sba-static-build",
   "private": true,
   "type": "module",
-  "description": "把 docs/ 的 HTML 報告建成零外部依賴的靜態版（LaTeX→inline SVG、highlight.js 預先上色、Chart.js→inline SVG），供無法執行 JavaScript 的檢視器（例如 Obsidian 的 HTML viewer 外掛）閱讀。",
+  "description": "把 docs/ 的 HTML 報告建成零外部依賴的靜態版（LaTeX→inline SVG、highlight.js 預先上色、OpenCC 繁轉簡、英文版建置），供無法執行 JavaScript 的檢視器閱讀。",
   "scripts": {
     "build:report": "node build-static.mjs ../AlphaZero_UTTT_Technical_Report.html ../static/AlphaZero_UTTT_Technical_Report.html",
+    "build:report:en": "node build-static.mjs ../AlphaZero_UTTT_Technical_Report.en.html ../static/AlphaZero_UTTT_Technical_Report.en.html",
+    "build:report:zh-hans": "npm run build:report && python convert-zh-hans.py ../static/AlphaZero_UTTT_Technical_Report.html ../static/AlphaZero_UTTT_Technical_Report.zh-Hans.html --config t2s",
+    "build:vulkan": "node build-static.mjs ../Vulkan_Technical_Report.html ../static/Vulkan_Technical_Report.html",
+    "build:vulkan:zh-hans": "npm run build:vulkan && python convert-zh-hans.py ../static/Vulkan_Technical_Report.html ../static/Vulkan_Technical_Report.zh-Hans.html --config t2s",
+    "build:all": "python build-all.py --config t2s",
     "build:design": "node build-static.mjs ../Transformer-AZ-AMAF-Design.html ../static/Transformer-AZ-AMAF-Design.html"
   },
   "dependencies": {
