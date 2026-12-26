@@ -62,7 +62,7 @@
 
 % ── Abstract ──────────────────────────────────────────────────────────────
 \begin{abstract}
-Ultimate Tic-Tac-Toe (UTTT) couples local $3\times 3$ tactical sub-boards with a transitive macro-board routing rule, creating long-horizon dependencies that challenge fixed-depth classical search. This report presents a complete AlphaZero training, evaluation, and native inference stack for UTTT implemented across a Rust rule/state layer (\code{src/sba-game}), a C/Rust classical search backend (\code{sba\_engine}), a torch-free native Vulkan inference engine (\code{src/sba-core}), and a PyTorch training loop (\code{src/az/alphazero.py}) unified on single \code{.safetensors} checkpoints. We first benchmark classical search families (Minimax with alpha-beta pruning, UCT, RAVE, GRAVE, MCTS-Hybrid, UBFM, Descent, and MCPS) and show that native C bitboard kernels accelerate 800-simulation MCTS by ${\sim}37\times$ ($530\,\text{ms} \to 14\,\text{ms}$) while 8-thread root parallelization adds $5.8\times$. On the deep learning side, we diagnose five compounding defects in an earlier legacy pipeline that had stalled pure-network play at $23.3\%$ against equal-budget MCTS: a macro-major $D_4$ symmetry permutation bug corrupting $7/8$ of Ultimate targets, unmasked priors and policy losses, Adam vs.\ decoupled AdamW drift, policy target sharpening, and shallow Stage-1 targets. Correcting these defects yields a Stage-1 pure-network ($w=0$) model (\code{s1v4}, 15,000 cumulative games, \code{sims=1600}) achieving $100.0\%$ raw policy vs.\ Random ($n=40$) and surpassing C-engine MCTS across all equal-budget tiers ($93.8\%$ at 200v200, $70.0\%$ at 800v800, $63.3\%$ at 1600v1600). Controlled Stage-2 self-play ablations (\code{v2}, \code{v2b}, \code{v2c}) further demonstrate that small-buffer \code{root\_mean} targets suffer self-bootstrapping collapse ($L_v \approx 0.022$ yet $48.8\%$ vs.\ \code{s1v4}), whereas terminal $\pm 1$ outcomes paired with a 60k--100k sliding replay window, \code{sims=1600}, single-step updates, and low fine-tuning learning rates (\code{v2c}, $+13{,}000$ games) elevate equal-budget play to \textbf{94.5\%} vs.\ Plain MCTS@800 ($n=100, \pm 5\%$), \textbf{92.5\%} vs.\ Heuristic C MCTS@800 ($n=40, \pm 8\%$), \textbf{81.2\%} at 1600v1600 ($n=40, \pm 8\%$), and \textbf{78.8\%} vs.\ MCTS+GRAVE@1600 ($n=40, \pm 8\%$). Low-level Vulkan compute shaders, Cooperative Matrix dispatch, and GPU memory routing are documented in the companion repository report (\code{docs/Vulkan\_Technical\_Report.html}).
+Ultimate Tic-Tac-Toe (UTTT) couples local $3\times 3$ tactical sub-boards with a transitive macro-board routing rule, creating long-horizon dependencies that challenge fixed-depth classical search. This report presents a complete AlphaZero training, evaluation, and native inference stack for UTTT implemented across a Rust rule/state layer (\code{src/sba-game}), a C/Rust classical search backend (\code{sba\_engine}), a torch-free native Vulkan inference engine (\code{src/sba-core}), and a PyTorch training loop (\code{src/az/alphazero.py}) unified on single \code{.safetensors} checkpoints. We first benchmark classical search families (Minimax with alpha-beta pruning, UCT, RAVE, GRAVE, MCTS-Hybrid, UBFM, Descent, and MCPS) and show that native C bitboard kernels accelerate 800-simulation MCTS by ${\sim}37\times$ ($530\,\text{ms} \to 14\,\text{ms}$) while 8-thread root parallelization adds $5.8\times$. On the deep learning side, we diagnose five compounding defects in an earlier legacy pipeline that had stalled pure-network play at $23.3\%$ against equal-budget MCTS: a macro-major $D_4$ symmetry permutation bug corrupting $7/8$ of Ultimate targets, unmasked priors and policy losses, Adam vs.\ decoupled AdamW drift, policy target sharpening, and shallow Stage-1 targets. Correcting these defects yields a Stage-1 pure-network ($w=0$) model (\code{s1v4}, 15,000 cumulative games, \code{sims=1600}) achieving $100.0\%$ raw policy vs.\ Random ($n=40$) and surpassing C-engine MCTS across all equal-budget tiers ($93.8\%$ at 200v200, $70.0\%$ at 800v800, $63.3\%$ at 1600v1600). Controlled Stage-2 self-play ablations (\code{v2}, \code{v2b}, \code{v2c}) further demonstrate that small-buffer \code{root\_mean} targets suffer self-bootstrapping collapse ($L_v \approx 0.022$ yet $48.8\%$ vs.\ \code{s1v4}), whereas terminal $\pm 1$ outcomes paired with a 60k--100k sliding replay window, \code{sims=1600}, single-step updates, and low fine-tuning learning rates (\code{v2c}, $+13{,}000$ games) elevate benchmark play to \textbf{94.5\%} at 1600 vs.\ Plain MCTS@800 ($n=100, \pm 5\%$), \textbf{89.5\%} at 800v800 vs.\ Plain MCTS ($n=100, \pm 5\%$), \textbf{92.5\%} vs.\ Heuristic C MCTS@800 ($n=40, \pm 8\%$), \textbf{81.2\%} at 1600v1600 ($n=40, \pm 8\%$), and \textbf{78.8\%} vs.\ MCTS+GRAVE@1600 ($n=40, \pm 8\%$). Low-level Vulkan compute shaders, Cooperative Matrix dispatch, and GPU memory routing are documented in the companion repository report (\code{docs/Vulkan\_Technical\_Report.html}).
 \end{abstract}
 
 \noindent\textbf{Keywords:} Ultimate Tic-Tac-Toe, AlphaZero, Monte Carlo Tree Search, Self-Play RL, Ablation Study, Native Inference.
@@ -123,7 +123,7 @@ The native search library \code{sba\_engine} (\code{src/sba-engine/} linking \co
   \item \textbf{Exact $3^9$ Micro-Tablebase}: Lazy-built solver for $3\times 3$ sub-games (\code{data/tt\_normal.bin}, D38--D39).
 \end{itemize}
 
-\begin{table}[t]
+\begin{table}[htbp]
   \centering
   \caption{Summary of native classical search accelerations and equal-budget round-robin benchmarks (all scores $= (W + 0.5D)/n$, conservative $\sigma \approx 50\%/\sqrt{n}$).}
   \label{tab:classical}
@@ -185,7 +185,7 @@ Without this conjugation, all 7 non-identity symmetries map policy targets to wr
     Local Workstation & AMD Ryzen 9 9950X (16C/32T), 64 GB RAM & Native C MCTS, multi-process benchmarks \\
     Local GPU & AMD Radeon RX 7900 XTX (24 GB, gfx1100) & Legacy ROCm profiling, Vulkan CoopMat \\
     Cloud (D75 \& v2.0) & Google Colab Pro: NVIDIA L4 (23 GB) + 12 vCPU & Stage-1 (\code{s1v3}/\code{s1v4}) \& Stage-2 (\code{v2}/\code{v2b}/\code{v2c}) \\
-    Software Stack & Python 3.12/3.13, PyTorch 2.10/2.14, Rust \code{ash} 0.38 & Training, \code{.safetensors}, Vulkan \code{sba\_selfplay} \\
+    Software Stack & Python 3.12/3.13, PyTorch 2.10 (ROCm) / 2.14 (Colab), Rust \code{ash} 0.38 & Training, \code{.safetensors}, Vulkan \code{sba\_selfplay} \\
     \bottomrule
   \end{tabularx}
 \end{table}
@@ -297,7 +297,7 @@ With native Vulkan \code{wave32} Cooperative Matrix inference accelerating Colab
     \addlinespace[3pt]
     \code{v2b} (\code{s1v4}) & 3k / 1600 / \textbf{terminal} / 60k / 1e-4 / 1 & 24.3m & $0.0956 \to 0.1238$ & $0.7662 \to 0.7345$ & \begin{tabular}[t]{@{}l@{}}vs.\ \code{s1v4}@800 ($n=40,\pm 8\%$): \textbf{70.0\%}\\vs.\ \code{s1v4}@1600 ($n=40,\pm 8\%$): \textbf{65.0\%}\\vs.\ Plain@1600 ($n=50,\pm 7\%$): \textbf{92.0\%}\end{tabular} \\
     \addlinespace[3pt]
-    \textbf{\code{v2c}} (\code{v2b}) & 10k / 1600 / \textbf{terminal} / 100k / 8e-5 / 1 & 80.1m & \textbf{$0.1245 \to 0.1118$} & \textbf{$0.6644 \to 0.6368$} & \begin{tabular}[t]{@{}l@{}}vs.\ Plain@800 ($n=100,\pm 5\%$): \textbf{94.5\%}\\vs.\ MCTS@800 ($n=40,\pm 8\%$): \textbf{92.5\%}\\vs.\ MCTS@1600 ($n=40,\pm 8\%$): \textbf{81.2\%}\\vs.\ GRAVE@1600 ($n=40,\pm 8\%$): \textbf{78.8\%}\end{tabular} \\
+    \textbf{\code{v2c}} (\code{v2b}) & 10k / 1600 / \textbf{terminal} / 100k / 8e-5 / 1 & 80.1m & \textbf{$0.1245 \to 0.1118$} & \textbf{$0.6644 \to 0.6368$} & \begin{tabular}[t]{@{}l@{}}1600 vs.\ Plain@800 ($n=100,\pm 5\%$): \textbf{94.5\%}\\800v800 vs.\ Plain ($n=100,\pm 5\%$): \textbf{89.5\%}\\vs.\ MCTS@800 ($n=40,\pm 8\%$): \textbf{92.5\%}\\vs.\ MCTS@1600 ($n=40,\pm 8\%$): \textbf{81.2\%}\\vs.\ GRAVE@1600 ($n=40,\pm 8\%$): \textbf{78.8\%}\end{tabular} \\
     \bottomrule
   \end{tabular}}
 \end{table}
@@ -320,29 +320,32 @@ Three findings emerge from this ablation:
 \begin{enumerate}
   \item \textbf{Self-bootstrapping collapse under \code{root\_mean} without an external teacher}: In \code{v2}, regressing onto the network's own root value within a tiny 6k-position buffer ($\approx 150$ games) drove $L_v$ down to $0.0221$ as an echo of its own predictions, yet degraded actual playing strength to $48.8\%$ (\score{16}{7}{17}) against \code{s1v4}.
   \item \textbf{Stable terminal-value learning via large sliding windows and gentle fine-tuning}: Switching to ground-truth terminal outcomes $\pm 1$ with a 60k$\to$100k replay buffer ($\approx 1{,}500$--$2{,}500$ games), \code{sims=1600}, \code{steps\_per\_game=1}, and cosine-decayed learning rate ($10^{-4} \to 1.6\times 10^{-5}$) prevented the \code{tanh} saturation observed in \code{s2v3} and lifted \code{v2b} to $70.0\%$ (\score{25}{6}{9}) over \code{s1v4} at 800v800.
-  \item \textbf{Long-horizon monotonic policy convergence (\code{v2c})}: Continuing for 10,000 games reduced 10-bin $L_p$ monotonically ($0.1245 \to 0.1118$) alongside $L_v$ ($0.6644 \to 0.6368$), keeping $L_v/L_p \in [5.0, 6.0]$ (Fig.~\ref{fig:v2c_curve}). Final head-to-head benchmarks confirm decisive margins over every classical engine (Table~\ref{tab:final_bench}).
+  \item \textbf{Long-horizon monotonic policy convergence (\code{v2c})}: Continuing for 10,000 games reduced 10-bin $L_p$ monotonically ($0.1245 \to 0.1118$), while $L_v$ reached a trough of $0.6297$ at Bin~5 and thereafter stabilized in $0.63$--$0.64$ without saturation---consistent with the gradual rise in $L_v / L_p \in [5.0, 6.0]$ as policy loss kept shrinking (Fig.~\ref{fig:v2c_curve}). Final head-to-head benchmarks confirm decisive margins over every classical engine (Table~\ref{tab:final_bench}).
 \end{enumerate}
 
 \begin{table}[t]
   \centering
-  \caption{Final release (\code{v2.0.0}) head-to-head benchmarks of \code{az\_ultimate\_v2c} (pure network $w=0$, paired openings \code{open=2}).}
+  \caption{Final release (\code{v2.0.0}) head-to-head benchmarks of \code{az\_ultimate\_v2c} (pure network $w=0$, paired openings \code{open=2}, canonical benchmark config: \code{tree\_reuse=false}, \code{opening\_book=false}).}
   \label{tab:final_bench}
   \small
   \begin{tabularx}{\linewidth}{@{}Xcccc@{}}
     \toprule
     Opponent & Budget (AZ vs.\ Opp) & Games ($n$) & Record (W/D/L) & Score ($\pm\sigma$) \\
     \midrule
-    Plain MCTS (no heuristic) & 800 vs.\ 800 & 100 & \score{92}{5}{3} & \textbf{94.5\%} ($\pm 5\%$) \\
+    Plain MCTS (no heuristic) & 1600 vs.\ 800 & 100 & \score{92}{5}{3} & \textbf{94.5\%} ($\pm 5\%$) \\
+    Plain MCTS (no heuristic) & 800 vs.\ 800 & 100 & \score{86}{7}{7} & \textbf{89.5\%} ($\pm 5\%$) \\
     Heuristic C MCTS & 800 vs.\ 800 & 40 & \score{36}{2}{2} & \textbf{92.5\%} ($\pm 8\%$) \\
     Heuristic C MCTS & 1600 vs.\ 1600 & 40 & \score{31}{3}{6} & \textbf{81.2\%} ($\pm 8\%$) \\
     MCTS+GRAVE (strongest classical) & 1600 vs.\ 1600 & 40 & \score{27}{9}{4} & \textbf{78.8\%} ($\pm 8\%$) \\
     Stage-1 Champion (\code{s1v4}) & 800 vs.\ 800 & 40 & \score{20}{9}{11} & \textbf{61.2\%} ($\pm 8\%$) \\
     \bottomrule
   \end{tabularx}
+  \vspace{0.35em}
+  \par\raggedright\footnotesize\textit{Notes:} (1)~In-training \code{EVAL 10000} in Fig.~\ref{fig:v2c_curve} ($75.0\%$, \score{28}{4}{8}, $n=40$) uses a separate opening seed and the training-host default \code{config.toml} (with opening book enabled) rather than the canonical benchmark flags above, accounting for the $1.5\sigma$ spread vs.\ $92.5\%$. (2)~Against \code{s1v4}@800, \code{v2b} ($70.0\%$) and \code{v2c} ($61.2\%$) differ by $8.8\text{ pp} \approx 0.8\sigma$ under $n=40$ (two-sample SE $\approx 11\%$), well within sampling noise rather than overfitting.
 \end{table}
 
 \subsection{Throughput and Systems Profiling}
-On a 1.58M-parameter network, Python/PyTorch self-play is bound by kernel launch latency ($\approx 640\,\mu\text{s}$/conv on ROCm) and host-device synchronization ($+2.34\,\text{ms}$/wave on Windows ROCm), limiting 8-worker Python speedup to $2.96\times$ (Fig.~\ref{fig:legacy_d}). Moving MCTS and batched neural inference entirely into Rust with a single Vulkan command buffer, statically folded Conv+BatchNorm, and FP16 Cooperative Matrix kernels (\code{VK\_KHR\_cooperative\_matrix}, D76--D79, D106) reduced RX 7900 XTX batch-256 latency to $2.05\,\text{ms}$ and accelerated 16-game self-play by $12.5\times$ over the prior \code{burn/wgpu} backend (full profiling in \code{docs/Vulkan\_Technical\_Report.html}). On Colab Pro L4, \code{v2c} completed 10,000 games at \code{sims=1600} in 80.1 minutes ($0.48\,\text{s/game}$).
+On a 1.58M-parameter network, Python/PyTorch self-play is bound by kernel launch latency ($\approx 640\,\mu\text{s}$/conv on ROCm) and host-device synchronization ($+2.34\,\text{ms}$/wave on Windows ROCm), limiting 8-worker Python speedup to $2.96\times$ (Fig.~\ref{fig:legacy_d}). Moving MCTS and batched neural inference entirely into Rust with a single Vulkan command buffer, statically folded Conv+BatchNorm, and FP16 Cooperative Matrix kernels (\code{VK\_KHR\_cooperative\_matrix}, D76--D79, D106) reduced RX 7900 XTX batch-256 latency to $2.05\,\text{ms}$ ($12.5\times$ self-play speedup, Step~2) and, with Phase~A kernel fusion, further down to $1.63\,\text{ms}$ ($1.51\,\text{ms}$ min, $37.7\,\text{TFLOP/s}$) with $22.8\times$ 16-game self-play speedup ($4.67\,\text{s}$) over the prior \code{burn/wgpu} backend (full profiling in \path{docs/Vulkan_Technical_Report.html} and \path{docs/benchmarks.md}). On Colab Pro L4, \code{v2c} completed 10,000 games at \code{sims=1600} in 80.1 minutes ($0.48\,\text{s/game}$).
 
 \section{Discussion, Limitations, and Future Work}
 \label{sec:discussion}
@@ -356,7 +359,7 @@ Promising extensions include: (i)~evaluating Gumbel AlphaZero~\cite{danihelka202
 \section{Conclusion}
 \label{sec:conclusion}
 
-We presented the complete algorithmic, experimental, and systems engineering record of SBA \code{v2.0.0} for Ultimate Tic-Tac-Toe. Systematic diagnosis of five silent training defects (D75) transformed a stalled pure-network pipeline ($23.3\%$ vs.\ MCTS@800) into a Stage-1 model (\code{s1v4}) that beats C-engine MCTS across all budgets. Controlled Stage-2 self-play ablations further resolved the stability gap between self-bootstrapping collapse (\code{root\_mean} on small buffers) and value-head saturation (naive terminal $\pm 1$), yielding the \code{v2c} release model that scores $94.5\%$ vs.\ Plain MCTS@800, $92.5\%$ vs.\ Heuristic C MCTS@800, $81.2\%$ at 1600v1600, and $78.8\%$ vs.\ MCTS+GRAVE@1600, all executed without a Python runtime via native Rust/Vulkan inference.
+We presented the complete algorithmic, experimental, and systems engineering record of SBA \code{v2.0.0} for Ultimate Tic-Tac-Toe. Systematic diagnosis of five silent training defects (D75) transformed a stalled pure-network pipeline ($23.3\%$ vs.\ MCTS@800) into a Stage-1 model (\code{s1v4}) that beats C-engine MCTS across all budgets. Controlled Stage-2 self-play ablations further resolved the stability gap between self-bootstrapping collapse (\code{root\_mean} on small buffers) and value-head saturation (naive terminal $\pm 1$), yielding the \code{v2c} release model that scores $94.5\%$ at 1600 vs.\ Plain MCTS@800, $89.5\%$ at 800v800 vs.\ Plain MCTS, $92.5\%$ vs.\ Heuristic C MCTS@800, $81.2\%$ at 1600v1600, and $78.8\%$ vs.\ MCTS+GRAVE@1600, all executed without a Python runtime via native Rust/Vulkan inference.
 
 \appendix
 \section{Notation and Reproducibility}
@@ -383,6 +386,7 @@ We presented the complete algorithmic, experimental, and systems engineering rec
   \end{tabular}
 \end{table}
 
+\noindent\begin{minipage}{\linewidth}
 \paragraph{Reproducibility Commands.}
 All source code, golden tests, and native build scripts are publicly available at \url{https://github.com/TofuShawn/SBA} (GPL-3.0-or-later; this document CC BY-NC 4.0):
 \begin{lstlisting}[language=bash]
@@ -398,6 +402,7 @@ python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 40 --iters 800 --open
 # Compile this LaTeX paper (Tectonic / XeLaTeX)
 cd docs/latex && tectonic main.tex
 \end{lstlisting}
+\end{minipage}
 
 \bibliographystyle{plainnat}
 \bibliography{references}
