@@ -32,6 +32,14 @@
   pdfauthor={Chun Hin Fu}
 }
 
+\lstdefinelanguage{GLSL}{
+  keywords={layout, const, bool, uint, int, float, float16_t, f16vec4, vec4, shared, uniform, buffer, readonly, writeonly, in, void, define, ifdef, else, endif},
+  sensitive=true,
+  morecomment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]"
+}
+
 \lstdefinelanguage{Rust}{
   keywords={fn, let, mut, struct, impl, match, if, else, return, unsafe, as, pub, use, true, false, Some, None, Ok, Err},
   sensitive=true,
@@ -96,7 +104,7 @@ Table~\ref{tab:rx7900} and Figure~\ref{fig:latency} trace six backend generation
 
 \begin{table}[htbp]
   \centering
-  \caption{Radeon RX 7900 XTX (\code{wave64}) backend progression for \code{AZNet(9, 128, 5)} ($61.48\,\text{GFLOPs}$ at $N=256$).}
+  \caption{Radeon RX 7900 XTX (\code{wave64}) backend progression for \code{AZNet(9, 128, 5)} ($61.48\,\text{GFLOPs}$ at $N=256$). All batch latencies are end-to-end host wall-clock times (including H2D/D2H PCIe transfer, command submission, and \code{vkWaitForFences}).}
   \label{tab:rx7900}
   \footnotesize
   \resizebox{\linewidth}{!}{%
@@ -121,11 +129,19 @@ Table~\ref{tab:rx7900} and Figure~\ref{fig:latency} trace six backend generation
   \label{fig:latency}
 \end{figure}
 
-Table~\ref{tab:l4} validates cross-vendor portability on a cloud NVIDIA L4 (\code{wave32} CoopMat), where single-position latency drops from $2.412\,\text{ms}$ (PyTorch CUDA FP16) to \textbf{0.182\,ms} ($13.3\times$ speedup) and 64-game $\times$ 16-thread self-play sustains $156.1\,\text{pos/s}$. Across both vendors, golden tests (\path{tests/golden/}) pin $200/200$ top-1 move parity ($\text{KL} = 0.0000$) against PyTorch FP32 reference outputs.
+Table~\ref{tab:l4} validates cross-vendor portability on a cloud NVIDIA L4 (\code{wave32} CoopMat), where single-position end-to-end latency drops from $2.412\,\text{ms}$ (eager PyTorch CUDA FP16) to \textbf{0.182\,ms} ($13.3\times$ speedup) and 64-game $\times$ 16-thread self-play sustains $156.1\,\text{pos/s}$.
+
+\paragraph{Benchmark Methodology, Fairness Caveats, and Numerical Parity.}
+To avoid conflating precision, framework dispatch overhead, and raw compute throughput, three caveats apply to Tables~\ref{tab:rx7900}--\ref{tab:l4}:
+\begin{enumerate}
+  \item \textbf{End-to-end wall-clock vs.\ GPU-only timestamps}: All batch latencies in Tables~\ref{tab:rx7900} and~\ref{tab:l4} are host-side end-to-end wall-clock timings (covering host buffer write, queue submit, GPU execution, and D2H readback), whereas per-layer figures (e.g., $0.172\,\text{ms}$/layer in Section~\ref{sec:conv}) are pure GPU device intervals from \nolinkurl{vkCmdWriteTimestamp}.
+  \item \textbf{Precision and eager-mode baselines}: On RX 7900 XTX, the local PyTorch ROCm reference ($3.76\,\text{ms}$) runs in FP32; iso-precision FP32 Vulkan (Step~1) is $4.72\,\text{ms}$, so the $1.83\times$--$2.3\times$ advantage of Step~2 / Phase~A reflects the combined effect of FP16 Cooperative Matrix execution, kernel fusion, and zero-overhead command recording. On NVIDIA L4, both sides use FP16, but the PyTorch CUDA baseline runs in eager mode (without CUDA Graphs or \code{torch.compile}); thus the $13.3\times$ gain at $N=1$ primarily measures launch-overhead elimination, whereas the compute-bound $N=256$ tier ($1.30\times$ avg / $1.53\times$ min) isolates net kernel efficiency.
+  \item \textbf{Policy and Value Head parity}: On the FP32 path (Split-K / tiled FP32), \path{tests/test_wave_golden.py} pins exact integer equality on 200-sim MCTS visit counts and root \emph{value-head} error $< 10^{-6}$ (\code{VALUE\_TOL = 1e-6}) against frozen reference vectors. On the FP16 CoopMat path, golden tests (\path{tests/golden/}) confirm $200/200$ top-1 move parity ($\text{KL} = 0.0000$), max policy logit drift $\approx 5\times 10^{-4}$ (softmax $\approx 3\times 10^{-5}$), and scalar value-head $\tanh$ drift within FP16 accumulation bounds ($< 10^{-3}$) with zero divergence in MCTS move selection.
+\end{enumerate}
 
 \begin{table}[htbp]
   \centering
-  \caption{Cross-vendor NVIDIA L4 (\code{wave32} CoopMat, Google Colab Pro) comparison for \code{AZNet(9, 128, 5)}.}
+  \caption{Cross-vendor NVIDIA L4 (\code{wave32} CoopMat, Google Colab Pro) end-to-end wall-clock comparison for \code{AZNet(9, 128, 5)} vs.\ eager-mode PyTorch CUDA (FP16).}
   \label{tab:l4}
   \small
   \begin{tabularx}{\linewidth}{@{}Xccc@{}}
@@ -207,16 +223,39 @@ SBA therefore dispatches the 10 backbone $C=128$ convolutions across three adapt
   \label{fig:dispatch}
 \end{figure}
 
+\subsection{Cooperative Matrix Kernel Microarchitecture (\code{conv3x3\_c128\_coop.comp})}
+Because the 10 backbone $3\times 3$ convolutions represent $99.1\%$ of network FLOPs, overall throughput hinges on the microarchitecture of \path{src/sba-core/shaders/conv3x3_c128_coop.comp}:
+\begin{itemize}
+  \item \textbf{Workgroup and Grid Partitioning}: Each workgroup launches \code{local\_size\_x = 128} threads (2 subgroups on AMD RDNA3 \code{wave64}; 4 subgroups on NVIDIA/Intel \code{wave32}) over a 2D grid of $(\lceil M/64 \rceil, 2, 1)$ covering \code{M\_TILE = 64} rows and \code{N\_TILE = 64} output channels per workgroup. Splitting the 128 output channels across $g_y \in \{0,1\}$ doubles workgroup count to keep all 96 RDNA3 CUs saturated even at moderate batches ($N=16/64$) while halving per-workgroup \code{sB} LDS footprint and accumulator VGPR pressure (8 \code{MatC} tiles per subgroup on \code{wave64}; 4 on \code{wave32}).
+  \item \textbf{Double-Buffered LDS with $+8\,\text{f16}$ Bank-Conflict Padding}: The reduction dimension $K = 9\times 128 = 1{,}152$ is stepped in \code{K\_STEPS = 36} blocks of 32 (filter tap $t = k_b \gg 2 \in [0,8]$, channel group $g = k_b \bmod 4$), executing two $16\times 16\times 16$ \code{coopMatMulAdd} sub-steps per workgroup barrier. Double-buffered shared arrays \code{sA[2][64*40]} (\code{A\_STRIDE = 32 + 8 f16}, $5\,\text{KiB}$/buffer) and \code{sB[2][32*72]} (\code{B\_STRIDE = 64 + 8 f16}, $4.5\,\text{KiB}$/buffer) add $16\,\text{bytes}$ (4 banks) of stride padding to eliminate 32-bank LDS conflicts during \code{coopMatLoad}. Together with epilogue scratch \code{sC} ($2\,\text{KiB}$ on \code{wave64}, $4\,\text{KiB}$ on \code{wave32}), total LDS is $21\,\text{KiB}$ (\code{wave64}) / $23\,\text{KiB}$ (\code{wave32}) $\le 32\,\text{KiB}$, sustaining multi-workgroup occupancy per CU/SM.
+  \item \textbf{Implicit \code{im2col}, Zero-Padding, and Branch-Free Epilogue}: Macro \code{LOAD\_A} computes source coordinates $(i_y, i_x) = (y + k_y, x + k_x)$ on the fly, substituting \code{f16vec4(0.0)} whenever $i_y \notin [0,8]$ or $i_x \notin [0,8]$ without materializing an \code{im2col} buffer. Activations (\code{Src}/\code{Dst}/\code{Res}) stream directly via \code{f16vec4} with zero FP16$\leftrightarrow$FP32 round-trips, and pipeline specialization constants (\code{constant\_id 0 = SPEC\_RELU}, \code{1 = SPEC\_RESIDUAL}) eliminate runtime branches in the epilogue (Listing~1).
+\end{itemize}
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[language=GLSL,caption={Double-buffered bank-conflict-free LDS layout and implicit $3\times 3$ halo padding (\code{conv3x3\_c128\_coop.comp}, lines 32--95).}]
+#define M_TILE 64u
+#define N_TILE 64u
+#define K_STEPS 36u            // 9 spatial taps x 4 channel groups of 32
+#define A_STRIDE 40u           // 32 + 8 f16 pad (avoids 32-bank LDS conflicts)
+#define B_STRIDE 72u           // 64 + 8 f16 pad
+shared float16_t sA[2][64u * A_STRIDE]; // 2 x 5.0 KiB double-buffered
+shared float16_t sB[2][32u * B_STRIDE]; // 2 x 4.5 KiB double-buffered
+// Implicit 3x3 same-padding in LOAD_A: out-of-bounds halo cells load f16vec4(0.0)
+int a_iy = a_y + a_ky;  int a_ix = a_x + a_kx;
+bool a_ok = a_row_ok && a_iy >= 0 && a_iy <= 8 && a_ix >= 0 && a_ix <= 8;
+R0 = a_ok ? src_h4[a_cb + 0u] : f16vec4(0.0);
+\end{lstlisting}
+\end{minipage}
+
 \subsection{Phase A Kernel Fusion and Double-Buffered Pipelining}
-Moving beyond Step~2 ($2.05\,\text{ms}$), Phase~A eliminates non-backbone dispatch overhead and CPU-GPU serialization via three complementary upgrades in \path{src/sba-core/src/vulkan.rs}:
+Moving beyond Step~2 ($2.05\,\text{ms}$), Phase~A separates two orthogonal performance gains in \path{src/sba-core/src/vulkan.rs}:
 \begin{enumerate}
-  \item \textbf{Fused FP16 Input + Stem (\code{conv\_in\_c4\_to\_c128\_f16.comp})}: Merges planar input packing and the $4\to 128$ stem convolution into a single dispatch emitting FP16 activations directly into the residual tower, eliminating one full barrier and halving activation bandwidth.
-  \item \textbf{Fused Dual $1\times 1$ Head (\code{head\_dual\_c128\_f16.comp})}: Computes both the policy ($128\to 8$) and value ($128\to 8$) bottleneck projections in a single pass over the final residual activation tensor, saving a full VRAM read of the $N\times 81\times 128$ tensor.
-  \item \textbf{Double-Buffered \code{PipeSlot} Submission}: Allocates a second independent runtime buffer, fence, and command-cache slot (\code{pipe\_slot}, lazily initialized on demand) so self-play worker threads can expand the next MCTS wave on CPU while the previous batch executes asynchronously on GPU. Together, these optimizations cut batch-256 latency from $2.05\,\text{ms}$ to $1.63\,\text{ms}$ ($1.51\,\text{ms}$ min) and nearly double 16-game self-play throughput ($8.52\,\text{s} \to 4.67\,\text{s}$, $22.8\times$ over \code{burn/wgpu}).
+  \item \textbf{Single-Batch Kernel Fusion ($2.05\,\text{ms} \to 1.63\,\text{ms}$, $-20.5\%$)}: (a)~\nolinkurl{conv_in_c4_to_c128_f16.comp} fuses planar input packing and the $4\to 128$ stem convolution into a single dispatch emitting FP16 activations directly into the residual tower; (b)~\code{head\_dual\_c128\_f16.comp} computes both policy ($128\to 8$) and value ($128\to 8$) projections in one pass over the final FP16 residual tensor, saving a full VRAM read. Because single-batch inference (\code{sba\_debug bench}) executes synchronously on slot~0 without pipelining, the $2.05 \to 1.63\,\text{ms}$ ($1.51\,\text{ms}$ min) reduction is attributable purely to kernel fusion and FP16 activation I/O.
+  \item \textbf{Double-Buffered \code{PipeSlot} Overlapping ($8.52\,\text{s} \to 4.67\,\text{s}$ self-play, $-45.2\%$)}: Allocating a second independent runtime buffer, fence, and command-cache slot (\code{pipe\_slot}, lazily initialized) allows multi-game self-play workers to expand the next MCTS wave on CPU while the previous batch executes asynchronously on GPU. Combined with the $-20.5\%$ single-batch fusion speedup, CPU-GPU overlap accounts for the remaining end-to-end jump from $12.5\times$ ($75.8\,\text{pos/s}$) to $22.8\times$ ($139.0\,\text{pos/s}$) on 16-game self-play (an isolated toggle benchmark separating fusion-only vs.\ \code{PipeSlot}-only self-play wall time is left for future automated profiling).
 \end{enumerate}
 
 \subsection{SPIR-V Shader Inventory and Dispatch Implementation}
-All compute shaders (\path{src/sba-core/shaders/*.comp}) are pre-compiled via \code{glslc} into standard SPIR-V~\cite{khronos2024spirv} binaries and embedded via \code{include\_bytes!}, eliminating any Vulkan SDK build or runtime dependency. Table~\ref{tab:shaders} catalogs the embedded SPIR-V modules, and Listing~1 shows the verbatim FP32 fallback tile selector in \code{vulkan.rs}.
+All compute shaders (\path{src/sba-core/shaders/*.comp}) are pre-compiled via \code{glslc} into standard SPIR-V~\cite{khronos2024spirv} binaries and embedded via \code{include\_bytes!}, eliminating any Vulkan SDK build or runtime dependency. Table~\ref{tab:shaders} catalogs the embedded SPIR-V modules, and Listing~2 shows the verbatim FP32 fallback tile selector in \code{vulkan.rs}.
 
 \begin{table}[htbp]
   \centering
@@ -268,7 +307,7 @@ fn choose_fast_variant(&self, n: usize) -> Option<(u32, u32, vk::Pipeline)> {
 
 On modern discrete GPUs with Resizable BAR (ReBAR) enabled, VRAM exposes \code{DEVICE\_LOCAL | HOST\_VISIBLE | HOST\_COHERENT}~\cite{amd2023gpuopen}. Using a single boolean (\code{direct\_io}) to bypass staging buffers in both directions triggers a severe hardware pitfall: ReBAR VRAM is mapped as \emph{Write-Combining (WC), Uncached} on the CPU. While sequential CPU writes stream at full PCIe bandwidth, any CPU read misses L1/L2/L3 caches and stalls across the PCIe bus on every transaction---degrading readback by $10$--$50\times$.
 
-Decision D99 resolves this by splitting \code{RuntimeState} into two independent flags (Listing~2, Figure~\ref{fig:rebar}, Table~\ref{tab:vram}):
+Decision D99 resolves this by splitting \code{RuntimeState} into two independent flags (Listing~3, Figure~\ref{fig:rebar}, Table~\ref{tab:vram}):
 \begin{itemize}
   \item \code{direct\_in}: Enabled whenever \code{DEVICE\_LOCAL | HOST\_VISIBLE | HOST\_COHERENT} is available (both ReBAR discrete GPUs and unified APUs), allowing zero-staging WC direct input writes.
   \item \code{direct\_out}: Enabled \emph{strictly} when \code{HOST\_CACHED} is also present (unified APU/iGPU memory). Discrete GPUs always set \code{direct\_out = false}, letting the GPU DMA-push the $N \times 82$ outputs into cached system staging RAM before CPU readout.
