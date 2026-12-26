@@ -60,19 +60,24 @@ pub enum MenuField {
 
 pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
     let mut fields = vec![MenuField::BoardKind, MenuField::PlayMode];
+    let is_ult = app.board_kind == BoardKind::Ultimate;
     match app.play_mode {
         PlayMode::PvP => {}
         PlayMode::PvC => {
             fields.push(MenuField::HumanSide);
             fields.push(MenuField::OpponentEngine);
-            fields.push(MenuField::MctsBudget);
-            fields.push(MenuField::MinimaxDepth);
+            if is_ult {
+                fields.push(MenuField::MctsBudget);
+                fields.push(MenuField::MinimaxDepth);
+            }
         }
         PlayMode::CvC => {
             fields.push(MenuField::XEngine);
             fields.push(MenuField::OEngine);
-            fields.push(MenuField::MctsBudget);
-            fields.push(MenuField::MinimaxDepth);
+            if is_ult {
+                fields.push(MenuField::MctsBudget);
+                fields.push(MenuField::MinimaxDepth);
+            }
             fields.push(MenuField::CvcSpeed);
             fields.push(MenuField::CvcAuto);
         }
@@ -446,7 +451,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 }
             }
             MenuField::MinimaxDepth => {
-                let frac = (app.cfg.session.minimax_depth as f64 - 1.0) / 7.0;
+                let frac = (app.cfg.session.minimax_depth as f64 - 1.0) / 11.0;
                 row.push(Span::styled(
                     pad_label(ptr, tr(app.lang, "menu.minimax_depth"), 14),
                     label_st,

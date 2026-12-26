@@ -407,7 +407,7 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
             app.cfg.session.mcts_budget = BUDGET_PRESETS[next];
         }
         MenuField::MinimaxDepth => {
-            let next = (app.cfg.session.minimax_depth as isize + delta).clamp(1, 8) as i32;
+            let next = (app.cfg.session.minimax_depth as isize + delta).clamp(1, 12) as i32;
             app.cfg.session.minimax_depth = next;
         }
         MenuField::Workers => {
@@ -661,7 +661,7 @@ fn handle_menu_mouse(
                     }
                     MenuField::MinimaxDepth => {
                         app.cfg.session.minimax_depth =
-                            (1.0 + frac.clamp(0.0, 1.0) * 7.0).round() as i32;
+                            (1.0 + frac.clamp(0.0, 1.0) * 11.0).round() as i32;
                     }
                     MenuField::CvcSpeed => {
                         let steps = (frac.clamp(0.0, 1.0) * 9.0).round() as u64;

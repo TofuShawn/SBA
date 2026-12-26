@@ -204,7 +204,7 @@ class MenuPage(EndfieldPage):
         card_lay.addWidget(self.mcts_row)
 
         self.mm_depth = QSlider(Qt.Horizontal)
-        self.mm_depth.setRange(2, 6)
+        self.mm_depth.setRange(2, 12)
         self.mm_depth.setValue(4)
         self.mm_depth_row, _ = self._field_row(
             t("Minimax Depth (Ultimate)", "Minimax 深度（終極模式）"),
