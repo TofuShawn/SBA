@@ -21,12 +21,7 @@ QWidget {
 }
 
 QMainWindow { background: #191919; }
-QWidget#framelessShell {
-    background: #191919;
-    border: 1px solid #353535;
-    border-radius: 0;
-}
-QWidget#framelessShell[maximized="true"] { border: none; }
+QWidget#framelessShell { background: #353535; }
 QFrame#titleBar {
     background: #121212;
     border-bottom: 1px solid #353535;
@@ -51,7 +46,7 @@ QPushButton#winBtn:hover { background: #2A2A2A; color: #EDEDED; }
 QPushButton#winBtn:pressed { background: #353535; color: #FFFA00; }
 QPushButton#winCloseBtn:hover { background: #C42B1C; color: #FFFFFF; }
 QPushButton#winCloseBtn:pressed { background: #A12015; color: #FFFFFF; }
-QStackedWidget { background: transparent; }
+QStackedWidget { background: #191919; }
 QWidget#pageMenu, QWidget#pageGame, QWidget#pageSettings { background: transparent; }
 
 QFrame#card {

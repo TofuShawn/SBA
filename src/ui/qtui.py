@@ -930,10 +930,7 @@ class TitleBar(QFrame):
         return btn
 
     def _toggle_maximize(self):
-        if self._window.isMaximized():
-            self._window.showNormal()
-        else:
-            self._window.showMaximized()
+        self._window.toggle_maximize()
 
     def sync_maximized(self, is_max):
         self.max_btn.setText("❐" if is_max else "□")
@@ -941,6 +938,8 @@ class TitleBar(QFrame):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.position().y() >= _RESIZE_MARGIN:
+            if self._window.is_window_maximized():
+                self._window.toggle_maximize()
             handle = self._window.windowHandle()
             if handle is not None and handle.startSystemMove():
                 event.accept()
@@ -974,6 +973,9 @@ class TitleBar(QFrame):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        self._maximized = False
+        self._normal_geo = None
+        self._resize_cursor = None
         self.setWindowFlags(
             Qt.Window
             | Qt.FramelessWindowHint
@@ -981,7 +983,6 @@ class MainWindow(QMainWindow):
             | Qt.WindowMaximizeButtonHint
         )
         self.setAttribute(Qt.WA_Hover, True)
-        self.setMouseTracking(True)
         self.setWindowTitle(t("Ultimate Tic Tac Toe", "終極井字棋"))
         self.setWindowIcon(_app_icon())
         load_app_font()
@@ -990,12 +991,11 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(QSS)
         self.shell = QWidget()
         self.shell.setObjectName("framelessShell")
-        self.shell.setProperty("maximized", False)
-        shell_layout = QVBoxLayout(self.shell)
-        shell_layout.setContentsMargins(0, 0, 0, 0)
-        shell_layout.setSpacing(0)
+        self._shell_layout = QVBoxLayout(self.shell)
+        self._shell_layout.setContentsMargins(1, 1, 1, 1)
+        self._shell_layout.setSpacing(0)
         self.title_bar = TitleBar(self)
-        shell_layout.addWidget(self.title_bar)
+        self._shell_layout.addWidget(self.title_bar)
 
         self.stack = QStackedWidget()
         # local import: the page classes are lazy re-exports (H2 split)
@@ -1017,30 +1017,61 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.game_page)
         self.stack.addWidget(self.settings_page)
         self.stack.addWidget(self.lab_page)
-        shell_layout.addWidget(self.stack, 1)
+        self._shell_layout.addWidget(self.stack, 1)
         self.setCentralWidget(self.shell)
         self.resize(1024, 740)
 
+    def is_window_maximized(self):
+        return self._maximized or self.isMaximized() or self.isFullScreen()
+
+    def _apply_maximized_chrome(self, is_max):
+        m = 0 if is_max else 1
+        self._shell_layout.setContentsMargins(m, m, m, m)
+        self.title_bar.sync_maximized(is_max)
+        if is_max and self._resize_cursor is not None:
+            self._resize_cursor = None
+            self.unsetCursor()
+
+    def toggle_maximize(self):
+        """Toggle between normal geometry and the screen's available work area.
+        Avoids Qt/Windows promoting frameless `showMaximized()` into
+        `WindowFullScreen` (which covers the taskbar and breaks 1-click restore)."""
+        if self.is_window_maximized():
+            self._maximized = False
+            if self.isMaximized() or self.isFullScreen():
+                self.showNormal()
+            if self._normal_geo is not None:
+                self.setGeometry(self._normal_geo)
+            self._apply_maximized_chrome(False)
+            return
+        self._normal_geo = self.geometry()
+        self._maximized = True
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            self.setGeometry(screen.availableGeometry())
+        else:
+            self.showMaximized()
+        self._apply_maximized_chrome(True)
+
     def changeEvent(self, event):
         if event.type() == QEvent.WindowStateChange:
-            is_max = self.isMaximized()
-            self.title_bar.sync_maximized(is_max)
-            self.shell.setProperty("maximized", is_max)
-            self.shell.style().unpolish(self.shell)
-            self.shell.style().polish(self.shell)
+            is_max = self.is_window_maximized()
+            self._apply_maximized_chrome(is_max)
         super().changeEvent(event)
 
     def event(self, ev):
-        if ev.type() == QEvent.HoverMove and not self.isMaximized():
+        if ev.type() == QEvent.HoverMove and not self.is_window_maximized():
             cursor = _edge_cursor(_resize_edges(ev.position(), self.size()))
-            if cursor is not None:
-                self.setCursor(cursor)
-            else:
-                self.unsetCursor()
+            if cursor != self._resize_cursor:
+                self._resize_cursor = cursor
+                if cursor is not None:
+                    self.setCursor(cursor)
+                else:
+                    self.unsetCursor()
         return super().event(ev)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and not self.isMaximized():
+        if event.button() == Qt.LeftButton and not self.is_window_maximized():
             edges = _resize_edges(event.position(), self.size())
             handle = self.windowHandle()
             if edges and handle is not None and handle.startSystemResize(edges):
