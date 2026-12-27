@@ -204,6 +204,18 @@ impl AppConfig {
                 toml::Value::Boolean(self.engine.opening_book),
             );
             t.insert(
+                String::from("micro_tablebase"),
+                toml::Value::Boolean(self.engine.micro_tablebase),
+            );
+            t.insert(
+                String::from("rollout_heuristic"),
+                toml::Value::Boolean(self.engine.rollout_heuristic),
+            );
+            t.insert(
+                String::from("pro_time_ms"),
+                toml::Value::Integer(self.engine.pro_time_ms),
+            );
+            t.insert(
                 String::from("assistant_sims"),
                 toml::Value::Integer(self.engine.assistant_sims as i64),
             );
@@ -304,11 +316,17 @@ mod tests {
 
         let mut cfg = AppConfig::default();
         cfg.engine.workers = 12;
+        cfg.engine.micro_tablebase = false;
+        cfg.engine.rollout_heuristic = false;
+        cfg.engine.pro_time_ms = 16000;
         cfg.session.theme = String::from("IKB");
         cfg.save_to(&path).expect("save_to should parse document");
 
         let reloaded: AppConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(reloaded.engine.workers, 12);
+        assert!(!reloaded.engine.micro_tablebase);
+        assert!(!reloaded.engine.rollout_heuristic);
+        assert_eq!(reloaded.engine.pro_time_ms, 16000);
         assert_eq!(reloaded.session.theme, "IKB");
 
         let raw = std::fs::read_to_string(&path).unwrap();

@@ -19,6 +19,8 @@ os.environ.setdefault("TERM", "xterm-256color")
 
 import pytest  # noqa: E402
 
+pytestmark = pytest.mark.ui
+
 from az import rustbridge  # noqa: E402
 from engines import native as native_lib  # noqa: E402
 from session import SBA  # noqa: E402

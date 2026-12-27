@@ -82,6 +82,14 @@ enum TowerPath {
 }
 
 impl TowerPath {
+    const AUTOTUNE_CANDIDATES: [Self; 5] = [
+        Self::SplitK,
+        Self::FastSmall,
+        Self::FastLarge,
+        Self::CoopMat,
+        Self::WinogradCoop,
+    ];
+
     fn tag(self) -> &'static str {
         match self {
             Self::SplitK => "split",
@@ -557,6 +565,7 @@ struct RuntimeState {
     desc_sets: Vec<vk::DescriptorSet>,
 }
 
+#[cfg_attr(test, derive(Default))]
 struct Pipelines {
     dsl: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
@@ -657,18 +666,11 @@ impl VulkanNet {
     /// matrices (VK_KHR_cooperative_matrix); false when the device fell
     /// back to the fp32 kernels (or SBA_VK_FP32_CONV forced them).
     pub fn cooperative_matrix(&self) -> bool {
-        self.pipelines.conv_coop_plain.is_some()
-            && self.pipelines.conv_coop_res.is_some()
-            && self.pipelines.conv_in_f16.is_some()
-            && self.pipelines.head_dual_f16.is_some()
+        tower_path_supported(TowerPath::CoopMat, 1, &self.pipelines)
     }
 
     pub fn winograd_coop(&self) -> bool {
-        self.cooperative_matrix()
-            && self.pipelines.wino_in_f16.is_some()
-            && self.pipelines.wino_gemm_coop.is_some()
-            && self.pipelines.wino_out_plain.is_some()
-            && self.pipelines.wino_out_res.is_some()
+        tower_path_supported(TowerPath::WinogradCoop, 1, &self.pipelines)
     }
 
     /// Enable per-dispatch GPU timestamp capture (benchmark diagnostics).
@@ -1147,7 +1149,7 @@ impl VulkanNet {
             device,
             &mem_props,
             &plan,
-            pipelines.dsl,
+            &pipelines,
             guard.weights_buf.as_ref().unwrap().buffer,
             guard.weights_f16_buf.as_ref().unwrap().buffer,
             guard.weights_f16_buf.as_ref().unwrap().size,
@@ -1178,13 +1180,7 @@ impl VulkanNet {
         let instance = init.instance.take().unwrap();
 
         let default_table = default_tower_table(&pipelines);
-        let autotune_path = autotune_cache_path(
-            &device_props,
-            pipelines.conv_coop_plain.is_some()
-                && pipelines.conv_coop_res.is_some()
-                && pipelines.conv_in_f16.is_some()
-                && pipelines.head_dual_f16.is_some(),
-        );
+        let autotune_path = autotune_cache_path(&device_props, &pipelines);
         let cached_table = if fast {
             load_autotune_table(&autotune_path, &pipelines)
         } else {
@@ -1272,7 +1268,7 @@ impl VulkanNet {
                 &self.device,
                 &self.mem_props,
                 &self.plan,
-                self.pipelines.dsl,
+                &self.pipelines,
                 self.weights_buf.buffer,
                 self.weights_f16_buf.buffer,
                 self.weights_f16_buf.size,
@@ -1316,7 +1312,7 @@ impl VulkanNet {
                 &self.device,
                 &self.mem_props,
                 &self.plan,
-                self.pipelines.dsl,
+                &self.pipelines,
                 self.weights_buf.buffer,
                 self.weights_f16_buf.buffer,
                 self.weights_f16_buf.size,
@@ -2398,28 +2394,11 @@ impl VulkanNet {
     }
 
     fn run_autotune(&mut self, cache_path: &std::path::Path) {
-        let has_split = self.pipelines.split.is_some() && self.pipelines.reduce.is_some();
-        let has_small = self.pipelines.fast_small.is_some();
-        let has_large = self.pipelines.fast_large.is_some();
-        let has_coop = self.cooperative_matrix();
-        let has_wino = self.winograd_coop();
         for (idx, &n) in AUTOTUNE_BATCHES.iter().enumerate() {
-            let mut candidates = Vec::with_capacity(5);
-            if has_split && n <= SPLIT_MAX_BATCH {
-                candidates.push(TowerPath::SplitK);
-            }
-            if has_small {
-                candidates.push(TowerPath::FastSmall);
-            }
-            if has_large {
-                candidates.push(TowerPath::FastLarge);
-            }
-            if has_coop {
-                candidates.push(TowerPath::CoopMat);
-            }
-            if has_wino {
-                candidates.push(TowerPath::WinogradCoop);
-            }
+            let candidates: Vec<_> = TowerPath::AUTOTUNE_CANDIDATES
+                .into_iter()
+                .filter(|&path| tower_path_supported(path, n, &self.pipelines))
+                .collect();
             if candidates.len() <= 1 {
                 if let Some(&only) = candidates.first() {
                     self.tower_table[idx] = only;
@@ -2781,19 +2760,21 @@ fn pipeline_cache_path(props: &vk::PhysicalDeviceProperties) -> std::path::PathB
     ))
 }
 
-fn autotune_cache_path(props: &vk::PhysicalDeviceProperties, coopmat: bool) -> std::path::PathBuf {
-    let mode = if coopmat { "coop" } else { "fp32" };
+fn autotune_cache_path(props: &vk::PhysicalDeviceProperties, p: &Pipelines) -> std::path::PathBuf {
+    let kernels = TowerPath::AUTOTUNE_CANDIDATES
+        .into_iter()
+        .filter(|&path| tower_path_supported(path, AUTOTUNE_BATCHES[0], p))
+        .map(TowerPath::tag)
+        .collect::<Vec<_>>()
+        .join("-");
     pipeline_cache_dir().join(format!(
-        "sba_vk_autotune_v2_{:04x}_{:04x}_{:08x}_{mode}.txt",
+        "sba_vk_autotune_v3_{:04x}_{:04x}_{:08x}_{kernels}.txt",
         props.vendor_id, props.device_id, props.driver_version
     ))
 }
 
 fn default_tower_table(p: &Pipelines) -> [TowerPath; 6] {
-    let has_coop = p.conv_coop_plain.is_some()
-        && p.conv_coop_res.is_some()
-        && p.conv_in_f16.is_some()
-        && p.head_dual_f16.is_some();
+    let has_coop = tower_path_supported(TowerPath::CoopMat, 1, p);
     let has_split = p.split.is_some() && p.reduce.is_some();
     let small_or_large = if p.fast_small.is_some() {
         TowerPath::FastSmall
@@ -2831,10 +2812,7 @@ fn tower_path_supported(path: TowerPath, n: usize, p: &Pipelines) -> bool {
                 && p.head_dual_f16.is_some()
         }
         TowerPath::WinogradCoop => {
-            p.conv_coop_plain.is_some()
-                && p.conv_coop_res.is_some()
-                && p.conv_in_f16.is_some()
-                && p.head_dual_f16.is_some()
+            tower_path_supported(TowerPath::CoopMat, n, p)
                 && p.wino_in_f16.is_some()
                 && p.wino_gemm_coop.is_some()
                 && p.wino_out_plain.is_some()
@@ -3171,7 +3149,7 @@ unsafe fn build_runtime(
     device: &ash::Device,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
     plan: &PackedPlan,
-    dsl: vk::DescriptorSetLayout,
+    pipelines: &Pipelines,
     weights_buf: vk::Buffer,
     weights_f16_buf: vk::Buffer,
     weights_f16_size: vk::DeviceSize,
@@ -3202,7 +3180,7 @@ unsafe fn build_runtime(
         device,
         mem_props,
         plan,
-        dsl,
+        pipelines,
         weights_buf,
         weights_f16_buf,
         weights_f16_size,
@@ -3216,12 +3194,23 @@ unsafe fn build_runtime(
     Ok(rt)
 }
 
+fn winograd_scratch_words(capacity: usize, cpad: usize, p: &Pipelines) -> Result<usize, String> {
+    if !tower_path_supported(TowerPath::WinogradCoop, 1, p) {
+        // The shared descriptor layout still needs valid storage buffers.
+        return Ok(4);
+    }
+    // Each FP16 scratch buffer stores [16][capacity * 25][cpad] elements.
+    capacity
+        .checked_mul(16 * WINO_TILES_PER_BOARD * (cpad / 2))
+        .ok_or_else(|| format!("capacity {capacity} overflows Winograd scratch buffer size"))
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn fill_runtime(
     device: &ash::Device,
     mem_props: &vk::PhysicalDeviceMemoryProperties,
     plan: &PackedPlan,
-    dsl: vk::DescriptorSetLayout,
+    pipelines: &Pipelines,
     weights_buf: vk::Buffer,
     weights_f16_buf: vk::Buffer,
     weights_f16_size: vk::DeviceSize,
@@ -3368,14 +3357,7 @@ unsafe fn fill_runtime(
     rt.bufs.pol_head = mk_dev(head_floats)?;
     rt.bufs.val_head = mk_dev(head_floats)?;
     rt.bufs.partial = mk_dev(SPLIT_TAPS as usize * SPLIT_MAX_BATCH * 81 * cpad)?;
-    // Winograd F(2x2, 3x3) FP16 scratch buffers V and M ([16][capacity*25][cpad] f16).
-    let wino_f32_words = if plan.channels == 128 {
-        capacity
-            .checked_mul(16 * WINO_TILES_PER_BOARD * (cpad / 2))
-            .ok_or_else(|| format!("capacity {capacity} overflows Winograd scratch buffer size"))?
-    } else {
-        4
-    };
+    let wino_f32_words = winograd_scratch_words(capacity, cpad, pipelines)?;
     rt.bufs.wino_v = mk_dev(wino_f32_words)?;
     rt.bufs.wino_m = mk_dev(wino_f32_words)?;
     // Descriptor set layout:
@@ -3404,7 +3386,7 @@ unsafe fn fill_runtime(
             None,
         )
         .map_err(|e| format!("vkCreateDescriptorPool failed: {e:?}"))?;
-    let layouts = vec![dsl; n_sets];
+    let layouts = vec![pipelines.dsl; n_sets];
     rt.desc_sets = device
         .allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo {
             descriptor_pool: rt.desc_pool,
@@ -3689,5 +3671,66 @@ impl crate::worker::BatchNet for VulkanNet {
 
     fn collect_slot(&mut self, slot: usize) -> Result<crate::worker::NetRows, String> {
         self.collect_slot_rows(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coop_pipelines() -> Pipelines {
+        let present = Some(vk::Pipeline::null());
+        Pipelines {
+            fast_large: present,
+            conv_coop_plain: present,
+            conv_coop_res: present,
+            conv_in_f16: present,
+            head_dual_f16: present,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn autotune_cache_keys_include_winograd_availability() {
+        let props = vk::PhysicalDeviceProperties::default();
+        let mut pipelines = coop_pipelines();
+        let coop_path = autotune_cache_path(&props, &pipelines);
+        let present = Some(vk::Pipeline::null());
+        pipelines.wino_in_f16 = present;
+        pipelines.wino_gemm_coop = present;
+        pipelines.wino_out_plain = present;
+        assert_eq!(autotune_cache_path(&props, &pipelines), coop_path);
+
+        pipelines.wino_out_res = present;
+        let wino_path = autotune_cache_path(&props, &pipelines);
+        assert_ne!(wino_path, coop_path);
+        assert_eq!(
+            wino_path.file_name().and_then(|name| name.to_str()),
+            Some("sba_vk_autotune_v3_0000_0000_00000000_large-coop-wino_coop.txt")
+        );
+    }
+
+    #[test]
+    fn winograd_scratch_requires_all_pipelines() {
+        let mut pipelines = coop_pipelines();
+        assert_eq!(winograd_scratch_words(256, 128, &pipelines).unwrap(), 4);
+        assert_eq!(
+            winograd_scratch_words(512, 128, &Pipelines::default()).unwrap(),
+            4
+        );
+
+        let present = Some(vk::Pipeline::null());
+        pipelines.wino_in_f16 = present;
+        pipelines.wino_gemm_coop = present;
+        pipelines.wino_out_plain = present;
+        pipelines.wino_out_res = present;
+        assert_eq!(
+            winograd_scratch_words(256, 128, &pipelines).unwrap() * 4,
+            25 * 1024 * 1024
+        );
+        assert!(winograd_scratch_words(usize::MAX, 128, &pipelines).is_err());
+
+        pipelines.conv_in_f16 = None;
+        assert_eq!(winograd_scratch_words(256, 128, &pipelines).unwrap(), 4);
     }
 }

@@ -161,6 +161,7 @@ def test_ai_search_event_logged_by_get_ai_move(log_file):
     assert ev["elapsed_ms"] >= 0.0
 
 
+@pytest.mark.ui
 def test_qt_game_page_emits_game_lifecycle_and_macro_win(log_file, caplog):
     if not rustbridge.available():
         pytest.skip("sba_game native library not built")

@@ -61,7 +61,7 @@ Full tables and methodology: [`docs/benchmarks.md`](docs/benchmarks.md), [`docs/
 ### Requirements
 
 - **Python 3.12** (runtime deps: `pyside6-essentials`, `rich`).
-- **Prebuilt releases**: GitHub Releases bundle `bin/sba_engine`, `bin/sba_game`, `bin/sba_debug` (Vulkan AlphaZero), `bin/sba_tui`, and `models/az_ultimate.safetensors` — no `torch` or compiler needed.
+- **Prebuilt releases**: GitHub Releases bundle `bin/sba_engine`, `bin/sba_game`, `bin/sba_debug` (Vulkan AlphaZero), and `bin/sba_tui`. To use AlphaZero, manually download `az_ultimate.safetensors` from the separate release asset and place it at `models/az_ultimate.safetensors`. No `torch` or compiler is needed.
 - **From source**:
 
 ```bash
