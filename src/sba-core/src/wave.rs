@@ -15,15 +15,32 @@ use crate::tree::{
     expand_with_priors, search_once, softmax81, terminal_value, Evaluator, Tree, NO_NODE,
 };
 
-/// python's BATCH_SIZE: the default leaf-parallel wave width — the value
-/// the campaign's self-play targets are generated with.
+/// python's BATCH_SIZE: the default GPU coalescing batch width (and legacy
+/// wave width when explicitly requested).
 pub const DEFAULT_BATCH_SIZE: usize = 256;
 
-/// Virtual loss added per in-flight selection in wave mode
-/// (alphazero.VIRTUAL_LOSS): a visited branch looks like a win (v_wins
-/// += 2.0 makes -q very negative) so the next pick in the wave diverges
-/// onto untouched priors instead of re-queueing the same leaf.
-pub const VIRTUAL_LOSS: f32 = 2.0;
+/// Recommended per-tree leaf-parallel wave width for a given simulation budget,
+/// avoiding visit over-dispersion at low/medium budgets while cross-game
+/// self-play (`worker.rs`) independently coalesces multiple trees up to the
+/// GPU's full batch width (256).
+pub fn adaptive_wave_size(sims: u32) -> usize {
+    let w = match sims {
+        0..=100 => 16,
+        101..=300 => 32,
+        301..=1000 => 64,
+        _ => 128,
+    };
+    w.min(sims.max(1) as usize)
+}
+
+/// Virtual loss added per in-flight selection in wave mode: `1.0` keeps
+/// `-(wins + v_wins) / (visits + v_visits)` strictly within `[-1.0, +1.0]`
+/// so in-flight leaves can never score below a proven terminal loss (`-1.0`).
+pub const VIRTUAL_LOSS: f32 = 1.0;
+
+/// Legacy virtual loss (`2.0`) kept only for frozen `SBA_PUCT_LEGACY_FPU=1`
+/// golden parity vectors (`tests/test_wave_golden.py`).
+const LEGACY_VIRTUAL_LOSS: f32 = 2.0;
 
 /// Default KataGo/Leela-style First Play Urgency (FPU) reduction on `[-1, 1]`
 /// value heads. Unvisited children start at
@@ -57,19 +74,19 @@ pub struct SearchLimits {
     pub fpu_reduction: f32,
 }
 
-/// Virtual loss along a leaf->root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
-fn add_virtual_loss(tree: &mut Tree, mut cur: u32) {
+/// Virtual loss along a leaf->root chain (`v_visits += 1.0`, `v_wins += vl`).
+fn add_virtual_loss(tree: &mut Tree, mut cur: u32, vl: f32) {
     while cur != NO_NODE {
         let node = &mut tree.nodes[cur as usize];
         node.v_visits += 1.0;
-        node.v_wins += VIRTUAL_LOSS;
+        node.v_wins += vl;
         cur = node.parent;
     }
 }
 
 /// Wave-mode backprop: strip virtual stats and accumulate sign-flipped real
 /// stats in one leaf->root walk.
-fn backprop_wave(tree: &mut Tree, mut cur: u32, value: f32) {
+fn backprop_wave(tree: &mut Tree, mut cur: u32, value: f32, vl: f32) {
     let mut value = if value.is_finite() {
         value.clamp(-1.0, 1.0)
     } else {
@@ -78,7 +95,7 @@ fn backprop_wave(tree: &mut Tree, mut cur: u32, value: f32) {
     while cur != NO_NODE {
         let node = &mut tree.nodes[cur as usize];
         node.v_visits -= 1.0;
-        node.v_wins -= VIRTUAL_LOSS;
+        node.v_wins -= vl;
         node.visits += 1.0;
         node.wins += value;
         value = -value;
@@ -86,27 +103,34 @@ fn backprop_wave(tree: &mut Tree, mut cur: u32, value: f32) {
     }
 }
 
-fn rollback_virtual_loss(tree: &mut Tree, leaf: u32) {
+fn rollback_virtual_loss(tree: &mut Tree, leaf: u32, vl: f32) {
     tree.nodes[leaf as usize].queued_wave = 0;
     let mut cur = leaf;
     while cur != NO_NODE {
         let node = &mut tree.nodes[cur as usize];
         node.v_visits -= 1.0;
-        node.v_wins -= VIRTUAL_LOSS;
+        node.v_wins -= vl;
         cur = node.parent;
     }
 }
 
 /// Leaf-parallel wave search — mcts_search's batched loop. Per round: select up to
-/// `batch_size` leaves under virtual loss, stop at an already-queued unexpanded leaf,
-/// backprop terminals immediately, then one batched evaluate followed by real backprop
-/// + full expansion in selection order. Real stats settle only between waves.
+/// `batch_size` leaves under virtual loss, stop at an already-queued leaf (including
+/// terminals when non-terminal leaves are pending in the wave), backprop terminals
+/// immediately, then one batched evaluate followed by real backprop + full expansion
+/// in selection order. Real stats settle only between waves.
 fn search_wave(
     tree: &mut Tree,
     eval: &mut dyn Evaluator,
     limits: &SearchLimits,
     rng: &mut dyn RngCore,
 ) -> Result<(), String> {
+    let legacy_wave = limits.fpu_reduction < 0.0;
+    let vl = if legacy_wave {
+        LEGACY_VIRTUAL_LOSS
+    } else {
+        VIRTUAL_LOSS
+    };
     let mut iterations: u32 = 0;
     let mut batch: Vec<u32> = Vec::with_capacity(limits.batch_size);
     while iterations < limits.sims {
@@ -116,17 +140,23 @@ fn search_wave(
             let leaf = tree.descend(limits.c_puct, limits.fpu_reduction);
             let leaf_node = &tree.nodes[leaf as usize];
             let terminal = leaf_node.state.is_over();
-            // python :373-374: stop collecting once an unexpanded leaf would queue twice
-            if !terminal && leaf_node.queued_wave == wave_id {
+            // Stop collecting once a leaf would queue twice in the same wave.
+            // For terminals, break whenever pending NN evaluations exist so
+            // known losing terminals cannot drain the budget before in-flight
+            // evaluations settle.
+            if leaf_node.queued_wave == wave_id
+                && (!terminal || (!legacy_wave && !batch.is_empty()))
+            {
                 break;
             }
             iterations += 1;
             if terminal {
                 let tv = terminal_value(leaf_node.state.result());
+                tree.nodes[leaf as usize].queued_wave = wave_id;
                 tree.backprop(leaf, tv);
             } else {
                 tree.nodes[leaf as usize].queued_wave = wave_id;
-                add_virtual_loss(tree, leaf);
+                add_virtual_loss(tree, leaf, vl);
                 batch.push(leaf);
             }
         }
@@ -142,7 +172,7 @@ fn search_wave(
                     let got = r.len();
                     let want = batch.len();
                     for leaf in batch.drain(..) {
-                        rollback_virtual_loss(tree, leaf);
+                        rollback_virtual_loss(tree, leaf, vl);
                     }
                     return Err(format!(
                         "evaluator returned {got} rows for {want} leaves (strict zip, python :409)"
@@ -150,7 +180,7 @@ fn search_wave(
                 }
                 Err(e) => {
                     for leaf in batch.drain(..) {
-                        rollback_virtual_loss(tree, leaf);
+                        rollback_virtual_loss(tree, leaf, vl);
                     }
                     return Err(e);
                 }
@@ -158,10 +188,10 @@ fn search_wave(
             let mut iter = batch.drain(..).zip(replies);
             while let Some((leaf, (logits, value))) = iter.next() {
                 let probs = softmax81(&logits);
-                backprop_wave(tree, leaf, value);
+                backprop_wave(tree, leaf, value, vl);
                 if let Err(e) = expand_with_priors(tree, leaf, &probs, limits, rng) {
                     for (rem_leaf, _) in iter {
-                        rollback_virtual_loss(tree, rem_leaf);
+                        rollback_virtual_loss(tree, rem_leaf, vl);
                     }
                     return Err(e);
                 }
@@ -171,12 +201,13 @@ fn search_wave(
     Ok(())
 }
 
-/// Per-child search summary (move_code, visits, accumulated child wins).
+/// Per-child search summary (move_code, visits, accumulated child wins, policy prior).
 #[derive(Clone, Copy, Debug)]
 pub struct ChildStat {
     pub move_code: i32,
     pub visits: f32,
     pub wins: f32,
+    pub prior: f32,
 }
 
 /// Reusable MCTS tree snapshot carried across turns in `sba_debug serve`.
@@ -229,6 +260,7 @@ fn run_tree_search(
             move_code: c.move_code,
             visits: c.visits,
             wins: c.wins,
+            prior: c.prior,
         })
         .collect();
     // z = _root_value: visit-weighted mean of root side-to-move Q (-child.wins / child.visits)
@@ -290,9 +322,10 @@ pub fn search_position(
 }
 
 /// Deterministic move pick matching `alphazero.select_move(..., temp=0.0)`:
-/// keep children with visits >= max(floor, budget / divisor) (or all if none
-/// clear the bar), then choose the one with the highest root-perspective Q
-/// (-child.wins / child.visits). Ties keep the first move in `stats`.
+/// keep children with visits >= max(floor, budget / divisor); if none clear
+/// the bar, fall back to visited children only (`visits > 0`), and only if
+/// every child is unvisited pick the highest policy prior. Ties keep the
+/// first move in `stats`.
 pub fn best_move_from_children(
     stats: &[ChildStat],
     budget: u32,
@@ -305,17 +338,29 @@ pub fn best_move_from_children(
     let div = min_visit_divisor.max(1);
     let threshold = (min_visit_floor.max(budget / div)) as f32;
     let has_pool = stats.iter().any(|c| c.visits >= threshold);
+    let has_visited = has_pool || stats.iter().any(|c| c.visits > 0.0);
+    if !has_visited {
+        let mut best_m = None;
+        let mut best_p = f32::NEG_INFINITY;
+        for c in stats {
+            if best_m.is_none() || c.prior > best_p {
+                best_p = c.prior;
+                best_m = Some(c.move_code);
+            }
+        }
+        return best_m;
+    }
     let mut best_m = None;
     let mut best_q = f32::NEG_INFINITY;
     for c in stats {
-        if has_pool && c.visits < threshold {
+        if has_pool {
+            if c.visits < threshold {
+                continue;
+            }
+        } else if c.visits <= 0.0 {
             continue;
         }
-        let q = if c.visits > 0.0 {
-            -c.wins / c.visits
-        } else {
-            0.0
-        };
+        let q = -c.wins / c.visits;
         if best_m.is_none() || q > best_q {
             best_q = q;
             best_m = Some(c.move_code);
@@ -525,18 +570,81 @@ mod tests {
                 move_code: 10,
                 visits: 4.0,
                 wins: -4.0, // Q = +1.0 but below threshold 8
+                prior: 0.1,
             },
             ChildStat {
                 move_code: 20,
                 visits: 10.0,
                 wins: -2.0, // Q = +0.2
+                prior: 0.2,
             },
             ChildStat {
                 move_code: 30,
                 visits: 12.0,
                 wins: -6.0, // Q = +0.5 -> winner in pool
+                prior: 0.3,
             },
         ];
         assert_eq!(best_move_from_children(&stats, 800, 5, 100), Some(30));
+    }
+
+    #[test]
+    fn best_move_never_picks_unvisited_over_negative_visited() {
+        let stats = vec![
+            ChildStat {
+                move_code: 1,
+                visits: 0.0,
+                wins: 0.0,
+                prior: 0.9,
+            },
+            ChildStat {
+                move_code: 2,
+                visits: 2.0,
+                wins: 1.6, // Q = -0.8
+                prior: 0.05,
+            },
+            ChildStat {
+                move_code: 3,
+                visits: 1.0,
+                wins: 0.3, // Q = -0.3 -> best visited move
+                prior: 0.05,
+            },
+        ];
+        assert_eq!(best_move_from_children(&stats, 800, 5, 100), Some(3));
+    }
+
+    #[test]
+    fn best_move_all_unvisited_picks_highest_prior() {
+        let stats = vec![
+            ChildStat {
+                move_code: 11,
+                visits: 0.0,
+                wins: 0.0,
+                prior: 0.15,
+            },
+            ChildStat {
+                move_code: 22,
+                visits: 0.0,
+                wins: 0.0,
+                prior: 0.65,
+            },
+            ChildStat {
+                move_code: 33,
+                visits: 0.0,
+                wins: 0.0,
+                prior: 0.20,
+            },
+        ];
+        assert_eq!(best_move_from_children(&stats, 10, 5, 100), Some(22));
+    }
+
+    #[test]
+    fn adaptive_wave_size_scales_with_budget() {
+        assert_eq!(adaptive_wave_size(1), 1);
+        assert_eq!(adaptive_wave_size(8), 8);
+        assert_eq!(adaptive_wave_size(80), 16);
+        assert_eq!(adaptive_wave_size(200), 32);
+        assert_eq!(adaptive_wave_size(800), 64);
+        assert_eq!(adaptive_wave_size(1600), 128);
     }
 }

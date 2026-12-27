@@ -14,6 +14,8 @@ for f in pack_input conv_generic head_conv1x1 head_conv1x1_c128 pol_fc val_fc \
 done
 glslc -fshader-stage=compute -O --target-env=vulkan1.1 -DWAVE32 \
     conv3x3_c128_coop.comp -o conv3x3_c128_coop_w32.spv
+glslc -fshader-stage=compute -O --target-env=vulkan1.1 -DWAVE32 \
+    head_dual_c128_f16.comp -o head_dual_c128_f16_w32.spv
 glslc -fshader-stage=compute -O --target-env=vulkan1.1 \
     -DTILE_M=64 -DTILE_N=64 -DRTM=4 -DRTN=4 \
     conv3x3_c128.comp -o conv3x3_c128_large.spv

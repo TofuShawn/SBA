@@ -49,9 +49,9 @@ enum Cmd {
         moves: String,
         #[arg(long)]
         sims: u32,
-        /// Leaf-parallel wave width (python mcts_search batch_size mirror):
-        /// default 256 = python's BATCH_SIZE; 1 = the serial mode.
-        #[arg(long, default_value_t = search::DEFAULT_BATCH_SIZE)]
+        /// Leaf-parallel wave width (0 = adaptive from --sims; 1 = serial;
+        /// 256 = legacy full-batch wave).
+        #[arg(long, default_value_t = 0)]
         batch_size: usize,
     },
     /// Persistent JSONL stdin/stdout server for inference & single-position search.
@@ -224,11 +224,16 @@ fn cmd_search(weights: &std::path::Path, moves: &str, sims: u32, batch_size: usi
     }
 
     let (mut eval, _channels, _blocks, _info) = load_eval(weights).unwrap_or_else(|e| fail_load(e));
+    let eff_batch = if batch_size == 0 {
+        search::adaptive_wave_size(sims)
+    } else {
+        batch_size
+    };
     let limits = search::SearchLimits {
         sims,
         c_puct: 1.5,
         dirichlet_eps: 0.0, // no prior noise: the search is fully deterministic
-        batch_size,
+        batch_size: eff_batch,
         fpu_reduction: search::default_fpu_reduction(),
     };
     let mut rng = rand::rngs::StdRng::seed_from_u64(0); // unused at eps 0.0
@@ -415,16 +420,13 @@ fn handle_serve_request(
             if !c_puct.is_finite() || c_puct < 0.0 {
                 return Err(format!("invalid c_puct: {c_puct}"));
             }
-            let batch_size = req
-                .get("batch_size")
-                .and_then(|x| x.as_u64())
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(search::DEFAULT_BATCH_SIZE);
-            if batch_size == 0 || batch_size > 4096 {
-                return Err(format!(
-                    "invalid batch_size: {batch_size} (expected 1..=4096)"
-                ));
-            }
+            let batch_size = match req.get("batch_size").and_then(|x| x.as_u64()) {
+                None | Some(0) => search::adaptive_wave_size(sims),
+                Some(n) if n <= 4096 => n as usize,
+                Some(n) => {
+                    return Err(format!("invalid batch_size: {n} (expected 0..=4096)"));
+                }
+            };
             let min_visit_floor = req
                 .get("min_visit_floor")
                 .and_then(|x| x.as_u64())
@@ -515,16 +517,13 @@ fn handle_serve_request(
             if !c_puct.is_finite() || c_puct < 0.0 {
                 return Err(format!("invalid c_puct: {c_puct}"));
             }
-            let batch_size = req
-                .get("batch_size")
-                .and_then(|x| x.as_u64())
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(search::DEFAULT_BATCH_SIZE);
-            if batch_size == 0 || batch_size > 4096 {
-                return Err(format!(
-                    "invalid batch_size: {batch_size} (expected 1..=4096)"
-                ));
-            }
+            let batch_size = match req.get("batch_size").and_then(|x| x.as_u64()) {
+                None | Some(0) => search::adaptive_wave_size(sims),
+                Some(n) if n <= 4096 => n as usize,
+                Some(n) => {
+                    return Err(format!("invalid batch_size: {n} (expected 0..=4096)"));
+                }
+            };
             let top_k = req
                 .get("top_k")
                 .and_then(|x| x.as_u64())

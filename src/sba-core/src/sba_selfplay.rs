@@ -52,6 +52,10 @@ struct Args {
     games: usize,
     #[arg(long, default_value_t = 800)]
     sims: u32,
+    /// Per-tree leaf-parallel wave size (0 = adaptive from --sims: 16/32/64/128;
+    /// multiple concurrent game threads still coalesce up to 256 on the GPU).
+    #[arg(long, default_value_t = 0)]
+    wave_size: usize,
     #[arg(long, default_value_t = 8)]
     threads: usize,
     #[arg(long, default_value_t = 0)]
@@ -259,9 +263,14 @@ fn main() {
         let (h, st) = worker::spawn(model, device);
         (h, st, dev_name)
     };
+    let wave_size = if args.wave_size == 0 {
+        search::adaptive_wave_size(args.sims)
+    } else {
+        args.wave_size
+    };
     event(serde_json::json!({
         "type": "start", "games": args.games, "threads": args.threads,
-        "sims": args.sims, "seed_base": args.seed_base,
+        "sims": args.sims, "wave_size": wave_size, "seed_base": args.seed_base,
         "start_idx": args.start_idx,
         "device": dev_name,
         "weights_sha": weights_sha,
@@ -270,10 +279,10 @@ fn main() {
         sims: args.sims,
         c_puct: args.c_puct,
         dirichlet_eps: args.dirichlet_eps,
-        // python's self_play_game calls mcts_search with the default
-        // batch_size (BATCH_SIZE = 256) — the wave mode IS the training
-        // semantics, so play_game gets it as-is
-        batch_size: search::DEFAULT_BATCH_SIZE,
+        // Decoupled per-tree wave size: each game tree uses a compact adaptive
+        // wave while `worker::spawn_net` coalesces waves across game threads
+        // up to the GPU's full 256-row batch.
+        batch_size: wave_size,
         fpu_reduction: search::default_fpu_reduction(),
     };
     run_threads(

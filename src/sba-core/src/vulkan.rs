@@ -36,6 +36,7 @@ const CONV_COOP_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop.spv");
 const CONV_COOP_W32_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop_w32.spv");
 const CONV_IN_F16_SPV: &[u8] = include_bytes!("../shaders/conv_in_c4_to_c128_f16.spv");
 const HEAD_DUAL_F16_SPV: &[u8] = include_bytes!("../shaders/head_dual_c128_f16.spv");
+const HEAD_DUAL_F16_W32_SPV: &[u8] = include_bytes!("../shaders/head_dual_c128_f16_w32.spv");
 
 // Batched path: 4x4 register tile per thread, 64x64 tile, 256 threads, K_TILE 16
 // (conv3x3_c128_large.spv). Small-tile fallback: 4x4 tile per thread, 32x32
@@ -59,11 +60,53 @@ const SPLIT_TAP_WEIGHT_FLOATS: u32 = 128 * 128; // one tap: 128 rows x 128 float
 const SPLIT_TAP_STRIDE_VEC4: u32 = (SPLIT_MAX_BATCH * 81 * 32) as u32;
 
 // Cooperative-matrix path (VK_KHR_cooperative_matrix, fp16 x fp16 -> fp32,
-// 16x16x16, subgroup size 64): carries the channels=128 tower for batches
-// above COOP_MIN_BATCH. `COOP_TILE_M` must match M_TILE in
+// 16x16x16, subgroup size 32 or 64). `COOP_TILE_M` must match M_TILE in
 // conv3x3_c128_coop.comp (gy = 2 covers N_TILE = 64 x 2 = 128 channels).
-const COOP_MIN_BATCH: usize = 8;
 const COOP_TILE_M: u32 = 64;
+
+/// Residual tower kernel path selected per batch bucket (autotuned on first
+/// launch per GPU/driver and cached alongside the Vulkan pipeline cache).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TowerPath {
+    SplitK,
+    FastSmall,
+    FastLarge,
+    CoopMat,
+}
+
+impl TowerPath {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::SplitK => "split",
+            Self::FastSmall => "small",
+            Self::FastLarge => "large",
+            Self::CoopMat => "coop",
+        }
+    }
+
+    fn from_tag(s: &str) -> Option<Self> {
+        match s.trim() {
+            "split" => Some(Self::SplitK),
+            "small" => Some(Self::FastSmall),
+            "large" => Some(Self::FastLarge),
+            "coop" => Some(Self::CoopMat),
+            _ => None,
+        }
+    }
+}
+
+const AUTOTUNE_BATCHES: [usize; 6] = [1, 8, 12, 16, 32, 64];
+
+fn autotune_bucket(n: usize) -> usize {
+    match n {
+        0..=4 => 0,
+        5..=8 => 1,
+        9..=12 => 2,
+        13..=16 => 3,
+        17..=48 => 4,
+        _ => 5,
+    }
+}
 
 /// IEEE 754 binary32 -> binary16 with round-to-nearest-even (weights are
 /// rounded once at plan build; the shader rounds activations with the same
@@ -514,6 +557,7 @@ pub struct VulkanNet {
     pipelines: Pipelines,
     runtime: RuntimeState,
     device_name: String,
+    tower_table: [TowerPath; 6],
 }
 
 // SAFETY: `VulkanNet` exclusively owns every Vulkan handle it stores (it is
@@ -642,26 +686,37 @@ impl VulkanNet {
         // without them silently keeps the fp32 conv kernels.
         // SBA_VK_FP32_CONV=1 forces the exact fp32 conv kernels (A/B and
         // parity checks against the reference without rebuilding).
-        let coopmat_sg = if plan.channels == 128 && std::env::var_os("SBA_VK_FP32_CONV").is_none() {
+        let coopmat_caps = if plan.channels == 128 && std::env::var_os("SBA_VK_FP32_CONV").is_none()
+        {
             detect_coopmat(&entry, instance, physical_device)
         } else {
             None
         };
-        let coopmat = coopmat_sg.is_some();
+        let coopmat = coopmat_caps.is_some();
+        let coopmat_ssc = coopmat_caps.is_some_and(|c| c.subgroup_size_control);
         let mut f16_features = vk::PhysicalDeviceShaderFloat16Int8Features::default();
         let mut storage16_features = vk::PhysicalDevice16BitStorageFeatures::default();
         let mut cm_features = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
-        let ext_names: Vec<*const std::ffi::c_char> = if coopmat {
+        let mut vmm_features = vk::PhysicalDeviceVulkanMemoryModelFeatures::default();
+        let mut ssc_features = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
+        let mut ext_names: Vec<*const std::ffi::c_char> = if coopmat {
             f16_features.shader_float16 = vk::TRUE;
             storage16_features.storage_buffer16_bit_access = vk::TRUE;
             cm_features.cooperative_matrix = vk::TRUE;
+            vmm_features.vulkan_memory_model = vk::TRUE;
             vec![
                 c"VK_KHR_cooperative_matrix".as_ptr(),
                 c"VK_KHR_shader_float16_int8".as_ptr(),
+                c"VK_KHR_vulkan_memory_model".as_ptr(),
             ]
         } else {
             Vec::new()
         };
+        if coopmat_ssc {
+            ssc_features.subgroup_size_control = vk::TRUE;
+            ssc_features.compute_full_subgroups = vk::TRUE;
+            ext_names.push(c"VK_EXT_subgroup_size_control".as_ptr());
+        }
         let device = {
             let mut dci = vk::DeviceCreateInfo {
                 queue_create_info_count: 1,
@@ -678,7 +733,11 @@ impl VulkanNet {
                 dci = dci
                     .push_next(&mut f16_features)
                     .push_next(&mut storage16_features)
-                    .push_next(&mut cm_features);
+                    .push_next(&mut cm_features)
+                    .push_next(&mut vmm_features);
+                if coopmat_ssc {
+                    dci = dci.push_next(&mut ssc_features);
+                }
             }
             instance
                 .create_device(physical_device, &dci, None)
@@ -855,23 +914,45 @@ impl VulkanNet {
         } else {
             (None, None)
         };
-        let (coop_spv, conv_coop_shmem) = if coopmat_sg == Some(32) {
-            (CONV_COOP_W32_SPV, 24_064u32)
-        } else {
-            (CONV_COOP_SPV, 22_016u32)
-        };
-        const HEAD_DUAL_SHMEM: u32 = 16_384;
+        let (coop_spv, head_dual_spv, conv_coop_shmem) =
+            if coopmat_caps.map(|c| c.subgroup_size) == Some(32) {
+                (CONV_COOP_W32_SPV, HEAD_DUAL_F16_W32_SPV, 24_064u32)
+            } else {
+                (CONV_COOP_SPV, HEAD_DUAL_F16_SPV, 22_016u32)
+            };
+        let coop_req_sg =
+            coopmat_caps.and_then(|c| c.subgroup_size_control.then_some(c.subgroup_size));
+        const HEAD_DUAL_SHMEM: u32 = 15_360;
         let (conv_coop_plain, conv_coop_res, conv_in_f16, head_dual_f16) =
             if fast && coopmat && max_shmem >= conv_coop_shmem && max_shmem >= HEAD_DUAL_SHMEM {
-                let p_plain =
-                    create_pipeline_spec(device, layout, pipeline_cache, coop_spv, &[1, 0])?;
+                let p_plain = create_pipeline_spec(
+                    device,
+                    layout,
+                    pipeline_cache,
+                    coop_spv,
+                    &[1, 0],
+                    coop_req_sg,
+                )?;
                 guard.pipelines.push(p_plain);
-                let p_res =
-                    create_pipeline_spec(device, layout, pipeline_cache, coop_spv, &[1, 1])?;
+                let p_res = create_pipeline_spec(
+                    device,
+                    layout,
+                    pipeline_cache,
+                    coop_spv,
+                    &[1, 1],
+                    coop_req_sg,
+                )?;
                 guard.pipelines.push(p_res);
                 let p_in = create_pipeline(device, layout, pipeline_cache, CONV_IN_F16_SPV)?;
                 guard.pipelines.push(p_in);
-                let p_head = create_pipeline(device, layout, pipeline_cache, HEAD_DUAL_F16_SPV)?;
+                let p_head = create_pipeline_spec(
+                    device,
+                    layout,
+                    pipeline_cache,
+                    head_dual_spv,
+                    &[],
+                    coop_req_sg,
+                )?;
                 guard.pipelines.push(p_head);
                 (Some(p_plain), Some(p_res), Some(p_in), Some(p_head))
             } else {
@@ -972,7 +1053,20 @@ impl VulkanNet {
         let device = init.device.take().unwrap();
         let instance = init.instance.take().unwrap();
 
-        Ok(Self {
+        let default_table = default_tower_table(&pipelines);
+        let autotune_path = autotune_cache_path(
+            &device_props,
+            pipelines.conv_coop_plain.is_some()
+                && pipelines.conv_coop_res.is_some()
+                && pipelines.conv_in_f16.is_some()
+                && pipelines.head_dual_f16.is_some(),
+        );
+        let cached_table = if fast {
+            load_autotune_table(&autotune_path, &pipelines)
+        } else {
+            None
+        };
+        let mut net = Self {
             _entry: entry,
             instance,
             device,
@@ -1001,7 +1095,12 @@ impl VulkanNet {
             pipelines,
             runtime,
             device_name,
-        })
+            tower_table: cached_table.unwrap_or(default_table),
+        };
+        if fast && cached_table.is_none() && std::env::var_os("SBA_VK_NO_AUTOTUNE").is_none() {
+            net.run_autotune(&autotune_path);
+        }
+        Ok(net)
     }
 
     pub fn forward_batch(&mut self, planes: &[[f32; 324]]) -> Result<(Vec<f32>, Vec<f32>), String> {
@@ -1366,7 +1465,7 @@ impl VulkanNet {
         };
         if active_qp.is_some() {
             let cmd = self.cmd_buf;
-            self.record_slot_cmd(&self.runtime, cmd, n, active_qp, true)?;
+            self.record_slot_cmd(&self.runtime, cmd, n, active_qp, true, None)?;
             return Ok((cmd, active_qp));
         }
         let existing = {
@@ -1413,7 +1512,7 @@ impl VulkanNet {
         } else {
             &self.pipe_slot.as_ref().unwrap().runtime
         };
-        if let Err(e) = self.record_slot_cmd(rt, cmd, n, None, false) {
+        if let Err(e) = self.record_slot_cmd(rt, cmd, n, None, false, None) {
             unsafe { self.device.free_command_buffers(self.cmd_pool, &[cmd]) };
             return Err(e);
         }
@@ -1444,6 +1543,7 @@ impl VulkanNet {
         n: usize,
         active_qp: Option<vk::QueryPool>,
         one_time: bool,
+        override_path: Option<TowerPath>,
     ) -> Result<(), String> {
         let total_m_usize = n
             .checked_mul(81)
@@ -1451,8 +1551,10 @@ impl VulkanNet {
         let total_m = u32::try_from(total_m_usize)
             .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
         let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
-        let use_coop_tower = self.cooperative_matrix() && n > COOP_MIN_BATCH;
-        let split_small = !use_coop_tower && self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
+        let path = override_path.unwrap_or_else(|| self.select_tower_path(n));
+        let use_coop_tower = path == TowerPath::CoopMat && self.cooperative_matrix();
+        let split_small =
+            path == TowerPath::SplitK && self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
         // Pre-validate every actual compute dispatch dimension against device limits
         // before resetting/recording the command buffer.
         for op in &self.plan.ops {
@@ -1486,7 +1588,7 @@ impl VulkanNet {
                 OpKind::ConvFast { .. } => {
                     if use_coop_tower && op.w16_off != 0 {
                         self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 2, 1)?;
-                    } else if let Some((tile_m, tile_n, _)) = self.choose_fast_variant(n) {
+                    } else if let Some((tile_m, tile_n, _)) = self.fast_variant_for_path(path, n) {
                         self.check_dispatch(ceil_div(total_m, tile_m), ceil_div(128, tile_n), 1)?;
                     } else {
                         let elems = total_m.checked_mul(128).ok_or_else(|| {
@@ -1496,7 +1598,9 @@ impl VulkanNet {
                     }
                 }
                 OpKind::Head { .. } => {
-                    if use_coop_tower || self.pipelines.head_c128.is_some() {
+                    if use_coop_tower {
+                        self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 1, 1)?;
+                    } else if self.pipelines.head_c128.is_some() {
                         self.check_dispatch(ceil_div(total_m, 16), 1, 1)?;
                     } else {
                         let elems = total_m
@@ -1770,7 +1874,8 @@ impl VulkanNet {
                             )
                         } else {
                             let flags = (relu as u32) | ((residual as u32) << 1);
-                            if let Some((tile_m, tile_n, op_pipeline)) = self.choose_fast_variant(n)
+                            if let Some((tile_m, tile_n, op_pipeline)) =
+                                self.fast_variant_for_path(path, n)
                             {
                                 (
                                     op_pipeline,
@@ -1796,7 +1901,7 @@ impl VulkanNet {
                             (
                                 self.pipelines.head_dual_f16.unwrap(),
                                 runtime.desc_sets[3 * n_ops + 1],
-                                ceil_div(total_m, 16),
+                                ceil_div(total_m, COOP_TILE_M),
                                 1,
                                 [
                                     op.w_off,
@@ -1960,11 +2065,36 @@ impl VulkanNet {
         Ok(())
     }
 
-    fn choose_fast_variant(&self, n: usize) -> Option<(u32, u32, vk::Pipeline)> {
-        let small_tile = n <= 16;
+    fn select_tower_path(&self, n: usize) -> TowerPath {
+        let mut p = self.tower_table[autotune_bucket(n)];
+        if p == TowerPath::SplitK && (n > SPLIT_MAX_BATCH || self.pipelines.split.is_none()) {
+            p = if self.cooperative_matrix() {
+                TowerPath::CoopMat
+            } else {
+                TowerPath::FastLarge
+            };
+        }
+        if p == TowerPath::CoopMat && !self.cooperative_matrix() {
+            p = if n <= SPLIT_MAX_BATCH && self.pipelines.split.is_some() {
+                TowerPath::SplitK
+            } else if n <= 16 {
+                TowerPath::FastSmall
+            } else {
+                TowerPath::FastLarge
+            };
+        }
+        p
+    }
+
+    fn fast_variant_for_path(&self, path: TowerPath, n: usize) -> Option<(u32, u32, vk::Pipeline)> {
+        let prefer_small = match path {
+            TowerPath::FastSmall => true,
+            TowerPath::FastLarge => false,
+            _ => n <= 16,
+        };
         match (self.pipelines.fast_large, self.pipelines.fast_small) {
             (Some(large), Some(small)) => {
-                if small_tile {
+                if prefer_small {
                     Some((FAST_TILE_M_SMALL, FAST_TILE_N_SMALL, small))
                 } else {
                     Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large))
@@ -1974,6 +2104,74 @@ impl VulkanNet {
             (Some(large), None) => Some((FAST_TILE_M_LARGE, FAST_TILE_N_LARGE, large)),
             (None, None) => None,
         }
+    }
+
+    fn bench_tower_path(&self, n: usize, path: TowerPath) -> Option<u128> {
+        self.record_slot_cmd(&self.runtime, self.cmd_buf, n, None, false, Some(path))
+            .ok()?;
+        let submit = vk::SubmitInfo {
+            command_buffer_count: 1,
+            p_command_buffers: &self.cmd_buf,
+            ..Default::default()
+        };
+        let mut best_ns = u128::MAX;
+        for run in 0..4 {
+            let t0 = std::time::Instant::now();
+            unsafe {
+                self.device
+                    .queue_submit(self.queue, &[submit], self.fence)
+                    .ok()?;
+                self.device
+                    .wait_for_fences(&[self.fence], true, u64::MAX)
+                    .ok()?;
+                self.device.reset_fences(&[self.fence]).ok()?;
+            }
+            let elapsed = t0.elapsed().as_nanos();
+            if run > 0 && elapsed < best_ns {
+                best_ns = elapsed;
+            }
+        }
+        Some(best_ns)
+    }
+
+    fn run_autotune(&mut self, cache_path: &std::path::Path) {
+        let has_split = self.pipelines.split.is_some() && self.pipelines.reduce.is_some();
+        let has_small = self.pipelines.fast_small.is_some();
+        let has_large = self.pipelines.fast_large.is_some();
+        let has_coop = self.cooperative_matrix();
+        for (idx, &n) in AUTOTUNE_BATCHES.iter().enumerate() {
+            let mut candidates = Vec::with_capacity(4);
+            if has_split && n <= SPLIT_MAX_BATCH {
+                candidates.push(TowerPath::SplitK);
+            }
+            if has_small {
+                candidates.push(TowerPath::FastSmall);
+            }
+            if has_large {
+                candidates.push(TowerPath::FastLarge);
+            }
+            if has_coop {
+                candidates.push(TowerPath::CoopMat);
+            }
+            if candidates.len() <= 1 {
+                if let Some(&only) = candidates.first() {
+                    self.tower_table[idx] = only;
+                }
+                continue;
+            }
+            let mut best_path = self.tower_table[idx];
+            let mut best_ns = u128::MAX;
+            for cand in candidates {
+                if let Some(ns) = self.bench_tower_path(n, cand) {
+                    if ns < best_ns {
+                        best_ns = ns;
+                        best_path = cand;
+                    }
+                }
+            }
+            self.tower_table[idx] = best_path;
+        }
+        save_autotune_table(cache_path, &self.tower_table);
     }
 }
 
@@ -2183,44 +2381,71 @@ unsafe fn destroy_buffer(device: &ash::Device, b: &GpuBuffer) {
     }
 }
 
-/// Returns `Some(subgroup_size)` when the cooperative-matrix conv path can run
-/// on `pd`: the VK_KHR_cooperative_matrix + VK_KHR_shader_float16_int8
-/// extensions are advertised, the 16-bit storage / f16 / cooperative-matrix
-/// features exist, the subgroup size is 32 (NVIDIA warp32 / Intel / Apple) or
-/// 64 (AMD RDNA wave64) and a 16x16x16 f16*f16->f32 subgroup-scoped shape is
-/// supported.
+#[derive(Clone, Copy, Debug)]
+struct CoopMatCaps {
+    subgroup_size: u32,
+    subgroup_size_control: bool,
+}
+
+/// Returns `Some(CoopMatCaps)` when the cooperative-matrix conv path can run
+/// on `pd`: the VK_KHR_cooperative_matrix + VK_KHR_shader_float16_int8 +
+/// VK_KHR_vulkan_memory_model extensions are advertised, the 16-bit storage /
+/// f16 / cooperative-matrix / Vulkan memory model features exist, compute
+/// basic subgroup operations are supported with subgroup size 32 (NVIDIA
+/// warp32 / Intel / Apple) or 64 (AMD RDNA wave64), and a 16x16x16
+/// f16*f16->f32 subgroup-scoped shape is supported.
 unsafe fn detect_coopmat(
     entry: &ash::Entry,
     instance: &ash::Instance,
     pd: vk::PhysicalDevice,
-) -> Option<u32> {
+) -> Option<CoopMatCaps> {
     let Ok(exts) = instance.enumerate_device_extension_properties(pd) else {
         return None;
     };
-    let (mut has_cm, mut has_f16) = (false, false);
+    let (mut has_cm, mut has_f16, mut has_vmm, mut has_ssc) = (false, false, false, false);
     for e in &exts {
         let n = CStr::from_ptr(e.extension_name.as_ptr()).to_string_lossy();
         has_cm |= n == "VK_KHR_cooperative_matrix";
         has_f16 |= n == "VK_KHR_shader_float16_int8";
+        has_vmm |= n == "VK_KHR_vulkan_memory_model";
+        has_ssc |= n == "VK_EXT_subgroup_size_control";
     }
-    if !has_cm || !has_f16 {
+    if !has_cm || !has_f16 || !has_vmm {
         return None;
     }
     let mut sub = vk::PhysicalDeviceSubgroupProperties::default();
+    let mut ssc_props = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
     let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut sub);
+    if has_ssc {
+        p2 = p2.push_next(&mut ssc_props);
+    }
     instance.get_physical_device_properties2(pd, &mut p2);
-    if sub.subgroup_size != 32 && sub.subgroup_size != 64 {
+    if (sub.subgroup_size != 32 && sub.subgroup_size != 64)
+        || !sub.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
+        || !sub
+            .supported_operations
+            .contains(vk::SubgroupFeatureFlags::BASIC)
+    {
         return None;
     }
     let mut f16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
     let mut s16 = vk::PhysicalDevice16BitStorageFeatures::default();
     let mut cm = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+    let mut vmm = vk::PhysicalDeviceVulkanMemoryModelFeatures::default();
+    let mut ssc_feat = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
     let mut f2 = vk::PhysicalDeviceFeatures2::default()
         .push_next(&mut f16)
         .push_next(&mut s16)
-        .push_next(&mut cm);
+        .push_next(&mut cm)
+        .push_next(&mut vmm);
+    if has_ssc {
+        f2 = f2.push_next(&mut ssc_feat);
+    }
     instance.get_physical_device_features2(pd, &mut f2);
-    if f16.shader_float16 == 0 || s16.storage_buffer16_bit_access == 0 || cm.cooperative_matrix == 0
+    if f16.shader_float16 == 0
+        || s16.storage_buffer16_bit_access == 0
+        || cm.cooperative_matrix == 0
+        || vmm.vulkan_memory_model == 0
     {
         return None;
     }
@@ -2238,7 +2463,18 @@ unsafe fn detect_coopmat(
             && p.result_type == vk::ComponentTypeKHR::FLOAT32
             && p.scope == vk::ScopeKHR::SUBGROUP
     });
-    ok.then_some(sub.subgroup_size)
+    let subgroup_size_control = has_ssc
+        && ssc_feat.subgroup_size_control != 0
+        && ssc_feat.compute_full_subgroups != 0
+        && ssc_props
+            .required_subgroup_size_stages
+            .contains(vk::ShaderStageFlags::COMPUTE)
+        && ssc_props.min_subgroup_size <= sub.subgroup_size
+        && sub.subgroup_size <= ssc_props.max_subgroup_size;
+    ok.then_some(CoopMatCaps {
+        subgroup_size: sub.subgroup_size,
+        subgroup_size_control,
+    })
 }
 
 fn pipeline_cache_dir() -> std::path::PathBuf {
@@ -2274,6 +2510,87 @@ fn pipeline_cache_path(props: &vk::PhysicalDeviceProperties) -> std::path::PathB
     ))
 }
 
+fn autotune_cache_path(props: &vk::PhysicalDeviceProperties, coopmat: bool) -> std::path::PathBuf {
+    let mode = if coopmat { "coop" } else { "fp32" };
+    pipeline_cache_dir().join(format!(
+        "sba_vk_autotune_v1_{:04x}_{:04x}_{:08x}_{mode}.txt",
+        props.vendor_id, props.device_id, props.driver_version
+    ))
+}
+
+fn default_tower_table(p: &Pipelines) -> [TowerPath; 6] {
+    let has_coop = p.conv_coop_plain.is_some()
+        && p.conv_coop_res.is_some()
+        && p.conv_in_f16.is_some()
+        && p.head_dual_f16.is_some();
+    let has_split = p.split.is_some() && p.reduce.is_some();
+    let small_or_large = if p.fast_small.is_some() {
+        TowerPath::FastSmall
+    } else {
+        TowerPath::FastLarge
+    };
+    let s = if has_split {
+        TowerPath::SplitK
+    } else {
+        small_or_large
+    };
+    if has_coop {
+        [
+            s,
+            s,
+            s,
+            TowerPath::CoopMat,
+            TowerPath::CoopMat,
+            TowerPath::CoopMat,
+        ]
+    } else {
+        [s, s, s, s, TowerPath::FastLarge, TowerPath::FastLarge]
+    }
+}
+
+fn tower_path_supported(path: TowerPath, n: usize, p: &Pipelines) -> bool {
+    match path {
+        TowerPath::SplitK => n <= SPLIT_MAX_BATCH && p.split.is_some() && p.reduce.is_some(),
+        TowerPath::FastSmall => p.fast_small.is_some(),
+        TowerPath::FastLarge => p.fast_large.is_some(),
+        TowerPath::CoopMat => {
+            p.conv_coop_plain.is_some()
+                && p.conv_coop_res.is_some()
+                && p.conv_in_f16.is_some()
+                && p.head_dual_f16.is_some()
+        }
+    }
+}
+
+fn load_autotune_table(path: &std::path::Path, p: &Pipelines) -> Option<[TowerPath; 6]> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parts: Vec<&str> = raw.trim().split(',').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = [TowerPath::FastLarge; 6];
+    for (i, s) in parts.iter().enumerate() {
+        let tp = TowerPath::from_tag(s)?;
+        if !tower_path_supported(tp, AUTOTUNE_BATCHES[i], p) {
+            return None;
+        }
+        out[i] = tp;
+    }
+    Some(out)
+}
+
+fn save_autotune_table(path: &std::path::Path, table: &[TowerPath; 6]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = table.map(TowerPath::tag).join(",");
+    let seq = CACHE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 static CACHE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 unsafe fn save_pipeline_cache(
@@ -2301,7 +2618,7 @@ unsafe fn create_pipeline(
     cache: vk::PipelineCache,
     spv: &[u8],
 ) -> Result<vk::Pipeline, String> {
-    create_pipeline_spec(device, layout, cache, spv, &[])
+    create_pipeline_spec(device, layout, cache, spv, &[], None)
 }
 
 unsafe fn create_pipeline_spec(
@@ -2310,6 +2627,7 @@ unsafe fn create_pipeline_spec(
     cache: vk::PipelineCache,
     spv: &[u8],
     spec_u32s: &[u32],
+    required_subgroup_size: Option<u32>,
 ) -> Result<vk::Pipeline, String> {
     if !spv.len().is_multiple_of(4) {
         return Err(format!(
@@ -2345,7 +2663,8 @@ unsafe fn create_pipeline_spec(
         p_data: spec_u32s.as_ptr() as *const std::ffi::c_void,
         ..Default::default()
     };
-    let stage = vk::PipelineShaderStageCreateInfo {
+    let mut req_sg_info = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default();
+    let mut stage = vk::PipelineShaderStageCreateInfo {
         stage: vk::ShaderStageFlags::COMPUTE,
         module,
         p_name: c"main".as_ptr(),
@@ -2356,6 +2675,11 @@ unsafe fn create_pipeline_spec(
         },
         ..Default::default()
     };
+    if let Some(sg_size) = required_subgroup_size {
+        req_sg_info.required_subgroup_size = sg_size;
+        stage.flags |= vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS;
+        stage = stage.push_next(&mut req_sg_info);
+    }
     let cpci = vk::ComputePipelineCreateInfo {
         stage,
         layout,
