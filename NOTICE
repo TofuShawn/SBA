@@ -3,7 +3,7 @@ Copyright (C) 2026 TofuShawn
 
 This file records the copyright holder and the license split for this
 repository. The license TEXTS are the unmodified ones from their
-publishers: LICENSE (GNU GPL v3), LICENSE.docs (CC BY-NC 4.0) and
+publishers: LICENSE (GNU GPL v3), LICENSE.docs (CC BY 4.0) and
 LICENSE.models (Apache License 2.0).
 
   Code — src/, tests/, locales/, the C engines and all four Rust crates
@@ -19,8 +19,8 @@ LICENSE.models (Apache License 2.0).
   and their released HTML/PDF renditions, stylesheets included), the tutorials
   (docs/tutorial-zh.md, docs/tutorial-zh-Hant.md), and the UI
   background artwork (static/backgrounds/*.svg).
-      Creative Commons Attribution-NonCommercial 4.0 International
-      (CC BY-NC 4.0). Full text: LICENSE.docs.
+      Creative Commons Attribution 4.0 International
+      (CC BY 4.0). Full text: LICENSE.docs.
       Attribution: TofuShawn, "SBA — Basically Awful",
       https://github.com/TofuShawn/SBA
 
@@ -43,4 +43,4 @@ report embeds Noto Sans TC (SIL OFL 1.1), a highlight.js theme
 (BSD-3-Clause) and MathJax 3 output (Apache-2.0). See README.md,
 "Third-party licenses".
 
-SPDX-License-Identifier: GPL-3.0-or-later AND CC-BY-NC-4.0 AND Apache-2.0
+SPDX-License-Identifier: GPL-3.0-or-later AND CC-BY-4.0 AND Apache-2.0

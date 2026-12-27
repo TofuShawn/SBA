@@ -28,7 +28,7 @@ window.MathJax = {
     <span><em class="mlabel">作者</em><b>TofuShawn</b></span>
     <span><em class="mlabel">讀者對象</em><b>AI 與遊戲引擎開發人員</b></span>
     <span><em class="mlabel">日期與版本</em><b>2026-08-21（v1.7：2026-12-21；v1.8：2026-12-26，對應 v2.0.0 / D1–D106）</b></span>
-    <span><em class="mlabel">專案與授權</em><b>E:\Project\SBA · CC BY-NC 4.0 / GPL-3.0-or-later</b></span>
+    <span><em class="mlabel">專案與授權</em><b>E:\Project\SBA · CC BY 4.0 / GPL-3.0-or-later</b></span>
   </div>
 </header>
 
@@ -115,7 +115,7 @@ window.MathJax = {
 
 <p class="abstract-en"><b>Abstract.</b> This report documents an AlphaZero search and training pipeline for Ultimate Tic-Tac-Toe built on a Rust rule/state layer (<span class="kbd">src/sba-game</span>), a native search backend (<span class="kbd">sba_engine.dll</span> — Rust cdylib linking the C kernels, D25–D30, D97–D104), a torch-free Rust/Vulkan inference worker (<span class="kbd">sba_debug serve</span>, D72, D76–D79, D106), and a Python training loop (<span class="kbd">src/az/alphazero.py</span>) unified on single <span class="kbd">.safetensors</span> weights (D74). After resolving a macro-major D4 permutation defect (which corrupted 7/8 of Ultimate targets), unmasked priors/KL losses, <span class="kbd">Adam</span> vs <span class="kbd">AdamW</span> drift, policy target sharpening, and Stage-1 target sharpness (D75), the pure-network (<span class="kbd">w=0</span>) Stage-1 model <span class="kbd">s1v4</span> (15,000 cumulative games, <span class="kbd">sims=1600</span>) attains <b>100.0%</b> raw policy vs Random (40W/0D/0L, n = 40) and surpasses C-engine MCTS across equal-budget tiers: <b>93.8%</b> at 200v200 (36W/3D/1L, n = 40), <b>70.0%</b> at 800v800 (18W/6D/6L, n = 30), and <b>63.3%</b> at 1600v1600 (15W/8D/7L, n = 30). Subsequent Stage-2 self-play (<span class="kbd">v2c</span>, +13,000 games at <span class="kbd">sims=1600</span> with terminal targets and a 100k sliding replay window, §6.5) further elevates benchmark performance to <b>94.5%</b> at 1600 vs. Plain MCTS@800 (92W/5D/3L, n = 100), <b>89.5%</b> at 800v800 vs. Plain MCTS (86W/7D/7L, n = 100), <b>92.5%</b> vs. Heuristic C MCTS@800 (36W/2D/2L, n = 40), <b>81.2%</b> at 1600v1600 (31W/3D/6L, n = 40), and <b>78.8%</b> vs. MCTS+GRAVE@1600 (27W/9D/4L, n = 40). Low-level Vulkan compute shaders and GPU profiling are documented separately in <span class="kbd">docs/Vulkan_Technical_Report.html</span>.</p>
 
-<p class="small"><b>閱讀慣例與版本基準（v1.8 / v2.0.0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記樣本局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史 2026-08 實測數據均保留原始數值供對照。本文件採 <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
+<p class="small"><b>閱讀慣例與版本基準（v1.8 / v2.0.0）</b>：全書對戰一律採「得分率 =（勝 + 0.5 × 和）／局數」，附記樣本局數 \(n\) 與保守誤差上界 \(\sigma \approx 50\%/\sqrt{n}\)。自 v0.5.0（D65）起純 Python 搜尋與規則實作已退役（契約由 <span class="kbd">tests/golden/</span> 錨定），現以 C 引擎為唯一搜尋後端（§3.8）、Rust 層為規則實作（§2.4），歷史 2026-08 實測數據均保留原始數值供對照。本文件採 <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> © 2026 TofuShawn 授權，專案程式碼採 GPL-3.0-or-later；內嵌 Noto Sans TC（© 2014–2021 Adobe，<a href="https://scripts.sil.org/OFL">SIL OFL 1.1</a>）、highlight.js（BSD-3-Clause）與 MathJax 3（Apache-2.0）。</p>
 
 <h3>1.2 主要結果與工程紀錄</h3>
 <ul>
@@ -2765,7 +2765,7 @@ python docs/static-build/check-report-blocks.py
 
 <footer>
   本報告 v1.8：依專案原始碼（src/core/game.py、src/az/rustbridge.py、src/az/alphazero.py、src/engines/、src/sba-engine/、src/sba-game/ 與 src/sba-core/，對應 v2.0.0）與 docs/decisions.md（D1–D106）撰寫，Vulkan 計算管線細節另見 docs/Vulkan_Technical_Report.html；
-  所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY-NC 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later；內嵌元件保留各自授權：Noto Sans TC © 2014–2021 Adobe（SIL OFL 1.1，見 docs/assets/fonts/OFL.txt）、highlight.js 主題（BSD-3-Clause）與 MathJax 3（Apache-2.0）。
+  所有程式碼區塊逐字引用並標註檔名與行號。本報告文件以 CC BY 4.0 © 2026 TofuShawn 授權；文中引用的專案程式碼仍為 GPL-3.0-or-later；內嵌元件保留各自授權：Noto Sans TC © 2014–2021 Adobe（SIL OFL 1.1，見 docs/assets/fonts/OFL.txt）、highlight.js 主題（BSD-3-Clause）與 MathJax 3（Apache-2.0）。
 </footer>
 
 <a class="to-top" href="#">↑ 回到頂端</a>
