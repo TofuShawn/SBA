@@ -158,6 +158,7 @@ fn trigger_analysis(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
 }
 
 fn start_game(app: &mut AppState, tx_req: &Sender<WorkerReq>) {
+    commit_num_input(app);
     let _ = tx_req.send(WorkerReq::ResetCaches);
     app.start_new_game();
     if app.play_mode == PlayMode::CvC {
@@ -299,8 +300,8 @@ fn handle_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent) -> 
     }
 }
 
-fn commit_num_input(app: &mut AppState, field: MenuField) {
-    let Some(buf) = app.num_input.take() else {
+fn commit_num_input(app: &mut AppState) {
+    let Some((field, buf)) = app.num_input.take() else {
         return;
     };
     if buf.is_empty() {
@@ -332,6 +333,7 @@ fn commit_num_input(app: &mut AppState, field: MenuField) {
 }
 
 fn save_tui_config(app: &mut AppState) {
+    commit_num_input(app);
     match app.cfg.save_to(&app.cfg_path) {
         Ok(()) => {
             app.status_is_error = false;
@@ -353,6 +355,13 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
     let count = fields.len();
     app.menu_cursor = app.menu_cursor.min(count.saturating_sub(1));
     let active_field = fields[app.menu_cursor];
+    if app
+        .num_input
+        .as_ref()
+        .is_some_and(|(field, _)| *field != active_field)
+    {
+        commit_num_input(app);
+    }
     let numeric_field = matches!(
         active_field,
         MenuField::MctsBudget
@@ -368,14 +377,16 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
                     MenuField::MinimaxDepth => 2,
                     _ => 5,
                 };
-                let buf = app.num_input.get_or_insert_with(String::new);
+                let (_, buf) = app
+                    .num_input
+                    .get_or_insert_with(|| (active_field, String::new()));
                 if buf.len() < max_len {
                     buf.push(c);
                 }
                 return false;
             }
             KeyCode::Backspace if app.num_input.is_some() => {
-                if let Some(buf) = &mut app.num_input {
+                if let Some((_, buf)) = &mut app.num_input {
                     buf.pop();
                     if buf.is_empty() {
                         app.num_input = None;
@@ -388,7 +399,7 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
                 return false;
             }
             KeyCode::Enter if app.num_input.is_some() => {
-                commit_num_input(app, active_field);
+                commit_num_input(app);
                 return false;
             }
             _ => {}
@@ -398,24 +409,22 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
     match key.code {
         KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::F(10) => return true,
         KeyCode::Tab => {
-            commit_num_input(app, active_field);
+            commit_num_input(app);
             app.menu_tab = app.menu_tab.toggle();
             app.menu_cursor = 0;
         }
         KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('k') => {
-            commit_num_input(app, active_field);
+            commit_num_input(app);
             app.menu_cursor = (app.menu_cursor + count - 1) % count;
         }
         KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('j') => {
-            commit_num_input(app, active_field);
+            commit_num_input(app);
             app.menu_cursor = (app.menu_cursor + 1) % count;
         }
         KeyCode::Left | KeyCode::Char('a') | KeyCode::Char('h') => {
-            app.num_input = None;
             adjust_menu_field(app, active_field, -1);
         }
         KeyCode::Right | KeyCode::Char('d') | KeyCode::Char('l') | KeyCode::Char(' ') => {
-            app.num_input = None;
             if active_field == MenuField::StartGame {
                 start_game(app, tx_req);
             } else if active_field == MenuField::SaveSettings {
@@ -437,13 +446,13 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
             }
         }
         KeyCode::Char('n' | 'N') => {
+            commit_num_input(app);
             app.show_native_info = !app.show_native_info;
         }
         KeyCode::Esc if app.show_native_info => {
             app.show_native_info = false;
         }
         KeyCode::Char('S') => {
-            commit_num_input(app, active_field);
             save_tui_config(app);
         }
         _ => {}
@@ -452,6 +461,7 @@ fn handle_menu_key(app: &mut AppState, tx_req: &Sender<WorkerReq>, key: KeyEvent
 }
 
 fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
+    commit_num_input(app);
     let eng_len = app.engine_list().len();
     match field {
         MenuField::BoardKind => {
@@ -483,7 +493,7 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
             app.human_is_x = delta < 0;
         }
         MenuField::OpponentEngine => {
-            let slot = if app.human_is_x {
+            let slot = if app.opponent_side() == 1 {
                 &mut app.o_engine_idx
             } else {
                 &mut app.x_engine_idx
@@ -508,7 +518,8 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
             app.cfg.session.mcts_budget = BUDGET_PRESETS[next];
         }
         MenuField::MinimaxDepth => {
-            let next = (app.cfg.session.minimax_depth as isize + delta).clamp(1, 12) as i32;
+            let next = (app.cfg.session.minimax_depth as isize + delta)
+                .clamp(DEPTH_MIN as isize, DEPTH_MAX as isize) as i32;
             app.cfg.session.minimax_depth = next;
         }
         MenuField::Workers => {
@@ -583,7 +594,7 @@ fn adjust_menu_field(app: &mut AppState, field: MenuField, delta: isize) {
             app.cfg.engine.pro_time_ms = (cur + delta * 1000).clamp(500, 60000) as i64;
         }
         MenuField::ExperimentalEngines => {
-            app.cfg.engine.experimental_engines = !app.cfg.engine.experimental_engines;
+            app.toggle_experimental_engines();
         }
         MenuField::RewindMode => {
             app.rewind_mode = app.rewind_mode.toggle();
@@ -745,10 +756,12 @@ fn handle_menu_mouse(
     let count = fields.len();
     match me.kind {
         MouseEventKind::ScrollUp => {
+            commit_num_input(app);
             app.menu_cursor = (app.menu_cursor + count - 1) % count;
             return;
         }
         MouseEventKind::ScrollDown => {
+            commit_num_input(app);
             app.menu_cursor = (app.menu_cursor + 1) % count;
             return;
         }
@@ -770,12 +783,12 @@ fn handle_menu_mouse(
     // 1. Check exact sub-control hitboxes (radio options, sliders, < / > arrows, Start / Save)
     for (rect, field, action) in mh.actions {
         if rect_hit(rect, x, y) {
+            commit_num_input(app);
             if let Some(idx) = fields.iter().position(|&f| f == field) {
                 app.menu_cursor = idx;
             }
             match action {
                 MenuHitAction::SetTab(tab) => {
-                    app.num_input = None;
                     app.menu_tab = tab;
                     app.menu_cursor = 0;
                 }
@@ -800,17 +813,14 @@ fn handle_menu_mouse(
                 }
                 MenuHitAction::SetSliderFrac(f, frac) => match f {
                     MenuField::MctsBudget => {
-                        app.num_input = None;
                         app.cfg.session.mcts_budget = frac_to_budget(frac);
                     }
                     MenuField::MinimaxDepth => {
-                        app.num_input = None;
                         app.cfg.session.minimax_depth = (DEPTH_MIN as f64
                             + frac.clamp(0.0, 1.0) * (DEPTH_MAX - DEPTH_MIN) as f64)
                             .round() as i32;
                     }
                     MenuField::AssistantSims => {
-                        app.num_input = None;
                         let v = (200.0 + frac.clamp(0.0, 1.0) * 9800.0) / 200.0;
                         app.cfg.engine.assistant_sims =
                             ((v.round() as u32) * 200).clamp(200, 10000);
@@ -822,21 +832,7 @@ fn handle_menu_mouse(
                     _ => {}
                 },
                 MenuHitAction::StartGame => start_game(app, tx_req),
-                MenuHitAction::SaveConfig => match app.cfg.save_to(&app.cfg_path) {
-                    Ok(()) => {
-                        app.status_is_error = false;
-                        app.status_line = format!(
-                            "{} {}",
-                            crate::i18n::tr(app.lang, "menu.saved_ok"),
-                            app.cfg_path.display()
-                        );
-                    }
-                    Err(e) => {
-                        app.status_is_error = true;
-                        app.status_line =
-                            format!("{} {e}", crate::i18n::tr(app.lang, "menu.saved_err"));
-                    }
-                },
+                MenuHitAction::SaveConfig => save_tui_config(app),
             }
             return;
         }
@@ -845,11 +841,14 @@ fn handle_menu_mouse(
     // 2. Fallback: clicking anywhere else on a row selects & cycles it
     for (rect, field) in mh.rows {
         if rect_hit(rect, x, y) {
+            commit_num_input(app);
             if let Some(idx) = fields.iter().position(|&f| f == field) {
                 app.menu_cursor = idx;
             }
             if field == MenuField::StartGame {
                 start_game(app, tx_req);
+            } else if field == MenuField::SaveSettings {
+                save_tui_config(app);
             } else if matches!(field, MenuField::BoardKind | MenuField::HumanSide) {
                 let d = match field {
                     MenuField::BoardKind => {
@@ -1025,6 +1024,145 @@ fn try_human_move(app: &mut AppState, tx_req: &Sender<WorkerReq>, rc: (usize, us
         Err(reason) => {
             app.status_is_error = true;
             app.status_line = format!("無法落子（{}）：{reason}", mv.label());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use ratatui::layout::Rect;
+    use std::sync::mpsc;
+
+    fn menu_app() -> AppState {
+        let mut cfg = AppConfig::default();
+        cfg.session.event_log = false;
+        AppState::with_config(cfg, Default::default())
+    }
+
+    fn focus(app: &mut AppState, field: MenuField) {
+        app.menu_cursor = visible_fields(app)
+            .iter()
+            .position(|&candidate| candidate == field)
+            .unwrap();
+    }
+
+    fn press(app: &mut AppState, tx: &Sender<WorkerReq>, code: KeyCode) {
+        assert!(!handle_menu_key(
+            app,
+            tx,
+            KeyEvent::new(code, KeyModifiers::NONE)
+        ));
+    }
+
+    #[test]
+    fn scrolling_from_budget_commits_it_before_enter_on_depth() {
+        let mut app = menu_app();
+        let (tx, _rx) = mpsc::channel();
+        app.play_mode = PlayMode::CvC;
+        app.x_engine_idx = 4; // Minimax
+        focus(&mut app, MenuField::MctsBudget);
+
+        for digit in "1600".chars() {
+            press(&mut app, &tx, KeyCode::Char(digit));
+        }
+        handle_menu_mouse(
+            &mut app,
+            &tx,
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            MenuHitboxes::default(),
+        );
+
+        assert_eq!(
+            visible_fields(&app)[app.menu_cursor],
+            MenuField::MinimaxDepth
+        );
+        assert_eq!(app.cfg.session.mcts_budget, 1600);
+        assert!(app.num_input.is_none());
+        press(&mut app, &tx, KeyCode::Enter);
+        assert_eq!(app.cfg.session.minimax_depth, 4);
+    }
+
+    #[test]
+    fn clicking_a_tab_commits_the_original_numeric_field() {
+        let mut app = menu_app();
+        let (tx, _rx) = mpsc::channel();
+        app.menu_tab = MenuTab::Settings;
+        focus(&mut app, MenuField::ProTimeMs);
+        for digit in "12000".chars() {
+            press(&mut app, &tx, KeyCode::Char(digit));
+        }
+
+        handle_menu_mouse(
+            &mut app,
+            &tx,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            MenuHitboxes {
+                actions: vec![(
+                    Rect::new(0, 0, 1, 1),
+                    MenuField::BoardKind,
+                    MenuHitAction::SetTab(MenuTab::Play),
+                )],
+                ..MenuHitboxes::default()
+            },
+        );
+
+        assert_eq!(app.menu_tab, MenuTab::Play);
+        assert_eq!(app.cfg.engine.pro_time_ms, 12000);
+        assert!(app.num_input.is_none());
+    }
+
+    #[test]
+    fn experimental_toggle_preserves_names_and_replaces_unavailable_engines() {
+        let mut app = menu_app();
+        app.x_engine_idx = 4; // Minimax
+        app.o_engine_idx = 2; // MCTS
+        adjust_menu_field(&mut app, MenuField::ExperimentalEngines, 1);
+        assert_eq!(app.engine_name_for_side(0), "Minimax");
+        assert_eq!(app.engine_name_for_side(1), "MCTS");
+
+        app.o_engine_idx = 4; // UBFM in the experimental list
+        adjust_menu_field(&mut app, MenuField::ExperimentalEngines, -1);
+        assert_eq!(app.engine_name_for_side(0), "Minimax");
+        assert_eq!(app.engine_name_for_side(1), "MCTS+GRAVE");
+    }
+
+    #[test]
+    fn pvc_controls_follow_the_computer_side() {
+        let mut app = menu_app();
+        app.x_engine_idx = 4; // Minimax
+        app.o_engine_idx = 2; // MCTS
+
+        let fields = visible_fields(&app);
+        assert!(fields.contains(&MenuField::MctsBudget));
+        assert!(!fields.contains(&MenuField::MinimaxDepth));
+
+        adjust_menu_field(&mut app, MenuField::HumanSide, 1);
+        let fields = visible_fields(&app);
+        assert!(!fields.contains(&MenuField::MctsBudget));
+        assert!(fields.contains(&MenuField::MinimaxDepth));
+    }
+
+    #[test]
+    fn tui_bounds_loaded_and_adjusted_depth() {
+        for (loaded, bound, delta) in [(1, DEPTH_MIN, -1), (99, DEPTH_MAX, 1)] {
+            let mut cfg = AppConfig::default();
+            cfg.session.minimax_depth = loaded;
+            let mut app = AppState::with_config(cfg, Default::default());
+            assert_eq!(app.cfg.session.minimax_depth, bound);
+            adjust_menu_field(&mut app, MenuField::MinimaxDepth, delta);
+            assert_eq!(app.cfg.session.minimax_depth, bound);
         }
     }
 }

@@ -648,10 +648,13 @@ static inline int32_t sba_bb_pos_equivalent(const SbaBB *a, int32_t aplayer,
     if (aplayer != bplayer) return 0;
     for (int32_t t = 0; t < 8; t++) {
         const int32_t *p = D4[t];
-        int32_t active_b = (bactive >= 0)
-                               ? (bactive < SBA_N_MACROS ? p[bactive] : -2)
-                               : -1;
-        if (aactive != active_b) continue;
+        /* Mask LUT and p[m] map b's macro p[m] -> a's macro m, so aactive in a
+         * corresponds to p[aactive] in b (inverse of p applied to bactive). */
+        if (aactive < 0) {
+            if (bactive >= 0) continue;
+        } else if (aactive >= SBA_N_MACROS || p[aactive] != bactive) {
+            continue;
+        }
         const uint16_t *map = SBA_LUT_D4_MASK[t];
         if (a->macro_won[0] != map[b->macro_won[0]]) continue;
         if (a->macro_won[1] != map[b->macro_won[1]]) continue;

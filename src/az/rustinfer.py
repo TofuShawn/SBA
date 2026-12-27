@@ -22,7 +22,6 @@ import time
 import eventlog
 from az import rustselfplay
 from config import (
-    DEFAULT_BATCH_SIZE,
     DEFAULT_C_PUCT,
     MIN_VISIT_DIVISOR,
     MIN_VISIT_FLOOR,
@@ -324,9 +323,7 @@ class RustInferClient:
                 self._reader.join(timeout=1.0)
                 self._drainer.join(timeout=1.0)
 
-    def search(
-        self, game, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE, tree_reuse=None
-    ):
+    def search(self, game, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=0, tree_reuse=None):
         """Return best move ``(m, i)`` from deterministic wave MCTS, or None."""
         reuse = bool(cfg_engine("tree_reuse")) if tree_reuse is None else bool(tree_reuse)
         payload = _board_payload(game)
@@ -494,15 +491,13 @@ def reset():
 atexit.register(reset)
 
 
-def search_move(game, weights_path, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE):
-    """Run Rust wave-MCTS for one move using cached persistent inference worker."""
+def search_move(game, weights_path, sims=800, c_puct=DEFAULT_C_PUCT, batch_size=0):
+    """Run Rust wave-MCTS for one move using the cached worker. A batch size of 0 lets Rust choose."""
     return get_client(weights_path).search(game, sims=sims, c_puct=c_puct, batch_size=batch_size)
 
 
-def analyze(
-    game, weights_path, sims=800, top_k=9, c_puct=DEFAULT_C_PUCT, batch_size=DEFAULT_BATCH_SIZE
-):
-    """Run Rust wave-MCTS analysis returning ``(items, rates)`` matching ``native.analyze``."""
+def analyze(game, weights_path, sims=800, top_k=9, c_puct=DEFAULT_C_PUCT, batch_size=0):
+    """Return Rust wave-MCTS ``(items, rates)``. A batch size of 0 lets Rust choose."""
     client = get_client(weights_path)
     payload = _board_payload(game)
     payload.update(
@@ -532,7 +527,7 @@ def analyze(
 
 
 def policy_priors(game, weights_path):
-    """Query raw policy priors for ``game`` using cached persistent inference worker."""
+    """Query raw policy priors for ``game`` using the cached inference worker."""
     return get_client(weights_path).policy_priors(game)
 
 

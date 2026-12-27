@@ -151,13 +151,8 @@ shared float sC[2][256]; // epilogue scratch, one 16x16 f32 tile per subgroup (2
 
 void main() {
     uint tid = gl_LocalInvocationIndex;
-#ifdef WAVE32
-    uint sg = tid >> 5; // subgroup 0..3 (wave32)
-    uint lane = tid & 31u;
-#else
-    uint sg = tid >> 6; // subgroup 0/1 (wave64)
-    uint lane = tid & 63u;
-#endif
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
     uint wg_m = gl_WorkGroupID.x * M_TILE;
     uint gy = gl_WorkGroupID.y; // 0 => ch 0..63, 1 => ch 64..127
 

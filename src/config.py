@@ -214,6 +214,15 @@ def rewind_continue_mode():
     return mode if mode in REWIND_CONTINUE_MODES else REWIND_CONTINUE_DEFAULT
 
 
+def set_rewind_continue_mode(mode):
+    """Persist the continuation mode shared by the game controls."""
+    if mode not in REWIND_CONTINUE_MODES:
+        log.warning("set_rewind_continue: unknown mode %r", mode)
+        return False
+    save_engine_config({"session": {"rewind_continue": mode}})
+    return True
+
+
 # TOML persistence: a narrow regex rewrite, verified by re-parsing before write.
 _SECTION_RE = re.compile(r"^\[([^\]]+)\]\s*(?:#.*)?$")
 

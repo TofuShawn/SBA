@@ -45,6 +45,7 @@ try:
         QPainterPath,
         QPen,
         QPixmap,
+        QRegion,
     )
     from PySide6.QtWidgets import (
         QApplication,
@@ -69,6 +70,9 @@ except ImportError as exc:
         "Install the desktop UI with: python -m pip install -r requirements.txt"
     ) from exc
 
+from config import REWIND_CONTINUE_DEFAULT as REWIND_CONTINUE_DEFAULT
+from config import REWIND_CONTINUE_MODES as REWIND_CONTINUE_MODES
+from config import rewind_continue_mode, set_rewind_continue_mode
 from core.game import X
 from engines import native
 from engines.ai import cfg_session, save_engine_config
@@ -718,8 +722,6 @@ def set_chart_direction(mode):
 
 # After a rewind stops on an AI turn: replay the recorded move (keeps the
 # recorded line intact) or make the engine search a new move (branches).
-REWIND_CONTINUE_MODES = ("replay", "research")
-REWIND_CONTINUE_DEFAULT = "replay"
 REWIND_CONTINUE_LABELS = {
     "replay": ("Replay recorded moves", "回放已記錄步"),
     "research": ("Engine re-searches (re-move)", "引擎重下（重新搜尋）"),
@@ -728,8 +730,7 @@ REWIND_CONTINUE_LABELS = {
 
 def rewind_continue():
     """The live rewind-continuation mode ([session] rewind_continue)."""
-    mode = cfg_session("rewind_continue", REWIND_CONTINUE_DEFAULT)
-    return mode if mode in REWIND_CONTINUE_MODES else REWIND_CONTINUE_DEFAULT
+    return rewind_continue_mode()
 
 
 def refresh_rewind_continue():
@@ -744,10 +745,8 @@ def refresh_rewind_continue():
 
 def set_rewind_continue(mode):
     """Switch how a rewound game continues and persist to config.toml."""
-    if mode not in REWIND_CONTINUE_MODES:
-        log.warning("set_rewind_continue: unknown mode %r", mode)
+    if not set_rewind_continue_mode(mode):
         return False
-    save_engine_config({"session": {"rewind_continue": mode}})
     refresh_rewind_continue()
     return True
 
@@ -891,6 +890,7 @@ class TitleBar(QFrame):
     def __init__(self, window):
         super().__init__(window)
         self._window = window
+        self._press_pos = None
         self._drag_offset = None
         self.setObjectName("titleBar")
         self.setFixedHeight(34)
@@ -937,33 +937,55 @@ class TitleBar(QFrame):
         self.max_btn.setToolTip(t("Restore", "還原") if is_max else t("Maximize", "最大化"))
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and event.position().y() >= _RESIZE_MARGIN:
-            if self._window.is_window_maximized():
-                self._window.toggle_maximize()
-            handle = self._window.windowHandle()
-            if handle is not None and handle.startSystemMove():
-                event.accept()
-                return
-            self._drag_offset = (
-                event.globalPosition().toPoint() - self._window.frameGeometry().topLeft()
-            )
+        pos = event.globalPosition().toPoint()
+        if event.button() == Qt.LeftButton and not self._window.resize_edges_at(pos):
+            self._press_pos = pos
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._drag_offset is not None and (event.buttons() & Qt.LeftButton):
-            self._window.move(event.globalPosition().toPoint() - self._drag_offset)
+        if not (event.buttons() & Qt.LeftButton):
+            return super().mouseMoveEvent(event)
+
+        pos = event.globalPosition().toPoint()
+        if self._press_pos is not None:
+            event.accept()
+            if (pos - self._press_pos).manhattanLength() < QApplication.startDragDistance():
+                return
+
+            window = self._window
+            offset = self._press_pos - window.frameGeometry().topLeft()
+            self._press_pos = None
+            if window.is_window_maximized():
+                x_fraction = offset.x() / window.width()
+                window.toggle_maximize()
+                offset.setX(round(x_fraction * window.width()))
+                window.move(pos - offset)
+
+            handle = window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                return
+            self._drag_offset = offset
+
+        if self._drag_offset is not None:
+            self._window.move(pos - self._drag_offset)
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        self._drag_offset = None
+        if event.button() == Qt.LeftButton:
+            self._press_pos = None
+            self._drag_offset = None
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.LeftButton:
+        if event.button() == Qt.LeftButton and not self._window.resize_edges_at(
+            event.globalPosition().toPoint()
+        ):
+            self._press_pos = None
+            self._drag_offset = None
             self._toggle_maximize()
             event.accept()
             return
@@ -1019,6 +1041,10 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.lab_page)
         self._shell_layout.addWidget(self.stack, 1)
         self.setCentralWidget(self.shell)
+        # Reserve the outer pixels above the content so even a button at a
+        # corner sends resize presses to the window instead of handling them.
+        self._resize_rim = QWidget(self)
+        self._resize_rim.raise_()
         self.resize(1024, 740)
 
     def is_window_maximized(self):
@@ -1028,6 +1054,7 @@ class MainWindow(QMainWindow):
         m = 0 if is_max else 1
         self._shell_layout.setContentsMargins(m, m, m, m)
         self.title_bar.sync_maximized(is_max)
+        self._resize_rim.setVisible(not is_max)
         if is_max and self._resize_cursor is not None:
             self._resize_cursor = None
             self.unsetCursor()
@@ -1070,11 +1097,25 @@ class MainWindow(QMainWindow):
                     self.unsetCursor()
         return super().event(ev)
 
+    def resize_edges_at(self, global_pos):
+        if self.is_window_maximized():
+            return Qt.Edges()
+        return _resize_edges(self.mapFromGlobal(global_pos), self.size())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        rect = self.rect()
+        m = _RESIZE_MARGIN
+        self._resize_rim.setGeometry(rect)
+        self._resize_rim.setMask(QRegion(rect) - QRegion(rect.adjusted(m, m, -m, -m)))
+
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and not self.is_window_maximized():
-            edges = _resize_edges(event.position(), self.size())
-            handle = self.windowHandle()
-            if edges and handle is not None and handle.startSystemResize(edges):
+        if event.button() == Qt.LeftButton:
+            edges = self.resize_edges_at(event.globalPosition().toPoint())
+            if edges:
+                handle = self.windowHandle()
+                if handle is not None:
+                    handle.startSystemResize(edges)
                 event.accept()
                 return
         super().mousePressEvent(event)

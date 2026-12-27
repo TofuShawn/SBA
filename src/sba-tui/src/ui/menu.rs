@@ -18,7 +18,7 @@ use ratatui::Frame;
 pub const BUDGET_PRESETS: &[u32] = &[200, 400, 800, 1600, 3200, 6400, 10000, 20000, 30000];
 pub const BUDGET_MIN: u32 = 200;
 pub const BUDGET_MAX: u32 = 30000;
-pub const DEPTH_MIN: i32 = 1;
+pub const DEPTH_MIN: i32 = 2;
 pub const DEPTH_MAX: i32 = 12;
 
 /// Map any MCTS budget (including custom typed values) onto `[0.0, 1.0]` using
@@ -113,22 +113,22 @@ pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
         MenuTab::Play => {
             let mut fields = vec![MenuField::BoardKind, MenuField::PlayMode];
             let is_ult = app.board_kind == BoardKind::Ultimate;
-            let engines = app.engine_list();
-            let o_eng = engines[app.o_engine_idx % engines.len()];
-            let x_eng = engines[app.x_engine_idx % engines.len()];
             match app.play_mode {
                 PlayMode::PvP => {}
                 PlayMode::PvC => {
+                    let opponent = app.engine_name_for_side(app.opponent_side());
                     fields.push(MenuField::HumanSide);
                     fields.push(MenuField::OpponentEngine);
-                    if is_ult && engine_uses_budget(o_eng) {
+                    if is_ult && engine_uses_budget(opponent) {
                         fields.push(MenuField::MctsBudget);
                     }
-                    if is_ult && engine_uses_minimax(o_eng) {
+                    if is_ult && engine_uses_minimax(opponent) {
                         fields.push(MenuField::MinimaxDepth);
                     }
                 }
                 PlayMode::CvC => {
+                    let x_eng = app.engine_name_for_side(0);
+                    let o_eng = app.engine_name_for_side(1);
                     fields.push(MenuField::XEngine);
                     fields.push(MenuField::OEngine);
                     if is_ult && (engine_uses_budget(x_eng) || engine_uses_budget(o_eng)) {
@@ -502,8 +502,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 }
             }
             MenuField::OpponentEngine => {
-                let side = if app.human_is_x { 1u8 } else { 0u8 };
-                let eng = app.engine_name_for_side(side);
+                let eng = app.engine_name_for_side(app.opponent_side());
                 row.push(Span::styled(
                     pad_label(ptr, tr(app.lang, "menu.opponent"), 14),
                     label_st,
@@ -589,7 +588,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                     Style::default().fg(pal.ink),
                 ));
                 if selected {
-                    if let Some(buf) = &app.num_input {
+                    if let Some(buf) = app.num_input_for(field) {
                         row.push(Span::styled(
                             format!("[{buf}_]"),
                             Style::default()
@@ -631,7 +630,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                     Style::default().fg(pal.ink),
                 ));
                 if selected {
-                    if let Some(buf) = &app.num_input {
+                    if let Some(buf) = app.num_input_for(field) {
                         row.push(Span::styled(
                             format!("d=[{buf}_]"),
                             Style::default()
@@ -758,7 +757,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                     Style::default().fg(pal.ink),
                 ));
                 if selected {
-                    if let Some(buf) = &app.num_input {
+                    if let Some(buf) = app.num_input_for(field) {
                         row.push(Span::styled(
                             format!("[{buf}_]"),
                             Style::default()
@@ -851,7 +850,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &AppState, pal: Palette) ->
                 };
                 row.push(Span::styled(pad_label(ptr, lbl, 14), label_st));
                 if selected {
-                    if let Some(buf) = &app.num_input {
+                    if let Some(buf) = app.num_input_for(field) {
                         row.push(Span::styled(
                             format!("  [{buf}_] ms"),
                             Style::default()

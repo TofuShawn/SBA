@@ -1015,21 +1015,21 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> lines 60–132 — search_wave (1): virtual loss, backprop &amp; leaf collection</span><span>Search Core</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> lines 77–162 — search_wave (1): virtual loss, backprop &amp; leaf collection</span><span>Search Core</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
-/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += VIRTUAL_LOSS`).
-fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32) {
+/// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += vl`).
+fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32, vl: f32) {
     while cur != NO_NODE {
         let node = &amp;mut tree.nodes[cur as usize];
         node.v_visits += 1.0;
-        node.v_wins += VIRTUAL_LOSS;
+        node.v_wins += vl;
         cur = node.parent;
     }
 }
 
 /// Wave-mode backprop: strip virtual stats and accumulate sign-flipped real
 /// stats in one leaf-&gt;root walk.
-fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, value: f32) {
+fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, value: f32, vl: f32) {
     let mut value = if value.is_finite() {
         value.clamp(-1.0, 1.0)
     } else {
@@ -1038,7 +1038,7 @@ fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, value: f32) {
     while cur != NO_NODE {
         let node = &amp;mut tree.nodes[cur as usize];
         node.v_visits -= 1.0;
-        node.v_wins -= VIRTUAL_LOSS;
+        node.v_wins -= vl;
         node.visits += 1.0;
         node.wins += value;
         value = -value;
@@ -1046,27 +1046,34 @@ fn backprop_wave(tree: &amp;mut Tree, mut cur: u32, value: f32) {
     }
 }
 
-fn rollback_virtual_loss(tree: &amp;mut Tree, leaf: u32) {
+fn rollback_virtual_loss(tree: &amp;mut Tree, leaf: u32, vl: f32) {
     tree.nodes[leaf as usize].queued_wave = 0;
     let mut cur = leaf;
     while cur != NO_NODE {
         let node = &amp;mut tree.nodes[cur as usize];
         node.v_visits -= 1.0;
-        node.v_wins -= VIRTUAL_LOSS;
+        node.v_wins -= vl;
         cur = node.parent;
     }
 }
 
 /// Leaf-parallel wave search — mcts_search's batched loop. Per round: select up to
-/// `batch_size` leaves under virtual loss, stop at an already-queued unexpanded leaf,
-/// backprop terminals immediately, then one batched evaluate followed by real backprop
-/// + full expansion in selection order. Real stats settle only between waves.
+/// `batch_size` leaves under virtual loss, stop at an already-queued leaf (including
+/// terminals when non-terminal leaves are pending in the wave), backprop terminals
+/// immediately, then one batched evaluate followed by real backprop + full expansion
+/// in selection order. Real stats settle only between waves.
 fn search_wave(
     tree: &amp;mut Tree,
     eval: &amp;mut dyn Evaluator,
     limits: &amp;SearchLimits,
     rng: &amp;mut dyn RngCore,
 ) -&gt; Result&lt;(), String&gt; {
+    let legacy_wave = limits.fpu_reduction &lt; 0.0;
+    let vl = if legacy_wave {
+        LEGACY_VIRTUAL_LOSS
+    } else {
+        VIRTUAL_LOSS
+    };
     let mut iterations: u32 = 0;
     let mut batch: Vec&lt;u32&gt; = Vec::with_capacity(limits.batch_size);
     while iterations &lt; limits.sims {
@@ -1076,17 +1083,23 @@ fn search_wave(
             let leaf = tree.descend(limits.c_puct, limits.fpu_reduction);
             let leaf_node = &amp;tree.nodes[leaf as usize];
             let terminal = leaf_node.state.is_over();
-            // python :373-374: stop collecting once an unexpanded leaf would queue twice
-            if !terminal &amp;&amp; leaf_node.queued_wave == wave_id {
+            // Stop collecting once a leaf would queue twice in the same wave.
+            // For terminals, break whenever pending NN evaluations exist so
+            // known losing terminals cannot drain the budget before in-flight
+            // evaluations settle.
+            if leaf_node.queued_wave == wave_id
+                &amp;&amp; (!terminal || (!legacy_wave &amp;&amp; !batch.is_empty()))
+            {
                 break;
             }
             iterations += 1;
             if terminal {
                 let tv = terminal_value(leaf_node.state.result());
+                tree.nodes[leaf as usize].queued_wave = wave_id;
                 tree.backprop(leaf, tv);
             } else {
                 tree.nodes[leaf as usize].queued_wave = wave_id;
-                add_virtual_loss(tree, leaf);
+                add_virtual_loss(tree, leaf, vl);
                 batch.push(leaf);
             }
         }
@@ -1095,7 +1108,7 @@ fn search_wave(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> lines 133–169 — search_wave (2): batched inference, real backprop &amp; full expansion</span><span>Batch Integration</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> lines 163–199 — search_wave (2): batched inference, real backprop &amp; full expansion</span><span>Batch Integration</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
         // ---- ONE batched evaluate, then real backprop + expansion each ----
         if !batch.is_empty() {
@@ -1109,7 +1122,7 @@ fn search_wave(
                     let got = r.len();
                     let want = batch.len();
                     for leaf in batch.drain(..) {
-                        rollback_virtual_loss(tree, leaf);
+                        rollback_virtual_loss(tree, leaf, vl);
                     }
                     return Err(format!(
                         "evaluator returned {got} rows for {want} leaves (strict zip, python :409)"
@@ -1117,7 +1130,7 @@ fn search_wave(
                 }
                 Err(e) =&gt; {
                     for leaf in batch.drain(..) {
-                        rollback_virtual_loss(tree, leaf);
+                        rollback_virtual_loss(tree, leaf, vl);
                     }
                     return Err(e);
                 }
@@ -1125,10 +1138,10 @@ fn search_wave(
             let mut iter = batch.drain(..).zip(replies);
             while let Some((leaf, (logits, value))) = iter.next() {
                 let probs = softmax81(&amp;logits);
-                backprop_wave(tree, leaf, value);
+                backprop_wave(tree, leaf, value, vl);
                 if let Err(e) = expand_with_priors(tree, leaf, &amp;probs, limits, rng) {
                     for (rem_leaf, _) in iter {
-                        rollback_virtual_loss(tree, rem_leaf);
+                        rollback_virtual_loss(tree, rem_leaf, vl);
                     }
                     return Err(e);
                 }

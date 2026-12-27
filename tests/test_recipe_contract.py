@@ -97,12 +97,12 @@ def test_shared_defaults_match_across_python_and_rust():
     assert int(_debug_default("min_visit_floor")) == config.MIN_VISIT_FLOOR
     assert int(_debug_default("min_visit_divisor")) == config.MIN_VISIT_DIVISOR
 
-    # rustinfer defaults match config.py
+    # Search uses the shared exploration constant and the Rust auto batch sentinel.
     import inspect
 
     sig = inspect.signature(rustinfer.RustInferClient.search)
     assert sig.parameters["c_puct"].default == config.DEFAULT_C_PUCT
-    assert sig.parameters["batch_size"].default == config.DEFAULT_BATCH_SIZE
+    assert sig.parameters["batch_size"].default == 0
 
 
 def test_value_target_canonical_contract():
@@ -180,7 +180,7 @@ def test_round_cmd_flags_match_sba_selfplay_args():
     # If the native binary is built, verify clap --help actually lists every flag
     exe = rustselfplay.find_exe()
     if exe:
-        res = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=10)
+        res = subprocess.run([exe, "--help"], capture_output=True, encoding="utf-8", timeout=10)
         assert res.returncode == 0
         for flag in emitted:
             assert flag in res.stdout, f"{flag} missing from {exe} --help"

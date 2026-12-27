@@ -106,6 +106,7 @@ def test_rustinfer_client_search_and_priors(tmp_path):
         assert client.search(g, sims=20, tree_reuse=False) == (4, 4)
         assert proc.calls[0]["op"] == "search"
         assert proc.calls[0]["sims"] == 20
+        assert proc.calls[0]["batch_size"] == 0
         assert proc.calls[0]["tree_reuse"] is False
         assert len(proc.calls[0]["px"]) == 9
 
@@ -115,6 +116,30 @@ def test_rustinfer_client_search_and_priors(tmp_path):
 
         client.reset_tree()
         assert proc.calls[2]["op"] == "reset"
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("batch_size", [None, 32])
+def test_search_and_analysis_send_auto_batch_or_explicit_override(
+    monkeypatch, tmp_path, batch_size
+):
+    weights = tmp_path / "w.safetensors"
+    weights.write_bytes(b"stub")
+    proc = _FakeProc([{"ok": True, "move": 40}, {"ok": True}])
+    client = rustinfer.RustInferClient(
+        str(weights), exe="/fake/sba_debug", popen=lambda *a, **k: proc
+    )
+    monkeypatch.setattr(rustinfer, "get_client", lambda path: client)
+    opts = {} if batch_size is None else {"batch_size": batch_size}
+    try:
+        game = RustUltimateGame()
+        rustinfer.search_move(game, weights, **opts)
+        rustinfer.analyze(game, weights, **opts)
+        assert [(req["op"], req["batch_size"]) for req in proc.calls] == [
+            ("search", batch_size or 0),
+            ("analyze", batch_size or 0),
+        ]
     finally:
         client.close()
 

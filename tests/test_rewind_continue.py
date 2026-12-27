@@ -10,12 +10,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
-try:
-    pytest.importorskip("PySide6")
-    from ui import qtui  # noqa: E402
-except ImportError as exc:  # pragma: no cover - GL-less environments
-    pytest.skip(f"PySide6/OpenGL stack unavailable: {exc}", allow_module_level=True)
-
 import config  # noqa: E402
 
 
@@ -28,14 +22,24 @@ def _config_file(tmp_path, monkeypatch):
     yield path
 
 
-def _qapp():
+@pytest.fixture
+def qapp():
     pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication
-
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:  # pragma: no cover - GL-less environments
+        pytest.skip(f"PySide6/OpenGL stack unavailable: {exc}")
     return QApplication.instance() or QApplication([])
 
 
-def _page_with_history(moves, mode="pvc", step=1):
+@pytest.fixture
+def qtui(qapp):
+    from ui import qtui
+
+    return qtui
+
+
+def _page_with_history(qtui, moves, mode="pvc", step=1):
     """A GamePage holding a recorded Normal game, rewound to ``step``."""
     from core.game import NormalGame, apply_move
     from session.SBA import history_point, new_session, replay_to
@@ -71,18 +75,17 @@ def _read_session(path):
 
 
 def test_rewind_continue_defaults_and_persistence(_config_file):
-    _qapp()
-    assert qtui.REWIND_CONTINUE_MODES == ("replay", "research")
-    assert qtui.rewind_continue() == "replay"
-    assert qtui.set_rewind_continue("bogus") is False
-    assert qtui.rewind_continue() == "replay"
-    assert qtui.set_rewind_continue("research") is True
-    assert qtui.rewind_continue() == "research"
+    assert config.REWIND_CONTINUE_MODES == ("replay", "research")
+    assert config.rewind_continue_mode() == "replay"
+    assert config.set_rewind_continue_mode("bogus") is False
+    assert config.rewind_continue_mode() == "replay"
+    assert config.set_rewind_continue_mode("research") is True
+    assert config.rewind_continue_mode() == "research"
     assert _read_session(_config_file)["rewind_continue"] == "research"
 
 
-def test_settings_combo_and_game_toggle_stay_in_sync(_config_file):
-    _qapp()
+@pytest.mark.ui
+def test_settings_combo_and_game_toggle_stay_in_sync(_config_file, qtui, qapp):
     from session.SBA import t
 
     settings = qtui.SettingsPage()
@@ -121,13 +124,13 @@ def test_settings_combo_and_game_toggle_stay_in_sync(_config_file):
     finally:
         page.deleteLater()
         settings.deleteLater()
-        _qapp().processEvents()
+        qapp.processEvents()
 
 
-def test_replay_mode_continues_recorded_ai_move_without_branching(_config_file):
-    _qapp()
+@pytest.mark.ui
+def test_replay_mode_continues_recorded_ai_move_without_branching(_config_file, qtui, qapp):
     moves = [0, 1, 2]
-    page, s = _page_with_history(moves, mode="pvc", step=3)
+    page, s = _page_with_history(qtui, moves, mode="pvc", step=3)
     try:
         # rewinding to step 1 (O/AI to move) pauses auto-play; the user resumes
         page.go_to_step(1)
@@ -142,24 +145,24 @@ def test_replay_mode_continues_recorded_ai_move_without_branching(_config_file):
         assert page.busy is False
     finally:
         page.deleteLater()
-        _qapp().processEvents()
+        qapp.processEvents()
 
 
-def test_replay_mode_does_not_replay_without_a_recorded_future(_config_file):
-    _qapp()
-    page, _s = _page_with_history([0, 1, 2], mode="pvc", step=3)
+@pytest.mark.ui
+def test_replay_mode_does_not_replay_without_a_recorded_future(_config_file, qtui, qapp):
+    page, _s = _page_with_history(qtui, [0, 1, 2], mode="pvc", step=3)
     try:
         # at the live end there is nothing recorded to replay: let AI search
         assert page._try_replay_ai_move() is False
     finally:
         page.deleteLater()
-        _qapp().processEvents()
+        qapp.processEvents()
 
 
-def test_research_mode_ignores_recorded_move_and_branches(_config_file):
-    _qapp()
+@pytest.mark.ui
+def test_research_mode_ignores_recorded_move_and_branches(_config_file, qtui, qapp):
     assert qtui.set_rewind_continue("research") is True
-    page, s = _page_with_history([0, 1, 2], mode="pvc", step=1)
+    page, s = _page_with_history(qtui, [0, 1, 2], mode="pvc", step=1)
     try:
         assert page._try_replay_ai_move() is False
         page.apply_move(4)  # a fresh AI move replaces the recorded continuation
@@ -168,13 +171,13 @@ def test_research_mode_ignores_recorded_move_and_branches(_config_file):
         assert len(s["history"]) == 3
     finally:
         page.deleteLater()
-        _qapp().processEvents()
+        qapp.processEvents()
 
 
-def test_human_click_replays_recorded_move_or_branches(_config_file):
-    _qapp()
+@pytest.mark.ui
+def test_human_click_replays_recorded_move_or_branches(_config_file, qtui, qapp):
     moves = [0, 1, 2, 3, 4]
-    page, s = _page_with_history(moves, mode="pvp", step=2)
+    page, s = _page_with_history(qtui, moves, mode="pvp", step=2)
     try:
         # clicking the recorded move in replay mode advances without truncating
         page.on_cell_click(2)
@@ -188,4 +191,4 @@ def test_human_click_replays_recorded_move_or_branches(_config_file):
         assert len(s["history"]) == 5
     finally:
         page.deleteLater()
-        _qapp().processEvents()
+        qapp.processEvents()

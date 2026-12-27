@@ -61,7 +61,7 @@ AlphaZero 推論引擎**（`VK_KHR_cooperative_matrix`，跨 AMD `wave64` 與 NV
 ### 環境需求
 
 - **Python 3.12**（執行期僅需 `pyside6-essentials` 與 `rich`）。
-- **預建置發行版**：GitHub Releases 已內附 `bin/sba_engine`、`bin/sba_game`、`bin/sba_debug`（Vulkan AlphaZero）、`bin/sba_tui` 與 `models/az_ultimate.safetensors`，無須 `torch` 或編譯器即可開玩。
+- **預建置發行版**：GitHub Releases 內附 `bin/sba_engine`、`bin/sba_game`、`bin/sba_debug`（Vulkan AlphaZero）與 `bin/sba_tui`。若要使用 AlphaZero，請從發行頁面手動下載獨立附件 `az_ultimate.safetensors`，並放到 `models/az_ultimate.safetensors`。無須安裝 `torch` 或編譯器。
 - **從原始碼建置**：
 
 ```bash

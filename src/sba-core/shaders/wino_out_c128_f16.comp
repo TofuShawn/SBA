@@ -1,0 +1,117 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Winograd F(2x2, 3x3) output transform Y = A^T M A + fused bias/residual/ReLU
+// for channels=128, 9x9 board (5x5 = 25 tiles per board, pure FP16 I/O with FP32
+// inverse transform and epilogue arithmetic).
+//   - workgroup = 64 threads = 2 tiles x 32 threads (1 f16vec4 = 4 ch per thread);
+//   - grid = (ceil(total_tiles / 2), 1, 1);
+//   - specialization constants: constant_id 0 = relu, constant_id 1 = residual.
+//
+// Push constants: p0 = total_tiles (N * 25), p1 = bias float offset (vec4 aligned).
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = 0) const bool SPEC_RELU = true;
+layout(constant_id = 1) const bool SPEC_RESIDUAL = false;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src {
+    f16vec4 src_h4[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer Dst {
+    f16vec4 dst_h4[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer Res {
+    f16vec4 res_h4[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer W {
+    vec4 w4[];
+};
+
+layout(push_constant) uniform Params {
+    uint p0; // total_tiles = N * 25
+    uint p1; // bias float offset (vec4 aligned)
+    uint p2;
+    uint p3;
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint tile_idx = gl_WorkGroupID.x * 2u + (tid >> 5);
+    if (tile_idx >= pc.p0) {
+        return;
+    }
+    uint ch4 = tid & 31u;
+    uint b = tile_idx / 25u;
+    uint rem = tile_idx - b * 25u;
+    uint ty = rem / 5u;
+    uint tx = rem - ty * 5u;
+    uint y0 = ty * 2u;
+    uint x0 = tx * 2u;
+    uint b81 = b * 81u;
+
+    uint plane_stride = pc.p0 * 32u;
+    uint base_off = tile_idx * 32u + ch4;
+
+    vec4 m[4][4];
+#pragma unroll
+    for (uint r = 0u; r < 4u; ++r) {
+        uint pbase = r * 4u;
+        m[r][0] = vec4(src_h4[(pbase + 0u) * plane_stride + base_off]);
+        m[r][1] = vec4(src_h4[(pbase + 1u) * plane_stride + base_off]);
+        m[r][2] = vec4(src_h4[(pbase + 2u) * plane_stride + base_off]);
+        m[r][3] = vec4(src_h4[(pbase + 3u) * plane_stride + base_off]);
+    }
+
+    // t = A^T * m (2x4)
+    vec4 t0[4];
+    vec4 t1[4];
+#pragma unroll
+    for (uint c = 0u; c < 4u; ++c) {
+        t0[c] = m[0][c] + m[1][c] + m[2][c];
+        t1[c] = m[1][c] - m[2][c] - m[3][c];
+    }
+
+    // y = t * A (2x2)
+    vec4 y00 = t0[0] + t0[1] + t0[2];
+    vec4 y01 = t0[1] - t0[2] - t0[3];
+    vec4 y10 = t1[0] + t1[1] + t1[2];
+    vec4 y11 = t1[1] - t1[2] - t1[3];
+
+    vec4 bias_v = w4[(pc.p1 >> 2) + ch4];
+
+    vec4 out_v[2][2];
+    out_v[0][0] = y00;
+    out_v[0][1] = y01;
+    out_v[1][0] = y10;
+    out_v[1][1] = y11;
+
+#pragma unroll
+    for (uint dy = 0u; dy < 2u; ++dy) {
+        uint oy = y0 + dy;
+        if (oy < 9u) {
+#pragma unroll
+            for (uint dx = 0u; dx < 2u; ++dx) {
+                uint ox = x0 + dx;
+                if (ox < 9u) {
+                    uint gidx = (b81 + oy * 9u + ox) * 32u + ch4;
+                    vec4 v = out_v[dy][dx] + bias_v;
+                    if (SPEC_RESIDUAL) {
+                        v += vec4(res_h4[gidx]);
+                    }
+                    if (SPEC_RELU) {
+                        v = max(v, vec4(0.0));
+                    }
+                    dst_h4[gidx] = f16vec4(v);
+                }
+            }
+        }
+    }
+}

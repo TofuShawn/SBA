@@ -310,3 +310,20 @@ def test_get_ai_move_returns_none_on_a_finished_board():
     for name in ("Random", "Basic", "Minimax", "Minimax Pro", "MCTS", "Solver"):
         assert ai.get_ai_move(n, name, 40, 2, trace=trace) is None, name
         assert trace.get("note") == "game over"
+
+
+def test_c_mcts_d4_symmetry_empty_board_has_15_classes():
+    """Empty Ultimate board has 81 moves = 15 exact D4 equivalence classes;
+    after X plays (4, 4), active macro 4 has 8 moves = 2 D4 classes (corner/edge)."""
+    for algo in ("mcts", "rave", "grave"):
+        for seed in range(1, 6):
+            g = RustUltimateGame()
+            mv, stats = native.search_tree(g, algo, 100, opts={"symmetry": True}, k=81, seed=seed)
+            assert mv is not None and divmod(mv, 9) in g.legal_moves()
+            assert len(stats) == 15, f"{algo} seed={seed}: expected 15 D4 classes, got {len(stats)}"
+
+        g2 = RustUltimateGame()
+        apply_move(g2, (4, 4))
+        mv2, stats2 = native.search_tree(g2, algo, 60, opts={"symmetry": True}, k=81, seed=42)
+        assert mv2 is not None and divmod(mv2, 9) in g2.legal_moves()
+        assert len(stats2) == 2, f"{algo} after (4,4): expected 2 D4 classes, got {len(stats2)}"

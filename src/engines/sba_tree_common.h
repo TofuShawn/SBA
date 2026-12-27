@@ -84,10 +84,11 @@ static inline int32_t sba_pos_equivalent(const int32_t *acells,
     const int32_t(*d4)[9] = sba_d4_table();
     for (int32_t t = 0; t < 8; t++) {
         const int32_t *p = d4[t];
-        int32_t active_b = (bactive >= 0)
-                               ? (bactive < SBA_N_MACROS ? p[bactive] : -2)
-                               : -1;
-        if (aactive != active_b) continue;
+        if (aactive < 0) {
+            if (bactive >= 0) continue;
+        } else if (aactive >= SBA_N_MACROS || p[aactive] != bactive) {
+            continue;
+        }
         int32_t ok = 1;
         for (int32_t m = 0; m < SBA_N_MACROS && ok; m++) {
             if (amacro[m] != bmacro[p[m]]) ok = 0;

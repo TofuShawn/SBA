@@ -218,6 +218,7 @@ def _vulkan_ui(monkeypatch):
     return info
 
 
+@pytest.mark.ui
 def test_menu_eyebrow_and_model_line_name_the_native_engine(_vulkan_ui):
     _qapp()
     from ui.qtui import MenuPage
@@ -229,6 +230,7 @@ def test_menu_eyebrow_and_model_line_name_the_native_engine(_vulkan_ui):
     assert _VULKAN_LABEL in line
 
 
+@pytest.mark.ui
 def test_menu_eyebrow_does_not_claim_vulkan_without_it(_vulkan_ui, monkeypatch):
     _qapp()
     import ui.qt_pages as qt_pages
@@ -239,6 +241,7 @@ def test_menu_eyebrow_does_not_claim_vulkan_without_it(_vulkan_ui, monkeypatch):
     assert MenuPage().engine_eyebrow.text() == "8 ENGINES │ NATIVE C ENGINE"
 
 
+@pytest.mark.ui
 def test_settings_inference_card_shows_engine_then_live_measurement(_vulkan_ui):
     _qapp()
     import ui.qt_pages as qt_pages
@@ -260,6 +263,7 @@ def test_settings_inference_card_shows_engine_then_live_measurement(_vulkan_ui):
     assert "priors 0.50 ms" in qt_pages.SettingsPage().nn_measured_label.text()
 
 
+@pytest.mark.ui
 def test_settings_inference_card_disables_measure_without_native_worker(_vulkan_ui, monkeypatch):
     _qapp()
     import ui.qt_pages as qt_pages
@@ -271,6 +275,7 @@ def test_settings_inference_card_disables_measure_without_native_worker(_vulkan_
     assert not page.nn_bench_btn.isEnabled()
 
 
+@pytest.mark.ui
 def test_settings_measure_failure_is_shown_and_button_recovers(_vulkan_ui):
     _qapp()
     import ui.qt_pages as qt_pages
@@ -281,6 +286,7 @@ def test_settings_measure_failure_is_shown_and_button_recovers(_vulkan_ui):
     assert page.nn_bench_btn.isEnabled()
 
 
+@pytest.mark.ui
 def test_bench_worker_emits_done_or_failure(monkeypatch):
     _qapp()
     import ui.qt_pages as qt_pages
@@ -307,6 +313,7 @@ def test_bench_worker_emits_done_or_failure(monkeypatch):
     assert errs == ["vulkan init failed"]
 
 
+@pytest.mark.ui
 def test_alphazero_done_line_names_backend_and_sims(monkeypatch):
     _qapp()
     import ui.qt_game as qt_game
@@ -471,6 +478,7 @@ _TELEMETRY = {
 }
 
 
+@pytest.mark.ui
 def test_lab_page_stack_facts_before_measuring(monkeypatch):
     page = _lab_page(monkeypatch)
     vals = [v.text() for _, v in page._stack_rows]
@@ -483,6 +491,7 @@ def test_lab_page_stack_facts_before_measuring(monkeypatch):
     assert "—" in [page.stat_fwd[1].text()]
 
 
+@pytest.mark.ui
 def test_lab_page_apply_telemetry_fills_stats_ops_and_stack(monkeypatch):
     page = _lab_page(monkeypatch)
     page._apply_telemetry(_TELEMETRY)
@@ -502,6 +511,7 @@ def test_lab_page_apply_telemetry_fills_stats_ops_and_stack(monkeypatch):
     assert "measured" in st_lbl or "量測於" in st_lbl or "量测于" in st_lbl
 
 
+@pytest.mark.ui
 def test_lab_page_unavailable_worker_disables_profile(monkeypatch):
     page = _lab_page(monkeypatch, info=None)
     assert not page.run_btn.isEnabled()
@@ -510,6 +520,7 @@ def test_lab_page_unavailable_worker_disables_profile(monkeypatch):
     )
 
 
+@pytest.mark.ui
 def test_lab_failure_is_shown_and_button_recovers(monkeypatch):
     page = _lab_page(monkeypatch)
     page._on_failed("driver lost")
@@ -517,6 +528,7 @@ def test_lab_failure_is_shown_and_button_recovers(monkeypatch):
     assert page.run_btn.isEnabled()
 
 
+@pytest.mark.ui
 def test_lab_worker_emits_done_or_failure(monkeypatch):
     _qapp()
     import ui.qt_lab as qt_lab
@@ -539,6 +551,7 @@ def test_lab_worker_emits_done_or_failure(monkeypatch):
     assert errs == ["no gpu"]
 
 
+@pytest.mark.ui
 def test_lab_ensure_profile_runs_once(monkeypatch):
     page = _lab_page(monkeypatch)
     calls = []
@@ -550,6 +563,7 @@ def test_lab_ensure_profile_runs_once(monkeypatch):
     assert calls == [1]
 
 
+@pytest.mark.ui
 def test_menu_engine_lab_button_opens_the_page_signal(_vulkan_ui):
     _qapp()
     from ui.qtui import MenuPage

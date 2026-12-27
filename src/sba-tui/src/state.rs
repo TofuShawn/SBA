@@ -9,6 +9,7 @@ use crate::az::AzRuntimeInfo;
 use crate::config::AppConfig;
 use crate::eventlog;
 use crate::theme::ThemeKind;
+use crate::ui::menu::{MenuField, DEPTH_MAX, DEPTH_MIN};
 use sba_engine::normal::Normal;
 use sba_game::SbaGame;
 use serde_json::{json, Value};
@@ -343,7 +344,7 @@ pub struct AppState {
     // Menu configuration
     pub menu_tab: MenuTab,
     pub menu_cursor: usize,
-    pub num_input: Option<String>,
+    pub num_input: Option<(MenuField, String)>,
     pub board_kind: BoardKind,
     pub play_mode: PlayMode,
     pub human_is_x: bool,
@@ -382,6 +383,11 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let (cfg, cfg_path) = AppConfig::load();
+        Self::with_config(cfg, cfg_path)
+    }
+
+    pub(crate) fn with_config(mut cfg: AppConfig, cfg_path: PathBuf) -> Self {
+        cfg.session.minimax_depth = cfg.session.minimax_depth.clamp(DEPTH_MIN, DEPTH_MAX);
         let theme = ThemeKind::from_str_lossy(&cfg.session.theme);
         let lang = std::env::var("SBA_LANG")
             .ok()
@@ -455,6 +461,28 @@ impl AppState {
             self.o_engine_idx
         };
         list[idx % list.len()]
+    }
+
+    pub fn opponent_side(&self) -> u8 {
+        u8::from(self.human_is_x)
+    }
+
+    pub fn toggle_experimental_engines(&mut self) {
+        let x_engine = self.engine_name_for_side(0);
+        let o_engine = self.engine_name_for_side(1);
+        self.cfg.engine.experimental_engines = !self.cfg.engine.experimental_engines;
+        let list = self.engine_list();
+        let find = |name| list.iter().position(|&engine| engine == name);
+        let fallback = find("MCTS+GRAVE").unwrap_or(0);
+        self.x_engine_idx = find(x_engine).unwrap_or(fallback);
+        self.o_engine_idx = find(o_engine).unwrap_or(fallback);
+    }
+
+    pub fn num_input_for(&self, field: MenuField) -> Option<&str> {
+        self.num_input
+            .as_ref()
+            .filter(|(owner, _)| *owner == field)
+            .map(|(_, buf)| buf.as_str())
     }
 
     pub fn is_side_human(&self, side: u8) -> bool {

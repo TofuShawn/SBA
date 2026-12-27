@@ -60,6 +60,14 @@ unsafe impl Send for AlignedVec {}
 unsafe impl Sync for AlignedVec {}
 
 impl AlignedVec {
+    fn checked_len(dimensions: &[usize]) -> Option<usize> {
+        let len = dimensions
+            .iter()
+            .try_fold(1usize, |len, &dim| len.checked_mul(dim))?;
+        Self::layout(len)?;
+        Some(len)
+    }
+
     fn new() -> Self {
         Self {
             ptr: NonNull::dangling(),
@@ -85,9 +93,13 @@ impl AlignedVec {
             self.len = new_len;
             return;
         }
+        let cap = new_len
+            .checked_add(15)
+            .expect("aligned f32 buffer capacity overflow")
+            / 16
+            * 16;
+        let layout = Self::layout(cap).expect("aligned f32 buffer layout overflow");
         self.dealloc_buf();
-        let cap = new_len.next_multiple_of(16);
-        let layout = Self::layout(cap);
         // SAFETY: `cap > 0` and `ALIGN` is a power of two >= align_of::<f32>().
         let raw = unsafe { alloc_zeroed(layout) as *mut f32 };
         let Some(ptr) = NonNull::new(raw) else {
@@ -107,14 +119,14 @@ impl AlignedVec {
     }
 
     #[inline]
-    fn layout(cap: usize) -> Layout {
-        Layout::from_size_align(cap * std::mem::size_of::<f32>(), ALIGN)
-            .expect("aligned f32 buffer layout overflow")
+    fn layout(cap: usize) -> Option<Layout> {
+        let bytes = cap.checked_mul(std::mem::size_of::<f32>())?;
+        Layout::from_size_align(bytes, ALIGN).ok()
     }
 
     fn dealloc_buf(&mut self) {
         if self.cap > 0 {
-            let layout = Self::layout(self.cap);
+            let layout = Self::layout(self.cap).expect("allocated buffer layout remains valid");
             // SAFETY: `self.ptr` was allocated with `Self::layout(self.cap)`.
             unsafe {
                 dealloc(self.ptr.as_ptr() as *mut u8, layout);
@@ -367,6 +379,30 @@ pub enum Isa {
 }
 
 impl Isa {
+    fn is_supported(self) -> bool {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx512F => std::arch::is_x86_feature_detected!("avx512f"),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2Fma => {
+                std::arch::is_x86_feature_detected!("avx2")
+                    && std::arch::is_x86_feature_detected!("fma")
+            }
+            #[cfg(target_arch = "x86_64")]
+            Self::Sse2X64 => true,
+            #[cfg(target_arch = "x86")]
+            Self::Avx2FmaX86 => {
+                std::arch::is_x86_feature_detected!("avx2")
+                    && std::arch::is_x86_feature_detected!("fma")
+            }
+            #[cfg(target_arch = "x86")]
+            Self::Sse2X86 => std::arch::is_x86_feature_detected!("sse2"),
+            #[cfg(target_arch = "aarch64")]
+            Self::NeonA64 => std::arch::is_aarch64_feature_detected!("neon"),
+            Self::Scalar => true,
+        }
+    }
+
     /// Detect the fastest supported ISA on this host (respecting `SBA_SIMD_ISA`
     /// override when set, e.g. `avx512`, `avx2`, `sse2`, `neon`, `scalar`).
     pub fn detect() -> Self {
@@ -377,15 +413,10 @@ impl Isa {
             }
             #[cfg(target_arch = "x86_64")]
             {
-                if (r == "avx512" || r == "avx512f")
-                    && std::arch::is_x86_feature_detected!("avx512f")
-                {
+                if (r == "avx512" || r == "avx512f") && Self::Avx512F.is_supported() {
                     return Self::Avx512F;
                 }
-                if (r == "avx2" || r == "avx2fma")
-                    && std::arch::is_x86_feature_detected!("avx2")
-                    && std::arch::is_x86_feature_detected!("fma")
-                {
+                if (r == "avx2" || r == "avx2fma") && Self::Avx2Fma.is_supported() {
                     return Self::Avx2Fma;
                 }
                 if r == "sse2" {
@@ -394,19 +425,16 @@ impl Isa {
             }
             #[cfg(target_arch = "x86")]
             {
-                if (r == "avx2" || r == "avx2fma")
-                    && std::arch::is_x86_feature_detected!("avx2")
-                    && std::arch::is_x86_feature_detected!("fma")
-                {
+                if (r == "avx2" || r == "avx2fma") && Self::Avx2FmaX86.is_supported() {
                     return Self::Avx2FmaX86;
                 }
-                if r == "sse2" && std::arch::is_x86_feature_detected!("sse2") {
+                if r == "sse2" && Self::Sse2X86.is_supported() {
                     return Self::Sse2X86;
                 }
             }
             #[cfg(target_arch = "aarch64")]
             {
-                if r == "neon" {
+                if r == "neon" && Self::NeonA64.is_supported() {
                     return Self::NeonA64;
                 }
             }
@@ -414,30 +442,26 @@ impl Isa {
 
         #[cfg(target_arch = "x86_64")]
         {
-            if std::arch::is_x86_feature_detected!("avx512f") {
+            if Self::Avx512F.is_supported() {
                 return Self::Avx512F;
             }
-            if std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("fma")
-            {
+            if Self::Avx2Fma.is_supported() {
                 return Self::Avx2Fma;
             }
             return Self::Sse2X64;
         }
         #[cfg(target_arch = "x86")]
         {
-            if std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("fma")
-            {
+            if Self::Avx2FmaX86.is_supported() {
                 return Self::Avx2FmaX86;
             }
-            if std::arch::is_x86_feature_detected!("sse2") {
+            if Self::Sse2X86.is_supported() {
                 return Self::Sse2X86;
             }
             return Self::Scalar;
         }
         #[cfg(target_arch = "aarch64")]
-        {
+        if Self::NeonA64.is_supported() {
             return Self::NeonA64;
         }
         #[allow(unreachable_code)]
@@ -517,13 +541,15 @@ struct PackedWeights {
 }
 
 impl PackedWeights {
-    fn from_conv3x3(conv: &ConvWeights, nr: usize) -> Self {
+    fn from_conv3x3(conv: &ConvWeights, nr: usize) -> Result<Self, String> {
         let c_out = conv.out_channels;
         let c_in = conv.in_channels;
         assert_eq!(conv.kernel, 3);
         let k = 9 * c_in;
         let panels = c_out.div_ceil(nr);
-        let mut b = AlignedVec::zeroed(panels * k * nr);
+        let len = AlignedVec::checked_len(&[panels, k, nr])
+            .ok_or_else(|| String::from("packed 3x3 convolution exceeds addressable size"))?;
+        let mut b = AlignedVec::zeroed(len);
         let mut bias = AlignedVec::zeroed(panels * nr);
         bias[..c_out].copy_from_slice(&conv.bias);
 
@@ -543,18 +569,18 @@ impl PackedWeights {
                 }
             }
         }
-        Self {
+        Ok(Self {
             k,
             n_out: c_out,
             nr,
             panels,
             b,
             bias,
-        }
+        })
     }
 
     /// Stack `pol_conv` (`C -> 8`) and `val_conv` (`C -> 8`) into one `C -> 16` 1×1 GEMM.
-    fn from_dual_head_1x1(pol: &ConvWeights, val: &ConvWeights, nr: usize) -> Self {
+    fn from_dual_head_1x1(pol: &ConvWeights, val: &ConvWeights, nr: usize) -> Result<Self, String> {
         assert_eq!(pol.kernel, 1);
         assert_eq!(val.kernel, 1);
         assert_eq!(pol.in_channels, val.in_channels);
@@ -564,7 +590,9 @@ impl PackedWeights {
         let c_in = pol.in_channels;
         let c_out: usize = 16;
         let panels = c_out.div_ceil(nr);
-        let mut b = AlignedVec::zeroed(panels * c_in * nr);
+        let len = AlignedVec::checked_len(&[panels, c_in, nr])
+            .ok_or_else(|| String::from("packed head convolution exceeds addressable size"))?;
+        let mut b = AlignedVec::zeroed(len);
         let mut bias = AlignedVec::zeroed(panels * nr);
         bias[..8].copy_from_slice(&pol.bias);
         bias[8..16].copy_from_slice(&val.bias);
@@ -584,14 +612,14 @@ impl PackedWeights {
                 }
             }
         }
-        Self {
+        Ok(Self {
             k: c_in,
             n_out: c_out,
             nr,
             panels,
             b,
             bias,
-        }
+        })
     }
 
     /// Pack a `LinearWeights` (`[out, 648]`) while permuting input columns from
@@ -648,13 +676,15 @@ impl PackedWinograd {
     /// Pre-transform 3×3 filter weights `g` into Winograd `F(2×2, 3×3)` domain
     /// `U = G g G^T` (4×4) and pack each of the 16 frequency planes into
     /// `[panels, c_in, nr]` for the active ISA's micro-kernel.
-    fn from_conv3x3(conv: &ConvWeights, nr: usize) -> Self {
+    fn from_conv3x3(conv: &ConvWeights, nr: usize) -> Result<Self, String> {
         assert_eq!(conv.kernel, 3);
         let c_out = conv.out_channels;
         let c_in = conv.in_channels;
         let panels = c_out.div_ceil(nr);
-        let plane_stride = panels * c_in * nr;
-        let mut u = AlignedVec::zeroed(16 * plane_stride);
+        let len = AlignedVec::checked_len(&[16, panels, c_in, nr])
+            .ok_or_else(|| String::from("packed Winograd convolution exceeds addressable size"))?;
+        let plane_stride = len / 16;
+        let mut u = AlignedVec::zeroed(len);
         let mut bias = AlignedVec::zeroed(c_out);
         bias[..c_out].copy_from_slice(&conv.bias);
 
@@ -706,14 +736,14 @@ impl PackedWinograd {
                 }
             }
         }
-        Self {
+        Ok(Self {
             c_in,
             c_out,
             nr,
             panels,
             u,
             bias,
-        }
+        })
     }
 }
 
@@ -2403,6 +2433,16 @@ struct Scratch {
 }
 
 impl Scratch {
+    fn batch_lengths(n: usize, channels: usize) -> Result<[usize; 5], String> {
+        let overflow = || format!("batch size {n} exceeds addressable SIMD scratch space");
+        let spatial = n.checked_mul(BOARD_CELLS).ok_or_else(overflow)?;
+        let activations = AlignedVec::checked_len(&[spatial, channels]).ok_or_else(overflow)?;
+        let head = AlignedVec::checked_len(&[spatial, 16]).ok_or_else(overflow)?;
+        let flat = AlignedVec::checked_len(&[spatial, 8]).ok_or_else(overflow)?;
+        let hidden = AlignedVec::checked_len(&[n, 64]).ok_or_else(overflow)?;
+        Ok([spatial, activations, head, flat, hidden])
+    }
+
     fn new(num_threads: usize) -> Self {
         let nt = num_threads.max(1);
         Self {
@@ -2417,6 +2457,49 @@ impl Scratch {
             a_packs: (0..nt).map(|_| AlignedVec::new()).collect(),
         }
     }
+}
+
+fn validate_simd_weights(weights: &AzNetWeights) -> Result<(), String> {
+    let c = weights.channels;
+    if c == 0 {
+        return Err(String::from("channels must be positive"));
+    }
+    if weights.blocks != weights.res_blocks.len() {
+        return Err(String::from("blocks must match the residual block count"));
+    }
+    let conv = |w: &ConvWeights, out: usize, input: usize, k: usize, name: &str| {
+        if (w.out_channels, w.in_channels, w.kernel) != (out, input, k)
+            || AlignedVec::checked_len(&[out, input, k, k]) != Some(w.weight.len())
+            || w.bias.len() != out
+        {
+            return Err(format!(
+                "{name} must have shape [{out}, {input}, {k}, {k}] and {out} biases"
+            ));
+        }
+        Ok(())
+    };
+    let linear = |w: &LinearWeights, out: usize, input: usize, name: &str| {
+        if (w.out_features, w.in_features) != (out, input)
+            || w.weight.len() != out * input
+            || w.bias.len() != out
+        {
+            return Err(format!(
+                "{name} must have shape [{out}, {input}] and {out} biases"
+            ));
+        }
+        Ok(())
+    };
+
+    conv(&weights.conv_in, c, 4, 3, "conv_in")?;
+    for (idx, block) in weights.res_blocks.iter().enumerate() {
+        conv(&block.conv1, c, c, 3, "conv1").map_err(|err| format!("block {idx}: {err}"))?;
+        conv(&block.conv2, c, c, 3, "conv2").map_err(|err| format!("block {idx}: {err}"))?;
+    }
+    conv(&weights.pol_conv, 8, c, 1, "pol_conv")?;
+    conv(&weights.val_conv, 8, c, 1, "val_conv")?;
+    linear(&weights.pol_fc, 81, 8 * BOARD_CELLS, "pol_fc")?;
+    linear(&weights.val_fc1, 64, 8 * BOARD_CELLS, "val_fc1")?;
+    linear(&weights.val_fc2, 1, 64, "val_fc2")
 }
 
 /// Native zero-dependency CPU SIMD inference engine for `AZNet`.
@@ -2477,29 +2560,40 @@ impl SimdNet {
         num_threads: usize,
         winograd: bool,
     ) -> Result<Self, String> {
+        if !isa.is_supported() {
+            return Err(format!(
+                "SIMD ISA {} is unsupported on this CPU",
+                isa.name()
+            ));
+        }
+        validate_simd_weights(weights)?;
         let nr = isa.nr();
-        let conv_in = PackedWeights::from_conv3x3(&weights.conv_in, nr);
+        if winograd && weights.blocks > 0 {
+            let mr = isa.mr();
+            let groups = WINO_TILE_BATCH.div_ceil(mr);
+            AlignedVec::checked_len(&[16, groups, mr, weights.channels])
+                .ok_or_else(|| String::from("Winograd scratch exceeds addressable size"))?;
+        }
+        let conv_in = PackedWeights::from_conv3x3(&weights.conv_in, nr)?;
         let mut res_blocks = Vec::with_capacity(weights.res_blocks.len());
         for blk in &weights.res_blocks {
             let (conv1, conv2) = if winograd {
                 (
-                    PackedConv3x3::Winograd(PackedWinograd::from_conv3x3(&blk.conv1, nr)),
-                    PackedConv3x3::Winograd(PackedWinograd::from_conv3x3(&blk.conv2, nr)),
+                    PackedConv3x3::Winograd(PackedWinograd::from_conv3x3(&blk.conv1, nr)?),
+                    PackedConv3x3::Winograd(PackedWinograd::from_conv3x3(&blk.conv2, nr)?),
                 )
             } else {
                 (
-                    PackedConv3x3::Direct(PackedWeights::from_conv3x3(&blk.conv1, nr)),
-                    PackedConv3x3::Direct(PackedWeights::from_conv3x3(&blk.conv2, nr)),
+                    PackedConv3x3::Direct(PackedWeights::from_conv3x3(&blk.conv1, nr)?),
+                    PackedConv3x3::Direct(PackedWeights::from_conv3x3(&blk.conv2, nr)?),
                 )
             };
             res_blocks.push(PackedResBlock { conv1, conv2 });
         }
-        let head_dual = PackedWeights::from_dual_head_1x1(&weights.pol_conv, &weights.val_conv, nr);
+        let head_dual =
+            PackedWeights::from_dual_head_1x1(&weights.pol_conv, &weights.val_conv, nr)?;
         let pol_fc = PackedWeights::from_head_linear_permuted(&weights.pol_fc, nr);
         let val_fc1 = PackedWeights::from_head_linear_permuted(&weights.val_fc1, nr);
-        if weights.val_fc2.weight.len() != 64 || weights.val_fc2.bias.len() != 1 {
-            return Err(String::from("val_fc2 must be 64->1"));
-        }
         let mut val_fc2_weight = [0.0f32; 64];
         val_fc2_weight.copy_from_slice(&weights.val_fc2.weight);
         let val_fc2_bias = weights.val_fc2.bias[0];
@@ -2575,21 +2669,21 @@ impl SimdNet {
             return Ok((Vec::new(), Vec::new()));
         }
 
+        let c = self.channels;
+        let [m_spatial, activations, head, flat, hidden] = Scratch::batch_lengths(n, c)?;
         let prof = self.profile;
         if prof {
             self.last_profile.clear();
         }
-        let c = self.channels;
-        let m_spatial = n * BOARD_CELLS;
         let isa = self.isa;
         let mr = isa.mr();
 
-        self.scratch.buf_a.ensure_len(m_spatial * c);
-        self.scratch.buf_b.ensure_len(m_spatial * c);
-        self.scratch.head_dual.ensure_len(m_spatial * 16);
-        self.scratch.pol_flat.ensure_len(n * 648);
-        self.scratch.val_flat.ensure_len(n * 648);
-        self.scratch.val_hidden.ensure_len(n * 64);
+        self.scratch.buf_a.ensure_len(activations);
+        self.scratch.buf_b.ensure_len(activations);
+        self.scratch.head_dual.ensure_len(head);
+        self.scratch.pol_flat.ensure_len(flat);
+        self.scratch.val_flat.ensure_len(flat);
+        self.scratch.val_hidden.ensure_len(hidden);
 
         // 1. Stem: conv_in (NCHW 4 -> NHWC C) + ReLU
         let t0 = prof.then(Instant::now);
@@ -2901,6 +2995,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rejects_inconsistent_simd_weights_before_packing() {
+        let mut weights = synth_weights(4, 1, 1);
+        weights.channels = 3;
+        assert!(SimdNet::from_weights_with(&weights, Isa::Scalar, 1)
+            .err()
+            .is_some_and(|err| err.contains("conv_in")));
+
+        weights.channels = 4;
+        weights.res_blocks[0].conv2.weight.pop();
+        assert!(SimdNet::from_weights_opts(&weights, Isa::Scalar, 1, true)
+            .err()
+            .is_some_and(|err| err.contains("block 0: conv2")));
+
+        let mut weights = synth_weights(4, 0, 1);
+        weights.pol_fc.out_features = 82;
+        assert!(SimdNet::from_weights_with(&weights, Isa::Scalar, 1)
+            .err()
+            .is_some_and(|err| err.contains("pol_fc")));
+    }
+
+    #[test]
+    fn explicit_constructor_rejects_unsupported_isa() {
+        let candidates = [
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx512F,
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2Fma,
+            #[cfg(target_arch = "x86")]
+            Isa::Avx2FmaX86,
+            #[cfg(target_arch = "x86")]
+            Isa::Sse2X86,
+            #[cfg(target_arch = "aarch64")]
+            Isa::NeonA64,
+            Isa::Scalar,
+        ];
+        let weights = synth_weights(4, 0, 1);
+        for isa in candidates.into_iter().filter(|isa| !isa.is_supported()) {
+            assert!(SimdNet::from_weights_opts(&weights, isa, 1, false)
+                .err()
+                .is_some_and(|err| err.contains("unsupported on this CPU")));
+        }
+    }
+
+    #[test]
+    fn rejects_simd_allocation_size_overflow() {
+        assert_eq!(
+            Scratch::batch_lengths(1, 4).unwrap(),
+            [81, 324, 1296, 648, 64]
+        );
+        assert!(Scratch::batch_lengths(usize::MAX, 4).is_err());
+        assert!(Scratch::batch_lengths(1, usize::MAX).is_err());
+        assert!(Scratch::batch_lengths(1, isize::MAX as usize / 81).is_err());
+        assert!(AlignedVec::layout(usize::MAX / 4 + 1).is_none());
+        assert_eq!(AlignedVec::zeroed(17).as_ptr().align_offset(ALIGN), 0);
+    }
+
     fn synth_planes(n: usize, seed: u64) -> Vec<[f32; 324]> {
         let mut rng = Lcg(seed);
         (0..n)
@@ -2992,7 +3143,7 @@ mod tests {
             }
         }
         #[cfg(target_arch = "aarch64")]
-        {
+        if Isa::NeonA64.is_supported() {
             assert_parity(&weights, &planes, Isa::NeonA64, 2);
         }
     }
