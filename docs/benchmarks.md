@@ -19,21 +19,25 @@ All numbers below are measured directly on real hardware. Deep technical methodo
 | PyTorch ROCm (FP32) | 3.76 ms | 16.4 TFLOP/s | 9.4× | — | — |
 | Native Vulkan Step 1 (FP32) | 4.72 ms | 13.0 TFLOP/s | 7.5× | 14.62 s (44.2 pos/s) | 7.3× |
 | Native Vulkan Step 2 (FP16 CoopMat, D79) | 2.05 ms | 30.0 TFLOP/s | 17.3× | 8.52 s (75.8 pos/s) | 12.5× |
-| **Native Vulkan + Kernel Fusion (Phase A)** | **1.63 ms** (`1.51 ms` min) | **37.7 TFLOP/s** (`40.7` peak) | **21.7×** | **4.67 s** (`139.0 pos/s` · `155.3 pos/s` @ 64g×16t) | **22.8×** |
+| Native Vulkan + Kernel Fusion (Phase A, D106) | 1.63 ms (`1.51 ms` min) | 37.7 TFLOP/s (`40.7` peak) | 21.7× | 4.67 s (`139.0 pos/s` · `155.3 pos/s` @ 64g×16t) | 22.8× |
+| Native Vulkan + Dual Head CoopMat (D110) | 1.44 ms med (`1.38 ms` min) | 42.7 TFLOP/s (`44.6` peak) | 24.6× | — | — |
+| **Native Vulkan + Winograd CoopMat (D111)** | **`1.12 ms` min** (`0.100 ms`/conv) | **54.9 TFLOP/s** (equiv. peak) | **31.6×** | — | — |
 
 > Analytic FLOPs for `AZNet(9, 128, 5)` are `240,145,040 FLOPs/pos` (`61.48 GFLOPs` at `N = 256`, pinned in `D86` / `test_qt_lab.py`).
 
 ### NVIDIA L4 (`wave32`, Google Colab, `AZNet(9, 128, 5)`)
 
-| Metric | Native Vulkan (`wave32` CoopMat) | PyTorch CUDA (FP16) | Speedup |
+| Metric | Native Vulkan (`wave32` CoopMat + D110/D111) | PyTorch CUDA (FP16) | Speedup |
 | --- | ---: | ---: | ---: |
-| Single-position latency (`N = 1`) | **0.182 ms** | 2.412 ms | **13.3×** |
-| Batch-256 latency (`N = 256`) | **1.72 ms min / 2.03 ms avg** | 2.64 ms | **1.30×** |
+| Single-position latency (`N = 1`) | **0.167 ms** (D106: `0.182 ms`) | 2.412 ms | **14.4×** |
+| Batch-256 latency (`N = 256`) | **1.776 ms med** (D106: `1.72 min / 2.03 avg`) | 2.64 ms | **1.49×** |
+| Dual Head 1×1 Conv (`N = 256`) | **0.013 ms** (16×16×16 CoopMat) | — | — |
 | Wave search (`sims = 800`) | **7.26 ms** | — | — |
 | Self-play (`16 games × 8 threads`) | **4.94 s** | — | — |
 | Self-play (`64 games × 16 threads`) | **156.1 pos/s** | — | — |
 
-- Parity: 200/200 top-1 move parity (`KL = 0.0000`) pinned in `tests/golden/`; `SBA_VK_FP32_CONV=1` forces FP32 kernels if needed.
+- Parity: **256/256** top-1 move parity vs FP32 (`policy_max = 1.757e-04`, `value_max = 8.609e-04`) for Winograd CoopMat; `SBA_VK_FP32_CONV=1` forces FP32 kernels, `SBA_VK_NO_WINOGRAD=1` disables Winograd, and per-GPU autotuning (`sba_vk_autotune_v2`) caches optimal kernel selection per batch bucket.
+- Native CPU SIMD (`--features simd`, D107, Ryzen 9 9950X 32T): L2-fused Winograd `F(2×2, 3×3)` reaches **21.10 ms min / 21.79 ms avg** at batch-256 (~2.82 TFLOPS FP32) and **0.43 ms min** at batch-1 (`1.94e-7` policy / `1.04e-6` value parity vs direct `im2col`).
 - On-device profiling: Desktop **Engine Lab** page runs live `vkCmdWriteTimestamp` per-dispatch profiling.
 
 ---
@@ -65,9 +69,26 @@ Re-measured `2026-12-25` on local workstation (`bin/sba_engine.dll` + `bin/sba_g
 
 ---
 
-## 3. AlphaZero Strength (`v2c` vs `s1v4`, Equal-Budget & Ladder Benchmarks)
+## 3. AlphaZero Strength (`v3` vs `v2c` & Equal-Budget Ladder Benchmarks)
 
-Measured `2026-12-25` on the `v2.0.0` Stage-2 self-play checkpoint **`v2c`** (`13,000` Stage-2 games @ `1600` sims from `s1v4`, `terminal` value target, `replay_cap = 100k`, SHA-256 `242f3f33…`), paired 2-ply openings, alternating first player, `tree_reuse = false`, `opening_book = false`. Full Stage-1 recipe in [`docs/AlphaZero_UTTT_Technical_Report.html`](AlphaZero_UTTT_Technical_Report.html):
+### `v3` Post-Fix Checkpoint (D109–D112, Measured `2026-12-27`)
+
+Trained for `10,000` Stage-2 games @ `1600` sims resuming from `v2c` on Colab NVIDIA L4 (`110.4 min`, `terminal` value target, `kl` policy loss, `replay_cap = 100k`, `lr = 1e-4`, SHA-256 `1cba3342…`) with **D109 search fixes** (`VL = 1.0`, terminal-revisit wave flush, adaptive wave size `128`/tree coalesced to `256` on GPU, visited-only fallback, and C MCTS D4 fix). All matches use paired 2-ply openings (`open = 2, seed = 2026`), alternating first player, `tree_reuse = false`, `opening_book = false`:
+
+| Matchup (Ultimate, `v3` vs Classical / `v2c`) | Samples | W / D / L | Score | Elo | Previous `v2c` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **AlphaZero (`v3`) @ 1 (Raw) vs Random** | `n = 100` | 100 / 0 / 0 | **100.00%** | $+\infty$ | 100.0% ($n=40$) |
+| **AlphaZero (`v3`) @ 200 vs Heuristic MCTS @ 200** | `n = 100` | 99 / 0 / 1 | **99.00%** | **+798.3** | — |
+| **AlphaZero (`v3`) @ 800 vs Plain MCTS @ 800** | `n = 100` | 99 / 1 / 0 | **99.50%** | **+919.5** | 89.5% |
+| **AlphaZero (`v3`) @ 800 vs Heuristic C MCTS @ 800** | `n = 100` | 97 / 3 / 0 | **98.50%** | **+726.9** | 92.5% ($n=40$) |
+| **AlphaZero (`v3`) @ 1600 vs Plain MCTS @ 800** | `n = 100` | 97 / 2 / 1 | **98.00%** | **+676.1** | 94.5% |
+| **AlphaZero (`v3`) @ 1600 vs Heuristic C MCTS @ 1600** | `n = 100` | 94 / 5 / 1 | **96.50%** | **+576.2** | 81.2% ($n=40$) |
+| **AlphaZero (`v3`) @ 1600 vs MCTS+GRAVE @ 1600** | `n = 100` | 85 / 8 / 7 | **89.00%** | **+363.2** | 78.8% ($n=40$) |
+| **AlphaZero (`v3`) @ 800 vs AlphaZero (`v2c`) @ 800** (same engine) | **`n = 200`** | **104 / 60 / 36** | **67.00% ± 6.52%** | **+123.0** | $>5\sigma$ pure weight gain |
+
+### Historical `v2c` vs `s1v4` Baseline (`v2.0.0`, Measured `2026-12-25`)
+
+Measured on `v2c` (`13,000` Stage-2 games @ `1600` sims from `s1v4`, SHA-256 `242f3f33…`), paired 2-ply openings, alternating first player, `tree_reuse = false`, `opening_book = false`. Full Stage-1 recipe in [`docs/AlphaZero_UTTT_Technical_Report.html`](AlphaZero_UTTT_Technical_Report.html):
 
 | Matchup (Ultimate, `v2c` vs Classical / Baseline) | W / D / L | Score | Notes |
 | --- | ---: | ---: | --- |
@@ -126,13 +147,13 @@ These engines evaluate positions via `sba_eval_ultt_bb` or tactical rules and do
 | MCTS @ 1600 | 0 / 20 / 0 | 50.0% |
 | Random | 0 / 2 / 18 | 5.0% |
 
-### MCTS Family Round-Robin (Ultimate · 20 games/pair · 1600 sims)
+### MCTS Family Round-Robin (Ultimate · 20 games/pair · 1600 sims, post-D109 D4 fix)
 
 | A vs B | W / D / L | A Score |
 | --- | ---: | ---: |
-| MCTS vs MCTS+RAVE | 11 / 6 / 3 | **70.0%** |
-| MCTS vs MCTS+GRAVE | 4 / 6 / 10 | 35.0% (GRAVE **65.0%**) |
-| MCTS+RAVE vs MCTS+GRAVE | 4 / 5 / 11 | 32.5% (GRAVE **67.5%**) |
+| MCTS vs MCTS+RAVE | 8 / 2 / 10 | 45.0% (RAVE **55.0%**) |
+| MCTS vs MCTS+GRAVE | 4 / 5 / 11 | 32.5% (GRAVE **67.5%**) |
+| MCTS+RAVE vs MCTS+GRAVE | 2 / 5 / 13 | 22.5% (GRAVE **77.5%**) |
 
 ### Research Engines & Minimax Pro vs MCTS @ 1600 (Ultimate · 20 games/pair)
 
