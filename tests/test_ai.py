@@ -318,16 +318,12 @@ def test_c_mcts_d4_symmetry_empty_board_has_15_classes():
     for algo in ("mcts", "rave", "grave"):
         for seed in range(1, 6):
             g = RustUltimateGame()
-            mv, stats = native.search_tree(
-                g, algo, 100, opts={"symmetry": True}, k=81, seed=seed
-            )
+            mv, stats = native.search_tree(g, algo, 100, opts={"symmetry": True}, k=81, seed=seed)
             assert mv is not None and divmod(mv, 9) in g.legal_moves()
             assert len(stats) == 15, f"{algo} seed={seed}: expected 15 D4 classes, got {len(stats)}"
 
         g2 = RustUltimateGame()
         apply_move(g2, (4, 4))
-        mv2, stats2 = native.search_tree(
-            g2, algo, 60, opts={"symmetry": True}, k=81, seed=42
-        )
+        mv2, stats2 = native.search_tree(g2, algo, 60, opts={"symmetry": True}, k=81, seed=42)
         assert mv2 is not None and divmod(mv2, 9) in g2.legal_moves()
         assert len(stats2) == 2, f"{algo} after (4,4): expected 2 D4 classes, got {len(stats2)}"
