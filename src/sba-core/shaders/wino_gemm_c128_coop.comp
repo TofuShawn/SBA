@@ -1,0 +1,261 @@
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Winograd F(2x2, 3x3) batched 16-plane Cooperative-Matrix GEMM:
+//   M[p] = V[p] @ U[p]   for p = 0..15, [P, 128] x [128, 128] -> [P, 128]
+//   - workgroup = 128 threads (2 wave64s or 4 wave32s with -DWAVE32);
+//   - grid = (ceil(P / 64), 2, 16): gz = frequency plane p, gy = 64-ch half;
+//   - K = 128 walked in just 4 double-buffered blocks of 32 (9x shorter serial
+//     K-chain than direct 3x3 conv);
+//   - Linear coalesced loads from V[p] and U[p] (no 9x9 div/mod or tap bounds);
+//   - FP16 inputs, FP32 MatC accumulation, FP16 output into M[p].
+//
+// Push constants: p0 = wino_w16 element offset (16-aligned), p1 = total_tiles (P).
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 128) in;
+
+#define M_TILE 64u
+#define N_TILE 64u
+#define K_STEPS 4u // 128 channels / 32 per step
+#define A_STRIDE 40u // 32 + 8 f16 pad
+#define B_STRIDE 72u // 64 + 8 f16 pad
+#define A_BUF (64u * A_STRIDE)
+#define B_BUF (32u * B_STRIDE)
+
+layout(std430, set = 0, binding = 0) readonly buffer Src {
+    f16vec4 src_h4[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer Dst {
+    f16vec4 dst_h4[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer Res {
+    f16vec4 res_h4[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer W {
+    vec4 w4[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer W16 {
+    f16vec4 w16_4[];
+};
+
+layout(push_constant) uniform Params {
+    uint p0; // f16 Winograd U weight element offset (16-aligned)
+    uint p1; // total_tiles = N * 25
+    uint p2;
+    uint p3;
+    uint p4;
+    uint p5;
+    uint p6;
+    uint p7;
+} pc;
+
+#define MatA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MatB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define MatC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+
+shared float16_t sA[2][A_BUF];
+shared float16_t sB[2][B_BUF];
+#ifdef WAVE32
+shared float sC[4][256];
+#else
+shared float sC[2][256];
+#endif
+
+#define LOAD_A(KB, R0, R1, R2, R3)                                         \
+    {                                                                      \
+        uint a_cb = a_plane_row_base + (KB) * 8u + a_half * 4u;            \
+        R0 = a_row_ok ? src_h4[a_cb + 0u] : f16vec4(0.0);                  \
+        R1 = a_row_ok ? src_h4[a_cb + 1u] : f16vec4(0.0);                  \
+        R2 = a_row_ok ? src_h4[a_cb + 2u] : f16vec4(0.0);                  \
+        R3 = a_row_ok ? src_h4[a_cb + 3u] : f16vec4(0.0);                  \
+    }
+
+#define STORE_A(BUF, ROW, HALF, R0, R1, R2, R3)    \
+    {                                              \
+        uint a_s = (ROW) * A_STRIDE + (HALF) * 16u; \
+        sA[(BUF)][a_s + 0u] = (R0).x;              \
+        sA[(BUF)][a_s + 1u] = (R0).y;              \
+        sA[(BUF)][a_s + 2u] = (R0).z;              \
+        sA[(BUF)][a_s + 3u] = (R0).w;              \
+        sA[(BUF)][a_s + 4u] = (R1).x;              \
+        sA[(BUF)][a_s + 5u] = (R1).y;              \
+        sA[(BUF)][a_s + 6u] = (R1).z;              \
+        sA[(BUF)][a_s + 7u] = (R1).w;              \
+        sA[(BUF)][a_s + 8u] = (R2).x;              \
+        sA[(BUF)][a_s + 9u] = (R2).y;              \
+        sA[(BUF)][a_s + 10u] = (R2).z;             \
+        sA[(BUF)][a_s + 11u] = (R2).w;             \
+        sA[(BUF)][a_s + 12u] = (R3).x;             \
+        sA[(BUF)][a_s + 13u] = (R3).y;             \
+        sA[(BUF)][a_s + 14u] = (R3).z;             \
+        sA[(BUF)][a_s + 15u] = (R3).w;             \
+    }
+
+#ifdef WAVE32
+#define WMMA_STEP(BUF, A_OFF, B_OFF)                                                     \
+    {                                                                                    \
+        coopMatLoad(ma0, sA[(BUF)], (A_OFF), A_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb0, sB[(BUF)], (B_OFF) + 0u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb1, sB[(BUF)], (B_OFF) + 16u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb2, sB[(BUF)], (B_OFF) + 32u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb3, sB[(BUF)], (B_OFF) + 48u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        c00 = coopMatMulAdd(ma0, mb0, c00);                                              \
+        c01 = coopMatMulAdd(ma0, mb1, c01);                                              \
+        c02 = coopMatMulAdd(ma0, mb2, c02);                                              \
+        c03 = coopMatMulAdd(ma0, mb3, c03);                                              \
+    }
+#else
+#define WMMA_STEP(BUF, A_OFF, B_OFF)                                                     \
+    {                                                                                    \
+        coopMatLoad(ma0, sA[(BUF)], (A_OFF), A_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(ma1, sA[(BUF)], (A_OFF) + 16u * A_STRIDE, A_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb0, sB[(BUF)], (B_OFF) + 0u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb1, sB[(BUF)], (B_OFF) + 16u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb2, sB[(BUF)], (B_OFF) + 32u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(mb3, sB[(BUF)], (B_OFF) + 48u, B_STRIDE, gl_CooperativeMatrixLayoutRowMajor); \
+        c00 = coopMatMulAdd(ma0, mb0, c00);                                              \
+        c01 = coopMatMulAdd(ma0, mb1, c01);                                              \
+        c02 = coopMatMulAdd(ma0, mb2, c02);                                              \
+        c03 = coopMatMulAdd(ma0, mb3, c03);                                              \
+        c10 = coopMatMulAdd(ma1, mb0, c10);                                              \
+        c11 = coopMatMulAdd(ma1, mb1, c11);                                              \
+        c12 = coopMatMulAdd(ma1, mb2, c12);                                              \
+        c13 = coopMatMulAdd(ma1, mb3, c13);                                              \
+    }
+#endif
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint wg_m = gl_WorkGroupID.x * M_TILE;
+    uint gy = gl_WorkGroupID.y; // 0 => ch 0..63, 1 => ch 64..127
+    uint plane = gl_WorkGroupID.z; // 0..15
+
+    uint plane_stride4 = pc.p1 * 32u;
+    uint plane_off4 = plane * plane_stride4;
+
+    uint a_row = tid >> 1;
+    uint a_half = tid & 1u;
+    uint a_mg = wg_m + a_row;
+    bool a_row_ok = a_mg < pc.p1;
+    uint a_plane_row_base = plane_off4 + a_mg * 32u;
+
+    // U[plane]: [128][128] row-major f16 = 4096 f16vec4 per plane
+    uint b_row0 = tid >> 4;
+    uint b_col4 = tid & 15u;
+    uint b_base4 = (pc.p0 >> 2) + plane * 4096u + b_row0 * 32u + gy * 16u + b_col4;
+    uint sb_base = b_row0 * B_STRIDE + (b_col4 << 2);
+
+    f16vec4 ra0 = f16vec4(0.0), ra1 = f16vec4(0.0), ra2 = f16vec4(0.0), ra3 = f16vec4(0.0);
+    f16vec4 rb[4];
+
+    LOAD_A(0u, ra0, ra1, ra2, ra3);
+#pragma unroll
+    for (uint i = 0u; i < 4u; ++i) {
+        rb[i] = w16_4[b_base4 + i * 256u];
+    }
+    STORE_A(0u, a_row, a_half, ra0, ra1, ra2, ra3);
+#pragma unroll
+    for (uint i = 0u; i < 4u; ++i) {
+        uint so = sb_base + i * (8u * B_STRIDE);
+        sB[0][so + 0u] = rb[i].x;
+        sB[0][so + 1u] = rb[i].y;
+        sB[0][so + 2u] = rb[i].z;
+        sB[0][so + 3u] = rb[i].w;
+    }
+    barrier();
+
+    MatC c00 = MatC(0.0), c01 = MatC(0.0), c02 = MatC(0.0), c03 = MatC(0.0);
+#ifndef WAVE32
+    MatC c10 = MatC(0.0), c11 = MatC(0.0), c12 = MatC(0.0), c13 = MatC(0.0);
+    MatA ma0, ma1;
+    uint a_off = sg * (32u * A_STRIDE);
+#else
+    MatA ma0;
+    uint a_off = sg * (16u * A_STRIDE);
+#endif
+    MatB mb0, mb1, mb2, mb3;
+
+    for (uint kb = 0u; kb < K_STEPS; ++kb) {
+        uint buf = kb & 1u;
+
+        WMMA_STEP(buf, a_off, 0u);
+
+        if (kb + 1u < K_STEPS) {
+            LOAD_A(kb + 1u, ra0, ra1, ra2, ra3);
+            uint nbase4 = b_base4 + (kb + 1u) * (32u * 32u);
+#pragma unroll
+            for (uint i = 0u; i < 4u; ++i) {
+                rb[i] = w16_4[nbase4 + i * 256u];
+            }
+        }
+
+        WMMA_STEP(buf, a_off + 16u, 16u * B_STRIDE);
+
+        if (kb + 1u < K_STEPS) {
+            uint nbuf = buf ^ 1u;
+            STORE_A(nbuf, a_row, a_half, ra0, ra1, ra2, ra3);
+#pragma unroll
+            for (uint i = 0u; i < 4u; ++i) {
+                uint so = sb_base + i * (8u * B_STRIDE);
+                sB[nbuf][so + 0u] = rb[i].x;
+                sB[nbuf][so + 1u] = rb[i].y;
+                sB[nbuf][so + 2u] = rb[i].z;
+                sB[nbuf][so + 3u] = rb[i].w;
+            }
+        }
+        barrier();
+    }
+
+    uint e_row = lane >> 2;
+    uint e_colv = lane & 3u;
+    uint gy_cv = gy * 16u;
+#ifdef WAVE32
+#define EPI(ACC, COLB)                                                                  \
+    {                                                                                   \
+        coopMatStore(ACC, sC[sg], 0u, 16, gl_CooperativeMatrixLayoutRowMajor);          \
+        subgroupMemoryBarrierShared();                                                  \
+        subgroupBarrier();                                                              \
+        uint e_cv = gy_cv + (COLB) * 4u + e_colv;                                       \
+        for (uint r = 0u; r < 2u; ++r) {                                                \
+            uint row = e_row + r * 8u;                                                  \
+            uint e_mg = wg_m + sg * 16u + row;                                          \
+            if (e_mg < pc.p1) {                                                         \
+                uint e_idx = row * 4u + e_colv;                                         \
+                vec4 v = vec4(sC[sg][e_idx * 4u + 0u], sC[sg][e_idx * 4u + 1u],         \
+                              sC[sg][e_idx * 4u + 2u], sC[sg][e_idx * 4u + 3u]);        \
+                dst_h4[plane_off4 + e_mg * 32u + e_cv] = f16vec4(v);                    \
+            }                                                                           \
+        }                                                                               \
+        subgroupMemoryBarrierShared();                                                  \
+        subgroupBarrier();                                                              \
+    }
+    EPI(c00, 0u) EPI(c01, 1u) EPI(c02, 2u) EPI(c03, 3u)
+#else
+#define EPI(ACC, ROWB, COLB)                                                    \
+    {                                                                           \
+        coopMatStore(ACC, sC[sg], 0u, 16, gl_CooperativeMatrixLayoutRowMajor);  \
+        subgroupMemoryBarrierShared();                                          \
+        subgroupBarrier();                                                      \
+        uint e_mg = wg_m + sg * 32u + (ROWB) * 16u + e_row;                     \
+        uint e_cv = gy_cv + (COLB) * 4u + e_colv;                               \
+        if (e_mg < pc.p1) {                                                     \
+            uint e_idx = e_row * 4u + e_colv;                                   \
+            vec4 v = vec4(sC[sg][e_idx * 4u + 0u], sC[sg][e_idx * 4u + 1u],     \
+                          sC[sg][e_idx * 4u + 2u], sC[sg][e_idx * 4u + 3u]);    \
+            dst_h4[plane_off4 + e_mg * 32u + e_cv] = f16vec4(v);                \
+        }                                                                       \
+        subgroupMemoryBarrierShared();                                          \
+        subgroupBarrier();                                                      \
+    }
+    EPI(c00, 0u, 0u) EPI(c01, 0u, 1u) EPI(c02, 0u, 2u) EPI(c03, 0u, 3u)
+    EPI(c10, 1u, 0u) EPI(c11, 1u, 1u) EPI(c12, 1u, 2u) EPI(c13, 1u, 3u)
+#endif
+}

@@ -37,6 +37,10 @@ const CONV_COOP_W32_SPV: &[u8] = include_bytes!("../shaders/conv3x3_c128_coop_w3
 const CONV_IN_F16_SPV: &[u8] = include_bytes!("../shaders/conv_in_c4_to_c128_f16.spv");
 const HEAD_DUAL_F16_SPV: &[u8] = include_bytes!("../shaders/head_dual_c128_f16.spv");
 const HEAD_DUAL_F16_W32_SPV: &[u8] = include_bytes!("../shaders/head_dual_c128_f16_w32.spv");
+const WINO_IN_F16_SPV: &[u8] = include_bytes!("../shaders/wino_in_c128_f16.spv");
+const WINO_GEMM_COOP_SPV: &[u8] = include_bytes!("../shaders/wino_gemm_c128_coop.spv");
+const WINO_GEMM_COOP_W32_SPV: &[u8] = include_bytes!("../shaders/wino_gemm_c128_coop_w32.spv");
+const WINO_OUT_F16_SPV: &[u8] = include_bytes!("../shaders/wino_out_c128_f16.spv");
 
 // Batched path: 4x4 register tile per thread, 64x64 tile, 256 threads, K_TILE 16
 // (conv3x3_c128_large.spv). Small-tile fallback: 4x4 tile per thread, 32x32
@@ -63,6 +67,8 @@ const SPLIT_TAP_STRIDE_VEC4: u32 = (SPLIT_MAX_BATCH * 81 * 32) as u32;
 // 16x16x16, subgroup size 32 or 64). `COOP_TILE_M` must match M_TILE in
 // conv3x3_c128_coop.comp (gy = 2 covers N_TILE = 64 x 2 = 128 channels).
 const COOP_TILE_M: u32 = 64;
+const WINO_TILES_PER_BOARD: usize = 25;
+const WINO_TILE_M: u32 = 64;
 
 /// Residual tower kernel path selected per batch bucket (autotuned on first
 /// launch per GPU/driver and cached alongside the Vulkan pipeline cache).
@@ -72,6 +78,7 @@ enum TowerPath {
     FastSmall,
     FastLarge,
     CoopMat,
+    WinogradCoop,
 }
 
 impl TowerPath {
@@ -81,6 +88,7 @@ impl TowerPath {
             Self::FastSmall => "small",
             Self::FastLarge => "large",
             Self::CoopMat => "coop",
+            Self::WinogradCoop => "wino_coop",
         }
     }
 
@@ -90,6 +98,7 @@ impl TowerPath {
             "small" => Some(Self::FastSmall),
             "large" => Some(Self::FastLarge),
             "coop" => Some(Self::CoopMat),
+            "wino_coop" => Some(Self::WinogradCoop),
             _ => None,
         }
     }
@@ -208,6 +217,8 @@ struct Op {
     b_off: u32,
     /// f16 weight element offset in `coop_w16` (0 when the op has no f16 copy).
     w16_off: u32,
+    /// f16 Winograd F(2x2, 3x3) transformed filter U=[16][128][128] offset in `coop_w16`.
+    wino_w16_off: u32,
 }
 
 struct PackedPlan {
@@ -287,6 +298,7 @@ impl PackedPlan {
             w_off: 0,
             b_off: 0,
             w16_off: 0,
+            wino_w16_off: 0,
         });
 
         let (w_off, b_off) = p.conv(&w.conv_in, 4, cpad);
@@ -304,6 +316,7 @@ impl PackedPlan {
             w_off,
             b_off,
             w16_off: 0,
+            wino_w16_off: 0,
         });
 
         let conv_kind = |relu: bool, residual: bool| {
@@ -332,6 +345,7 @@ impl PackedPlan {
                 w_off: w1,
                 b_off: b1,
                 w16_off: 0,
+                wino_w16_off: 0,
             });
             let (w2, b2) = p.conv(&block.conv2, conv_dim, conv_dim);
             ops.push(Op {
@@ -342,6 +356,7 @@ impl PackedPlan {
                 w_off: w2,
                 b_off: b2,
                 w16_off: 0,
+                wino_w16_off: 0,
             });
             std::mem::swap(&mut res_idx, &mut spare_idx);
         }
@@ -358,6 +373,7 @@ impl PackedPlan {
             w_off: pw,
             b_off: pb,
             w16_off: 0,
+            wino_w16_off: 0,
         });
         let (vw, vb) = p.conv(&w.val_conv, cpad, 8);
         ops.push(Op {
@@ -370,6 +386,7 @@ impl PackedPlan {
             w_off: vw,
             b_off: vb,
             w16_off: 0,
+            wino_w16_off: 0,
         });
 
         // pol_fc uses torch's row-major [out][in] layout directly: each output
@@ -385,6 +402,7 @@ impl PackedPlan {
             w_off: fw,
             b_off: fb,
             w16_off: 0,
+            wino_w16_off: 0,
         });
 
         // val_fc1 keeps torch's [64][648] row-major layout (162 vec4 per row).
@@ -404,6 +422,7 @@ impl PackedPlan {
             w_off: w1_off,
             b_off: b1_off,
             w16_off: 0,
+            wino_w16_off: 0,
         });
 
         // f16 copy of the 10 backbone conv weights. The leading 16 zero
@@ -419,6 +438,40 @@ impl PackedPlan {
                     op.w16_off = coop_w16.len() as u32;
                     let src = &p.data[op.w_off as usize..op.w_off as usize + 1152 * 128];
                     coop_w16.extend(src.iter().map(|&v| f32_to_f16(v)));
+                    while !coop_w16.len().is_multiple_of(16) {
+                        coop_w16.push(0);
+                    }
+                    op.wino_w16_off = coop_w16.len() as u32;
+                    let mut u16_buf = vec![0u16; 16 * 128 * 128];
+                    for ic in 0..128 {
+                        for oc in 0..128 {
+                            let mut g = [[0.0f32; 3]; 3];
+                            for ky in 0..3 {
+                                for kx in 0..3 {
+                                    g[ky][kx] = src[((ky * 3 + kx) * 128 + ic) * 128 + oc];
+                                }
+                            }
+                            let mut t = [[0.0f32; 3]; 4];
+                            for j in 0..3 {
+                                t[0][j] = g[0][j];
+                                t[1][j] = 0.5 * (g[0][j] + g[1][j] + g[2][j]);
+                                t[2][j] = 0.5 * (g[0][j] - g[1][j] + g[2][j]);
+                                t[3][j] = g[2][j];
+                            }
+                            for (i, row) in t.iter().enumerate() {
+                                let u0 = row[0];
+                                let u1 = 0.5 * (row[0] + row[1] + row[2]);
+                                let u2 = 0.5 * (row[0] - row[1] + row[2]);
+                                let u3 = row[2];
+                                let base = (i * 4) * 128 * 128 + ic * 128 + oc;
+                                u16_buf[base] = f32_to_f16(u0);
+                                u16_buf[base + 128 * 128] = f32_to_f16(u1);
+                                u16_buf[base + 2 * 128 * 128] = f32_to_f16(u2);
+                                u16_buf[base + 3 * 128 * 128] = f32_to_f16(u3);
+                            }
+                        }
+                    }
+                    coop_w16.extend_from_slice(&u16_buf);
                 }
             }
         }
@@ -463,6 +516,9 @@ struct RuntimeBuffers {
     out: GpuBuffer,
     /// Split-K tap partials for the small-batch channels=128 conv path.
     partial: GpuBuffer,
+    /// Winograd F(2x2, 3x3) FP16 scratch buffers V and M ([16][N*25][128]).
+    wino_v: GpuBuffer,
+    wino_m: GpuBuffer,
 }
 
 impl RuntimeBuffers {
@@ -477,6 +533,8 @@ impl RuntimeBuffers {
             &self.val_head,
             &self.out,
             &self.partial,
+            &self.wino_v,
+            &self.wino_m,
         ]
         .into_iter()
     }
@@ -517,6 +575,10 @@ struct Pipelines {
     conv_coop_res: Option<vk::Pipeline>,
     conv_in_f16: Option<vk::Pipeline>,
     head_dual_f16: Option<vk::Pipeline>,
+    wino_in_f16: Option<vk::Pipeline>,
+    wino_gemm_coop: Option<vk::Pipeline>,
+    wino_out_plain: Option<vk::Pipeline>,
+    wino_out_res: Option<vk::Pipeline>,
 }
 
 const CMD_CACHE_CAP: usize = 16;
@@ -599,6 +661,14 @@ impl VulkanNet {
             && self.pipelines.conv_coop_res.is_some()
             && self.pipelines.conv_in_f16.is_some()
             && self.pipelines.head_dual_f16.is_some()
+    }
+
+    pub fn winograd_coop(&self) -> bool {
+        self.cooperative_matrix()
+            && self.pipelines.wino_in_f16.is_some()
+            && self.pipelines.wino_gemm_coop.is_some()
+            && self.pipelines.wino_out_plain.is_some()
+            && self.pipelines.wino_out_res.is_some()
     }
 
     /// Enable per-dispatch GPU timestamp capture (benchmark diagnostics).
@@ -914,11 +984,21 @@ impl VulkanNet {
         } else {
             (None, None)
         };
-        let (coop_spv, head_dual_spv, conv_coop_shmem) =
+        let (coop_spv, head_dual_spv, wino_gemm_spv, conv_coop_shmem) =
             if coopmat_caps.map(|c| c.subgroup_size) == Some(32) {
-                (CONV_COOP_W32_SPV, HEAD_DUAL_F16_W32_SPV, 24_064u32)
+                (
+                    CONV_COOP_W32_SPV,
+                    HEAD_DUAL_F16_W32_SPV,
+                    WINO_GEMM_COOP_W32_SPV,
+                    24_064u32,
+                )
             } else {
-                (CONV_COOP_SPV, HEAD_DUAL_F16_SPV, 22_016u32)
+                (
+                    CONV_COOP_SPV,
+                    HEAD_DUAL_F16_SPV,
+                    WINO_GEMM_COOP_SPV,
+                    22_016u32,
+                )
             };
         let coop_req_sg =
             coopmat_caps.and_then(|c| c.subgroup_size_control.then_some(c.subgroup_size));
@@ -958,6 +1038,46 @@ impl VulkanNet {
             } else {
                 (None, None, None, None)
             };
+        let (wino_in_f16, wino_gemm_coop, wino_out_plain, wino_out_res) =
+            if conv_coop_plain.is_some() && std::env::var_os("SBA_VK_NO_WINOGRAD").is_none() {
+                let p_win = create_pipeline(device, layout, pipeline_cache, WINO_IN_F16_SPV)?;
+                guard.pipelines.push(p_win);
+                let p_wgemm = create_pipeline_spec(
+                    device,
+                    layout,
+                    pipeline_cache,
+                    wino_gemm_spv,
+                    &[],
+                    coop_req_sg,
+                )?;
+                guard.pipelines.push(p_wgemm);
+                let p_wout_plain = create_pipeline_spec(
+                    device,
+                    layout,
+                    pipeline_cache,
+                    WINO_OUT_F16_SPV,
+                    &[1, 0],
+                    None,
+                )?;
+                guard.pipelines.push(p_wout_plain);
+                let p_wout_res = create_pipeline_spec(
+                    device,
+                    layout,
+                    pipeline_cache,
+                    WINO_OUT_F16_SPV,
+                    &[1, 1],
+                    None,
+                )?;
+                guard.pipelines.push(p_wout_res);
+                (
+                    Some(p_win),
+                    Some(p_wgemm),
+                    Some(p_wout_plain),
+                    Some(p_wout_res),
+                )
+            } else {
+                (None, None, None, None)
+            };
         let pol_fc = create_pipeline(device, layout, pipeline_cache, POL_FC_SPV)?;
         guard.pipelines.push(pol_fc);
         let val_fc = create_pipeline(device, layout, pipeline_cache, VAL_FC_SPV)?;
@@ -983,6 +1103,10 @@ impl VulkanNet {
             conv_coop_res,
             conv_in_f16,
             head_dual_f16,
+            wino_in_f16,
+            wino_gemm_coop,
+            wino_out_plain,
+            wino_out_res,
         };
 
         let weights_buf = create_buffer(
@@ -1552,7 +1676,12 @@ impl VulkanNet {
             .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
         let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
         let path = override_path.unwrap_or_else(|| self.select_tower_path(n));
-        let use_coop_tower = path == TowerPath::CoopMat && self.cooperative_matrix();
+        let use_wino_coop = path == TowerPath::WinogradCoop && self.winograd_coop();
+        let use_coop_tower =
+            (path == TowerPath::CoopMat || use_wino_coop) && self.cooperative_matrix();
+        let total_tiles = n_u32
+            .checked_mul(WINO_TILES_PER_BOARD as u32)
+            .ok_or_else(|| format!("batch size {n} overflows Winograd tile count"))?;
         let split_small =
             path == TowerPath::SplitK && self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
         // Pre-validate every actual compute dispatch dimension against device limits
@@ -1586,7 +1715,10 @@ impl VulkanNet {
                     self.check_dispatch(ceil_div(total_vec4, 64), 1, 1)?;
                 }
                 OpKind::ConvFast { .. } => {
-                    if use_coop_tower && op.w16_off != 0 {
+                    if use_wino_coop && op.wino_w16_off != 0 {
+                        self.check_dispatch(ceil_div(total_tiles, 2), 1, 1)?;
+                        self.check_dispatch(ceil_div(total_tiles, WINO_TILE_M), 2, 16)?;
+                    } else if use_coop_tower && op.w16_off != 0 {
                         self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 2, 1)?;
                     } else if let Some((tile_m, tile_n, _)) = self.fast_variant_for_path(path, n) {
                         self.check_dispatch(ceil_div(total_m, tile_m), ceil_div(128, tile_n), 1)?;
@@ -1707,6 +1839,127 @@ impl VulkanNet {
                         );
                     }
                     continue;
+                }
+                if use_wino_coop && op.wino_w16_off != 0 {
+                    if let OpKind::ConvFast { residual, .. } = op.kind {
+                        let p_in = self.pipelines.wino_in_f16.unwrap();
+                        let p_gemm = self.pipelines.wino_gemm_coop.unwrap();
+                        let p_out = if residual {
+                            self.pipelines.wino_out_res.unwrap()
+                        } else {
+                            self.pipelines.wino_out_plain.unwrap()
+                        };
+                        let gx_io = ceil_div(total_tiles, 2);
+                        let gx_gemm = ceil_div(total_tiles, WINO_TILE_M);
+                        let mem_barrier = [vk::MemoryBarrier {
+                            src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                            dst_access_mask: vk::AccessFlags::SHADER_READ,
+                            ..Default::default()
+                        }];
+                        // Stage 1: input transform V = B^T d B
+                        let pc_in = [total_tiles, n_u32, 0, 0, 0, 0, 0, 0];
+                        self.device
+                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p_in);
+                        self.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::COMPUTE,
+                            self.pipelines.layout,
+                            0,
+                            &[runtime.desc_sets[3 * n_ops + 3 + idx]],
+                            &[],
+                        );
+                        self.device.cmd_push_constants(
+                            cmd,
+                            self.pipelines.layout,
+                            vk::ShaderStageFlags::COMPUTE,
+                            0,
+                            push_bytes(&pc_in),
+                        );
+                        self.device.cmd_dispatch(cmd, gx_io, 1, 1);
+                        self.device.cmd_pipeline_barrier(
+                            cmd,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::DependencyFlags::empty(),
+                            &mem_barrier,
+                            &[],
+                            &[],
+                        );
+                        // Stage 2: 16-plane batched CoopMat GEMM M[p] = V[p] @ U[p]
+                        let pc_gemm = [op.wino_w16_off, total_tiles, 0, 0, 0, 0, 0, 0];
+                        self.device
+                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p_gemm);
+                        self.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::COMPUTE,
+                            self.pipelines.layout,
+                            0,
+                            &[runtime.desc_sets[3 * n_ops + 2]],
+                            &[],
+                        );
+                        self.device.cmd_push_constants(
+                            cmd,
+                            self.pipelines.layout,
+                            vk::ShaderStageFlags::COMPUTE,
+                            0,
+                            push_bytes(&pc_gemm),
+                        );
+                        self.device.cmd_dispatch(cmd, gx_gemm, 2, 16);
+                        self.device.cmd_pipeline_barrier(
+                            cmd,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::PipelineStageFlags::COMPUTE_SHADER,
+                            vk::DependencyFlags::empty(),
+                            &mem_barrier,
+                            &[],
+                            &[],
+                        );
+                        // Stage 3: output transform Y = A^T M A + bias + residual + ReLU
+                        let pc_out = [total_tiles, op.b_off, 0, 0, 0, 0, 0, 0];
+                        self.device
+                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p_out);
+                        self.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::COMPUTE,
+                            self.pipelines.layout,
+                            0,
+                            &[runtime.desc_sets[4 * n_ops + 3 + idx]],
+                            &[],
+                        );
+                        self.device.cmd_push_constants(
+                            cmd,
+                            self.pipelines.layout,
+                            vk::ShaderStageFlags::COMPUTE,
+                            0,
+                            push_bytes(&pc_out),
+                        );
+                        self.device.cmd_dispatch(cmd, gx_io, 1, 1);
+                        if idx + 1 < n_ops {
+                            self.device.cmd_pipeline_barrier(
+                                cmd,
+                                vk::PipelineStageFlags::COMPUTE_SHADER,
+                                vk::PipelineStageFlags::COMPUTE_SHADER,
+                                vk::DependencyFlags::empty(),
+                                &[vk::MemoryBarrier {
+                                    src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                                    dst_access_mask: vk::AccessFlags::SHADER_READ
+                                        | vk::AccessFlags::SHADER_WRITE,
+                                    ..Default::default()
+                                }],
+                                &[],
+                                &[],
+                            );
+                        }
+                        if let Some(qp) = active_qp {
+                            self.device.cmd_write_timestamp(
+                                cmd,
+                                vk::PipelineStageFlags::COMPUTE_SHADER,
+                                qp,
+                                idx as u32 + 1,
+                            );
+                        }
+                        continue;
+                    }
                 }
                 if split_small {
                     if let OpKind::ConvFast { relu, residual } = op.kind {
@@ -2066,8 +2319,18 @@ impl VulkanNet {
     }
 
     fn select_tower_path(&self, n: usize) -> TowerPath {
+        if std::env::var_os("SBA_VK_WINOGRAD").is_some() && self.winograd_coop() {
+            return TowerPath::WinogradCoop;
+        }
         let mut p = self.tower_table[autotune_bucket(n)];
         if p == TowerPath::SplitK && (n > SPLIT_MAX_BATCH || self.pipelines.split.is_none()) {
+            p = if self.cooperative_matrix() {
+                TowerPath::CoopMat
+            } else {
+                TowerPath::FastLarge
+            };
+        }
+        if p == TowerPath::WinogradCoop && !self.winograd_coop() {
             p = if self.cooperative_matrix() {
                 TowerPath::CoopMat
             } else {
@@ -2139,8 +2402,9 @@ impl VulkanNet {
         let has_small = self.pipelines.fast_small.is_some();
         let has_large = self.pipelines.fast_large.is_some();
         let has_coop = self.cooperative_matrix();
+        let has_wino = self.winograd_coop();
         for (idx, &n) in AUTOTUNE_BATCHES.iter().enumerate() {
-            let mut candidates = Vec::with_capacity(4);
+            let mut candidates = Vec::with_capacity(5);
             if has_split && n <= SPLIT_MAX_BATCH {
                 candidates.push(TowerPath::SplitK);
             }
@@ -2152,6 +2416,9 @@ impl VulkanNet {
             }
             if has_coop {
                 candidates.push(TowerPath::CoopMat);
+            }
+            if has_wino {
+                candidates.push(TowerPath::WinogradCoop);
             }
             if candidates.len() <= 1 {
                 if let Some(&only) = candidates.first() {
@@ -2200,6 +2467,10 @@ impl Drop for VulkanNet {
                 p.conv_coop_res,
                 p.conv_in_f16,
                 p.head_dual_f16,
+                p.wino_in_f16,
+                p.wino_gemm_coop,
+                p.wino_out_plain,
+                p.wino_out_res,
             ]
             .into_iter()
             .flatten()
@@ -2513,7 +2784,7 @@ fn pipeline_cache_path(props: &vk::PhysicalDeviceProperties) -> std::path::PathB
 fn autotune_cache_path(props: &vk::PhysicalDeviceProperties, coopmat: bool) -> std::path::PathBuf {
     let mode = if coopmat { "coop" } else { "fp32" };
     pipeline_cache_dir().join(format!(
-        "sba_vk_autotune_v1_{:04x}_{:04x}_{:08x}_{mode}.txt",
+        "sba_vk_autotune_v2_{:04x}_{:04x}_{:08x}_{mode}.txt",
         props.vendor_id, props.device_id, props.driver_version
     ))
 }
@@ -2558,6 +2829,16 @@ fn tower_path_supported(path: TowerPath, n: usize, p: &Pipelines) -> bool {
                 && p.conv_coop_res.is_some()
                 && p.conv_in_f16.is_some()
                 && p.head_dual_f16.is_some()
+        }
+        TowerPath::WinogradCoop => {
+            p.conv_coop_plain.is_some()
+                && p.conv_coop_res.is_some()
+                && p.conv_in_f16.is_some()
+                && p.head_dual_f16.is_some()
+                && p.wino_in_f16.is_some()
+                && p.wino_gemm_coop.is_some()
+                && p.wino_out_plain.is_some()
+                && p.wino_out_res.is_some()
         }
     }
 }
@@ -2909,6 +3190,8 @@ unsafe fn build_runtime(
             val_head: GpuBuffer::null(),
             out: GpuBuffer::null(),
             partial: GpuBuffer::null(),
+            wino_v: GpuBuffer::null(),
+            wino_m: GpuBuffer::null(),
         },
         staging_in: GpuBuffer::null(),
         staging_out: GpuBuffer::null(),
@@ -3085,12 +3368,27 @@ unsafe fn fill_runtime(
     rt.bufs.pol_head = mk_dev(head_floats)?;
     rt.bufs.val_head = mk_dev(head_floats)?;
     rt.bufs.partial = mk_dev(SPLIT_TAPS as usize * SPLIT_MAX_BATCH * 81 * cpad)?;
-    // Three descriptor sets per op: main (src/dst/res), split-slice
-    // (src/partial) and reduce (partial/dst/res). Only ConvFast ops use the
-    // latter two; filling every op keeps the indexing flat.
+    // Winograd F(2x2, 3x3) FP16 scratch buffers V and M ([16][capacity*25][cpad] f16).
+    let wino_f32_words = if plan.channels == 128 {
+        capacity
+            .checked_mul(16 * WINO_TILES_PER_BOARD * (cpad / 2))
+            .ok_or_else(|| format!("capacity {capacity} overflows Winograd scratch buffer size"))?
+    } else {
+        4
+    };
+    rt.bufs.wino_v = mk_dev(wino_f32_words)?;
+    rt.bufs.wino_m = mk_dev(wino_f32_words)?;
+    // Descriptor set layout:
+    //   [0..n_ops]            main (src/dst/res)
+    //   [n_ops..2*n_ops]      split-slice (src/partial)
+    //   [2*n_ops..3*n_ops]    reduce (partial/dst/res)
+    //   [3*n_ops]             fused conv_in_f16
+    //   [3*n_ops+1]           fused head_dual_f16
+    //   [3*n_ops+2]           shared wino_gemm_coop (wino_v -> wino_m)
+    //   [3*n_ops+3..4*n_ops+3] wino_in_f16 (op.src -> wino_v)
+    //   [4*n_ops+3..5*n_ops+3] wino_out_f16 (wino_m -> op.dst, res=op.res)
     let n_ops = plan.ops.len();
-    // +2 extra descriptor sets: [3*n_ops] fused conv_in_f16, [3*n_ops+1] fused head_dual_f16.
-    let n_sets = n_ops * 3 + 2;
+    let n_sets = n_ops * 5 + 3;
     let pool_sizes = [vk::DescriptorPoolSize {
         ty: vk::DescriptorType::STORAGE_BUFFER,
         descriptor_count: n_sets as u32 * 5,
@@ -3210,6 +3508,64 @@ unsafe fn fill_runtime(
     );
     write_desc(device, hd_set, 3, weights_buf, weights_size);
     write_desc(device, hd_set, 4, weights_f16_buf, weights_f16_size);
+
+    // Extra set [3*n_ops + 2]: shared wino_gemm_coop (wino_v -> wino_m, weights_f16).
+    let wg_set = rt.desc_sets[3 * n_ops + 2];
+    write_desc(
+        device,
+        wg_set,
+        0,
+        rt.bufs.wino_v.buffer,
+        rt.bufs.wino_v.size,
+    );
+    write_desc(
+        device,
+        wg_set,
+        1,
+        rt.bufs.wino_m.buffer,
+        rt.bufs.wino_m.size,
+    );
+    write_desc(
+        device,
+        wg_set,
+        2,
+        rt.bufs.wino_v.buffer,
+        rt.bufs.wino_v.size,
+    );
+    write_desc(device, wg_set, 3, weights_buf, weights_size);
+    write_desc(device, wg_set, 4, weights_f16_buf, weights_f16_size);
+
+    // Per-op Winograd input/output descriptor sets.
+    for (idx, op) in plan.ops.iter().enumerate() {
+        let wi_set = rt.desc_sets[3 * n_ops + 3 + idx];
+        let (sb, ssz) = get_buf(op.src);
+        write_desc(device, wi_set, 0, sb.buffer, ssz);
+        write_desc(
+            device,
+            wi_set,
+            1,
+            rt.bufs.wino_v.buffer,
+            rt.bufs.wino_v.size,
+        );
+        write_desc(device, wi_set, 2, sb.buffer, ssz);
+        write_desc(device, wi_set, 3, weights_buf, weights_size);
+        write_desc(device, wi_set, 4, weights_f16_buf, weights_f16_size);
+
+        let wo_set = rt.desc_sets[4 * n_ops + 3 + idx];
+        let (db, dsz) = get_buf(op.dst);
+        let (rb, rsz) = get_buf(op.res);
+        write_desc(
+            device,
+            wo_set,
+            0,
+            rt.bufs.wino_m.buffer,
+            rt.bufs.wino_m.size,
+        );
+        write_desc(device, wo_set, 1, db.buffer, dsz);
+        write_desc(device, wo_set, 2, rb.buffer, rsz);
+        write_desc(device, wo_set, 3, weights_buf, weights_size);
+        write_desc(device, wo_set, 4, weights_f16_buf, weights_f16_size);
+    }
     Ok(())
 }
 

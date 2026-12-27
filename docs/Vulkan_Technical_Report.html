@@ -1012,7 +1012,7 @@ footer {
     </table>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 2089–2107 行 — fast_variant_for_path：依 autotune 路徑與 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 2352–2370 行 — fast_variant_for_path：依 autotune 路徑與 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
   <pre><code>    <span class="code-kw">fn</span> fast_variant_for_path(&amp;<span class="code-kw">self</span>, path: <span class="code-ty">TowerPath</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
         <span class="code-kw">let</span> prefer_small = <span class="code-kw">match</span> path {
             <span class="code-ty">TowerPath</span>::<span class="code-ty">FastSmall</span> =&gt; <span class="code-kw">true</span>,
@@ -1060,7 +1060,7 @@ footer {
     </div>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 485–500 行 — RuntimeState：將 direct_io 拆分為非對稱 direct_in / direct_out</span><span>ReBAR 修正</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 543–558 行 — RuntimeState：將 direct_io 拆分為非對稱 direct_in / direct_out</span><span>ReBAR 修正</span></div>
   <pre><code><span class="code-kw">struct</span> <span class="code-ty">RuntimeState</span> {
     capacity: <span class="code-ty">usize</span>,
     <span class="code-cm">/// True when `bufs.input` lives in ReBAR / unified</span>
@@ -1078,7 +1078,7 @@ footer {
     desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
 }</code></pre>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1263–1280、1401–1421 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1387–1404、1525–1545 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
   <pre><code>        unsafe {
             let rt = if slot == 0 {
                 &amp;self.runtime
