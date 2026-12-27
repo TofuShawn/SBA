@@ -147,10 +147,10 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 
 ## 授權條款
 
-Copyright (C) 2026 TofuShawn。以下分段授權同步記載於 [NOTICE](NOTICE)，原始條款全文見 [LICENSE](LICENSE)（GPL-3.0）、[LICENSE.docs](LICENSE.docs)（CC BY-NC 4.0）與 [LICENSE.models](LICENSE.models)（Apache-2.0）：
+Copyright (C) 2026 TofuShawn。以下分段授權同步記載於 [NOTICE](NOTICE)，原始條款全文見 [LICENSE](LICENSE)（GPL-3.0）、[LICENSE.docs](LICENSE.docs)（CC BY 4.0）與 [LICENSE.models](LICENSE.models)（Apache-2.0）：
 
 - **程式碼**：`src/`、`tests/`、`locales/`、C 引擎與全部四個 Rust crates（`sba-core`、`sba-game`、`sba-engine`、`sba-tui`），以及根目錄建置／啟動／發布腳本（`dev.py`、`sba.py`、`start-tui.bat`、`start-tui.sh`、`Cargo.toml`、`pyproject.toml`、`config.toml`、`.github/workflows/`）— **GNU GPL v3 或更新版本（`GPL-3.0-or-later`）**（[LICENSE](LICENSE)）。
-- **技術報告、教學與美術**：`docs/AlphaZero_UTTT_Technical_Report.html`、`docs/Vulkan_Technical_Report.html`（含發布版 HTML/PDF）、`docs/tutorial-zh*.md` 與 `static/backgrounds/*.svg` — **CC BY-NC 4.0**（[LICENSE.docs](LICENSE.docs)）。署名：TofuShawn, *SBA — Basically Awful*。報告內嵌元件維持原授權：Noto Sans TC（SIL OFL 1.1）、highlight.js 主題（BSD-3-Clause）、MathJax 3（Apache-2.0）。
+- **技術報告、教學與美術**：`docs/AlphaZero_UTTT_Technical_Report.html`、`docs/Vulkan_Technical_Report.html`（含發布版 HTML/PDF）、`docs/tutorial-zh*.md` 與 `static/backgrounds/*.svg` — **CC BY 4.0**（[LICENSE.docs](LICENSE.docs)）。署名：TofuShawn, *SBA — Basically Awful*。報告內嵌元件維持原授權：Noto Sans TC（SIL OFL 1.1）、highlight.js 主題（BSD-3-Clause）、MathJax 3（Apache-2.0）。
 - **工程紀錄**：`docs/decisions.md`、`docs/development.md`、`docs/architecture.md`、`docs/benchmarks.md`、`docs/cli.md`、`CONTRIBUTING.md`、`docs/releases/*.md` — **GPL-3.0-or-later**。
 - **訓練權重**：發布於 GitHub Releases 的 `.pt` 與 `.safetensors` 權重檔 — **Apache License 2.0**（[LICENSE.models](LICENSE.models)）。
 
