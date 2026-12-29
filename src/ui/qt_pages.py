@@ -308,15 +308,16 @@ class MenuPage(EndfieldPage):
                 max(0, list(opts).index(cur)) if cur in opts else list(opts).index(fallback)
             )
             combo.blockSignals(False)
-        # Show each search-parameter slider only when an active Ultimate engine uses it.
+        # Show each search-parameter slider only when an active engine uses it.
+        # Normal 3x3 MCTS uses the simulation budget; Minimax depth is Ultimate-only.
         active_ais = (
             [self.ai_o.currentData()]
             if mode == "pvc"
             else ([self.ai_x.currentData(), self.ai_o.currentData()] if mode == "cvc" else [])
         )
         _mm = {"Minimax", "Minimax Pro"}
-        _no_budget = {"Random", "Basic", "Minimax", "Minimax Pro"}
-        self.mcts_row.setVisible(is_ult and any(a not in _no_budget for a in active_ais))
+        _no_budget = {"Random", "Basic", "Minimax", "Minimax Pro", "Solver"}
+        self.mcts_row.setVisible(any(a not in _no_budget for a in active_ais))
         self.mm_depth_row.setVisible(is_ult and any(a in _mm for a in active_ais))
         if mode == "pvc":
             label = (

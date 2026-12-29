@@ -105,7 +105,10 @@ fn engine_uses_minimax(name: &str) -> bool {
 }
 
 fn engine_uses_budget(name: &str) -> bool {
-    !matches!(name, "Random" | "Basic" | "Minimax" | "Minimax Pro")
+    !matches!(
+        name,
+        "Random" | "Basic" | "Minimax" | "Minimax Pro" | "Solver"
+    )
 }
 
 pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
@@ -119,7 +122,7 @@ pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
                     let opponent = app.engine_name_for_side(app.opponent_side());
                     fields.push(MenuField::HumanSide);
                     fields.push(MenuField::OpponentEngine);
-                    if is_ult && engine_uses_budget(opponent) {
+                    if engine_uses_budget(opponent) {
                         fields.push(MenuField::MctsBudget);
                     }
                     if is_ult && engine_uses_minimax(opponent) {
@@ -131,7 +134,7 @@ pub fn visible_fields(app: &AppState) -> Vec<MenuField> {
                     let o_eng = app.engine_name_for_side(1);
                     fields.push(MenuField::XEngine);
                     fields.push(MenuField::OEngine);
-                    if is_ult && (engine_uses_budget(x_eng) || engine_uses_budget(o_eng)) {
+                    if engine_uses_budget(x_eng) || engine_uses_budget(o_eng) {
                         fields.push(MenuField::MctsBudget);
                     }
                     if is_ult && (engine_uses_minimax(x_eng) || engine_uses_minimax(o_eng)) {

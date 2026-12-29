@@ -1165,4 +1165,20 @@ mod tests {
             assert_eq!(app.cfg.session.minimax_depth, bound);
         }
     }
+
+    #[test]
+    fn normal_mode_mcts_shows_budget_but_hides_minimax_depth() {
+        let mut app = menu_app();
+        app.board_kind = BoardKind::Normal;
+        let engines = app.engine_list();
+        app.o_engine_idx = engines.iter().position(|&e| e == "MCTS").unwrap();
+        let fields = visible_fields(&app);
+        assert!(fields.contains(&MenuField::MctsBudget));
+        assert!(!fields.contains(&MenuField::MinimaxDepth));
+
+        app.o_engine_idx = engines.iter().position(|&e| e == "Solver").unwrap();
+        let fields = visible_fields(&app);
+        assert!(!fields.contains(&MenuField::MctsBudget));
+        assert!(!fields.contains(&MenuField::MinimaxDepth));
+    }
 }
