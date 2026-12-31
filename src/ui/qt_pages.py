@@ -10,7 +10,7 @@ live set_theme switches keep working (D47).
 
 import contextlib
 
-from PySide6.QtCore import QSettings, QThread, Qt, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -244,11 +244,8 @@ class MenuPage(EndfieldPage):
         card_lay.addWidget(self.az_model_label)
 
         self.reduce_anim = QCheckBox(t("Reduce Motion (no animations)", "減少動態（停用動畫）"))
-        settings = QSettings("SBA", "SBA")
-        self.reduce_anim.setChecked(settings.value("reduce_motion", False, type=bool))
-        self.reduce_anim.toggled.connect(
-            lambda c: QSettings("SBA", "SBA").setValue("reduce_motion", c)
-        )
+        self.reduce_anim.setChecked(not qtui.anim_enabled())
+        self.reduce_anim.toggled.connect(qtui.set_reduce_motion)
         card_lay.addWidget(self.reduce_anim)
 
         card_lay.addSpacing(10)

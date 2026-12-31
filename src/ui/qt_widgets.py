@@ -8,6 +8,7 @@ colour lookup reads through the live ``qtui`` module so a direct
 ``qtui.PAL`` rebind or a live theme switch is seen here immediately (D47).
 """
 
+from collections import OrderedDict
 import math
 import os
 
@@ -245,7 +246,8 @@ class EndfieldPage(QWidget):
     BACKDROP = None  # e.g. 'static/backgrounds/topography-dark.svg'
     IKB_BACKDROP = None  # e.g. 'static/backgrounds/topography-ikb.svg'
     GIANT_TEXT = None  # only drawn in the procedural fallback
-    _backdrop_cache = {}
+    _backdrop_cache = OrderedDict()
+    _BACKDROP_CACHE_MAX = 12
     _svg_cache = {}
 
     def _backdrop_spec(self, blur=None):
@@ -271,6 +273,13 @@ class EndfieldPage(QWidget):
         spec = self._backdrop_spec(blur=14.0)
         if spec is None:
             return None
+        if getattr(self, "_backdrop_resizing", False):
+            rel_path, wash, blur, _base = spec
+            layers = getattr(self, "_backdrop_layers", None)
+            wash_key = wash.rgba() if wash is not None else 0
+            stale = layers.get((rel_path, wash_key, blur)) if layers else None
+            if stale is not None and not stale.isNull():
+                return stale
         return self._render_svg_layer(*spec)
 
     def paintEvent(self, event):
@@ -318,7 +327,7 @@ class EndfieldPage(QWidget):
 
     def _render_svg_layer(self, rel_path, wash=None, blur=0.0, base=None):
         """Render an SVG backdrop aspect-fill to widget size with optional
-        padded Gaussian blur and wash overlay, cached per widget."""
+        padded Gaussian blur and wash overlay, shared across pages via LRU."""
         w, h = self.width(), self.height()
         if w < 1 or h < 1:
             return None
@@ -326,44 +335,55 @@ class EndfieldPage(QWidget):
         if renderer is None:
             return None
         dpr = max(1.0, float(self.devicePixelRatioF()))
-        size_key = (w, h, round(dpr, 3))
+        dpr_key = round(dpr, 3)
+        size_key = (w, h, dpr_key)
         layers = getattr(self, "_backdrop_layers", None)
         if layers is None or getattr(self, "_backdrop_layers_size", None) != size_key:
             layers = {}
             self._backdrop_layers = layers
             self._backdrop_layers_size = size_key
         wash_key = wash.rgba() if wash is not None else 0
-        key = (rel_path, wash_key, blur)
-        cached = layers.get(key)
-        if cached is None:
-            phys_w = max(1, int(round(w * dpr)))
-            phys_h = max(1, int(round(h * dpr)))
-            phys_blur = blur * dpr
-            pad = int(math.ceil(phys_blur * 2)) if phys_blur > 0 else 0
-            pw, ph = phys_w + 2 * pad, phys_h + 2 * pad
-            vb = renderer.viewBoxF()
-            iw = vb.width() if vb.width() > 0 else float(renderer.defaultSize().width() or w)
-            ih = vb.height() if vb.height() > 0 else float(renderer.defaultSize().height() or h)
-            scale = max(pw / iw, ph / ih)
-            dw, dh = iw * scale, ih * scale
-            target = QRectF((pw - dw) / 2.0, (ph - dh) / 2.0, dw, dh)
-            composed = QPixmap(pw, ph)
-            composed.fill(base if base is not None else Qt.transparent)
-            cp = QPainter(composed)
-            cp.setRenderHint(QPainter.Antialiasing, True)
-            renderer.render(cp, target)
-            cp.end()
-            if phys_blur > 0:
-                composed = qtui._blur_pixmap(composed, phys_blur)
-            cropped = composed.copy(pad, pad, phys_w, phys_h) if pad > 0 else composed
-            if wash is not None:
-                wp = QPainter(cropped)
-                wp.fillRect(0, 0, phys_w, phys_h, wash)
-                wp.end()
-            cropped.setDevicePixelRatio(dpr)
-            layers[key] = cropped
-            cached = cropped
-        return cached
+        local_key = (rel_path, wash_key, blur)
+        cached = layers.get(local_key)
+        if cached is not None:
+            return cached
+        phys_w = max(1, int(round(w * dpr)))
+        phys_h = max(1, int(round(h * dpr)))
+        base_key = base.rgba() if base is not None else 0
+        shared_key = (qtui.ROOT, rel_path, phys_w, phys_h, dpr_key, wash_key, blur, base_key)
+        shared = EndfieldPage._backdrop_cache.get(shared_key)
+        if shared is not None:
+            EndfieldPage._backdrop_cache.move_to_end(shared_key)
+            layers[local_key] = shared
+            return shared
+        phys_blur = blur * dpr
+        pad = int(math.ceil(phys_blur * 2)) if phys_blur > 0 else 0
+        pw, ph = phys_w + 2 * pad, phys_h + 2 * pad
+        vb = renderer.viewBoxF()
+        iw = vb.width() if vb.width() > 0 else float(renderer.defaultSize().width() or w)
+        ih = vb.height() if vb.height() > 0 else float(renderer.defaultSize().height() or h)
+        scale = max(pw / iw, ph / ih)
+        dw, dh = iw * scale, ih * scale
+        target = QRectF((pw - dw) / 2.0, (ph - dh) / 2.0, dw, dh)
+        composed = QPixmap(pw, ph)
+        composed.fill(base if base is not None else Qt.transparent)
+        cp = QPainter(composed)
+        cp.setRenderHint(QPainter.Antialiasing, True)
+        renderer.render(cp, target)
+        cp.end()
+        if phys_blur > 0:
+            composed = qtui._blur_pixmap(composed, phys_blur)
+        cropped = composed.copy(pad, pad, phys_w, phys_h) if pad > 0 else composed
+        if wash is not None:
+            wp = QPainter(cropped)
+            wp.fillRect(0, 0, phys_w, phys_h, wash)
+            wp.end()
+        cropped.setDevicePixelRatio(dpr)
+        EndfieldPage._backdrop_cache[shared_key] = cropped
+        if len(EndfieldPage._backdrop_cache) > EndfieldPage._BACKDROP_CACHE_MAX:
+            EndfieldPage._backdrop_cache.popitem(last=False)
+        layers[local_key] = cropped
+        return cropped
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
