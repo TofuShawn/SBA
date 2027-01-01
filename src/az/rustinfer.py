@@ -20,7 +20,6 @@ import threading
 import time
 
 import eventlog
-from az import rustselfplay
 from config import (
     DEFAULT_C_PUCT,
     MIN_VISIT_DIVISOR,
@@ -40,6 +39,20 @@ _CLIENT_LOCK = threading.Lock()
 _CLIENT = None
 
 
+def _probe_paths(name):
+    """Probe order for native Rust binaries: WSL mingw cross-build, cargo
+    release/debug, then prebuilt bin/ shipped inside release packages."""
+    return (
+        f"target/x86_64-pc-windows-gnu/release/{name}.exe",
+        f"target/release/{name}.exe",
+        f"target/release/{name}",
+        f"target/debug/{name}.exe",
+        f"target/debug/{name}",
+        f"bin/{name}.exe",
+        f"bin/{name}",
+    )
+
+
 def safetensors_path(game_type="ultimate", root=None):
     """Canonical .safetensors weight path for ``game_type``."""
     base = ROOT if root is None else root
@@ -47,9 +60,17 @@ def safetensors_path(game_type="ultimate", root=None):
     return os.path.join(base, "models", f"{stem}.safetensors")
 
 
-def find_exe(root=None):
-    """Locate the Rust inference server binary, or None if not built."""
-    return rustselfplay.find_exe(name="sba_debug", root=root)
+def find_exe(explicit=None, name="sba_debug", root=None):
+    """Locate a native Rust binary (`sba_debug`, `sba_train`, `sba_tui`, etc.),
+    or None if not built."""
+    if explicit:
+        return explicit if os.path.isfile(explicit) else None
+    base = ROOT if root is None else root
+    for rel in _probe_paths(name):
+        cand = os.path.normpath(os.path.join(base, rel))
+        if os.path.isfile(cand):
+            return cand
+    return None
 
 
 def available(root=None):

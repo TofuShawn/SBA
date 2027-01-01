@@ -1,13 +1,10 @@
 # Runtime dependencies for playing SBA (PySide6 desktop UI + Rich CLI output).
-# The terminal UI (`--tui`) is the zero-Python native Rust binary `sba_tui`.
+# The terminal UI (`--tui`), AlphaZero inference (`sba_debug`), and native
+# Vulkan AlphaZero training (`sba_train`) are zero-Python Rust binaries.
 #   pyside6-essentials, not the pyside6 metapackage: the desktop app only
 #   imports QtCore / QtGui / QtWidgets / QtSvg, and the win-rate chart is
 #   self-drawn with QPainter (D80). The addons package alone would add
 #   ~650 MB of QtWebEngine/QtCharts the app never loads.
-#   Training/evaluation extras (numpy, safetensors) live in
-#   requirements-train.txt; torch is optional and installed separately:
-#     pip install -r requirements-train.txt
-#     pip install torch --index-url https://download.pytorch.org/whl/cpu
 #   pytest lives in requirements-dev.txt (dev tooling, not runtime).
 # Upper bounds are deliberate: all of these are at their declared lower
 # bound today, so the next major would break the project silently.

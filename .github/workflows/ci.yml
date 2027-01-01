@@ -180,8 +180,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-train.txt -r requirements-dev.txt
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -217,7 +216,7 @@ jobs:
 
       - name: Rust tests (sba-core, vulkan pure unit tests)
         if: runner.os == 'Linux'
-        run: cargo test -p sba-core --features vulkan,simd --lib vulkan::tests
+        run: cargo test -p sba-core --features vulkan,simd --lib vulkan::tests && cargo test -p sba-core --features vulkan,simd --lib vulkan::train::tests
 
       # The debug exes must exist BEFORE pytest: test_infer_parity drives
       # bench_burn and test_wave_golden drives sba_debug (found via the debug

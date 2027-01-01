@@ -1017,17 +1017,18 @@ def main(argv=None):
         )
         sys.exit(pytest.main(["-q", tests]))
     if "--train-az" in args:
-        from az import alphazero
-
-        sys.exit(alphazero.main(["train"] + [a for a in args if a != "--train-az"]))
-    if "--eval-az" in args:
-        from az import alphazero
-
-        sys.exit(alphazero.main(["eval"] + [a for a in args if a != "--eval-az"]))
+        exe = rustinfer.find_exe(name="sba_train", root=ROOT)
+        if exe is None:
+            print(
+                "Native Rust Vulkan trainer (sba_train) is not built.\n"
+                "Build it with: cargo build --release -p sba-core --bin sba_train",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        forwarded = [a for a in args if a != "--train-az"]
+        sys.exit(subprocess.run([exe, *forwarded], cwd=ROOT).returncode)
     if "--tui" in args:
-        from az import rustselfplay
-
-        exe = rustselfplay.find_exe(name="sba_tui", root=ROOT)
+        exe = rustinfer.find_exe(name="sba_tui", root=ROOT)
         if exe is None:
             print(
                 "Native Rust TUI (sba_tui) is not built.\n"

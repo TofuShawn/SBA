@@ -296,11 +296,11 @@ def test_main_routes_tui(monkeypatch):
     without touching the desktop stack (no QApplication)."""
     import types
     import pytest
-    from az import rustselfplay
+    from az import rustinfer
     from session import SBA
 
     seen = []
-    monkeypatch.setattr(rustselfplay, "find_exe", lambda name="sba_tui", root=None: "/fake/sba_tui")
+    monkeypatch.setattr(rustinfer, "find_exe", lambda name="sba_tui", root=None: "/fake/sba_tui")
     monkeypatch.setattr(
         SBA.subprocess,
         "run",
@@ -311,29 +311,27 @@ def test_main_routes_tui(monkeypatch):
     assert seen == [(["/fake/sba_tui"], SBA.ROOT)] and ei.value.code == 0
 
 
-def test_main_forwards_az_subcommands(monkeypatch):
-    """--train-az / --eval-az forward the remaining argv to
-    alphazero.main with the right subcommand; the trigger flag is
-    stripped, everything else passes through."""
+def test_main_forwards_train_az_to_native_trainer(monkeypatch):
+    """--train-az forwards remaining argv to the native Rust Vulkan sba_train
+    binary without importing torch."""
     import types
-    import sys as _sys
     import pytest
-    import az
+    from az import rustinfer
     from session import SBA
 
     seen = []
-    stub = types.SimpleNamespace(main=lambda argv: seen.append(argv) or 7)
-    # the routing imports az.alphazero (D61): stub both the module table and
-    # the package attribute so the fake wins whichever path the import takes
-    monkeypatch.setitem(_sys.modules, "az.alphazero", stub)
-    monkeypatch.setattr(az, "alphazero", stub, raising=False)
+    monkeypatch.setattr(
+        rustinfer, "find_exe", lambda name="sba_train", root=None: "/fake/sba_train"
+    )
+    monkeypatch.setattr(
+        SBA.subprocess,
+        "run",
+        lambda cmd, cwd=None: seen.append((cmd, cwd)) or types.SimpleNamespace(returncode=0),
+    )
     with pytest.raises(SystemExit) as ei:
-        SBA.main(["--train-az", "--games", "5"])
-    assert seen == [["train", "--games", "5"]] and ei.value.code == 7
-    seen.clear()
-    with pytest.raises(SystemExit):
-        SBA.main(["--eval-az", "--games", "30", "--sims", "200"])
-    assert seen == [["eval", "--games", "30", "--sims", "200"]]
+        SBA.main(["--train-az", "--selfplay-games", "8"])
+    assert seen == [(["/fake/sba_train", "--selfplay-games", "8"], SBA.ROOT)]
+    assert ei.value.code == 0
 
 
 def test_main_bench_flags_read_argv(monkeypatch):

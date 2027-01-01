@@ -41,10 +41,6 @@ select = ["F", "E9", "E7", "B", "SIM", "PERF"]
 # the facade re-exports the whole engine surface on purpose (from ai import
 # ... is the historical API) — F401 is the contract there, not a finding
 "src/engines/ai.py" = ["F401"]
-# the MIOpen env pins MUST run before `import torch` (they redirect the
-# kernel cache off the network drive) — the imports after them are E402 by
-# design, moving them up breaks the fix
-"src/az/alphazero.py" = ["E402", "E741"]
 # `O` is the second player's mark — the domain names the constant
 "src/core/game.py" = ["E741"]
 

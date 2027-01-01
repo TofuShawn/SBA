@@ -1,27 +1,15 @@
 # Copyright (c) 2026 TofuShawn
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Rust state-layer contract tests (D48, re-anchored by the removal
-project): RustUltimateGame IS the ultimate implementation, so these pins
-are rust-only now — error texts, the shared apply_move routing, the FFI
-fast paths (sba_ffi / planes / clone_apply), handle hygiene and the
-make_game contract. (The old rust-vs-python parity fuzz retired with the
-pure-Python UltimateGame; the frozen encode goldens carry that contract.)
-
-torch/numpy are optional (requirements.txt deliberately omits them so
-Dependabot cannot drag the CUDA wheel into CI) — without the guards the
-top-level `import alphazero` makes --self-test fail at COLLECTION on a
-bare install.
+"""Rust state-layer contract tests (D48): RustUltimateGame IS the ultimate
+implementation — error texts, the shared apply_move routing, the FFI fast
+paths (sba_ffi / planes / clone_apply), and handle hygiene.
 """
 
 import random
 
 import pytest
 
-pytest.importorskip("numpy")
-pytest.importorskip("torch")
-
-from az import alphazero
 from az import rustbridge
 from az.rustbridge import RustUltimateGame
 from core.game import O, X
@@ -110,12 +98,6 @@ def test_from_sba_state_roundtrip():
         assert _dump(rebuilt) == _dump(g)
 
 
-def test_make_game_returns_the_rust_layer():
-    """make_game("ultimate") IS the rust state layer — no switch, no
-    fallback (removal project: the python UltimateGame retired)."""
-    assert isinstance(alphazero.make_game("ultimate"), RustUltimateGame)
-
-
 def test_serialize_ffi_matches_native_packing():
     """D50 fast path: sba_ffi() must equal native.serialize_ultimate's
     list contract, cell for cell, across random positions."""
@@ -128,14 +110,6 @@ def test_serialize_ffi_matches_native_packing():
         assert list(ca) == cells
         assert list(ma) == macro
         assert ru_player == player and ru_active == active
-
-
-def test_planes_tensor_matches_encode():
-    """D50 fast path: one FFI call fills the whole 4x9x9 tensor — encode()
-    on the rust layer delegates to it wholesale (the numpy walk retired)."""
-    rng = random.Random(SEED + 4)
-    for ru in _rust_positions(rng, 30):
-        assert (alphazero.encode(ru).numpy() == ru.sba_planes_tensor()).all()
 
 
 def test_clone_apply_matches_clone_plus_make_move():

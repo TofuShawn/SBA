@@ -424,8 +424,11 @@ def main(argv=None):
     parser.add_argument(
         "--self-test", action="store_true", help="run the pytest suite headlessly and exit"
     )
-    parser.add_argument("--train-az", action="store_true", help="alias for: alphazero.py train")
-    parser.add_argument("--eval-az", action="store_true", help="alias for: alphazero.py eval")
+    parser.add_argument(
+        "--train-az",
+        action="store_true",
+        help="forward remaining flags to the native Rust Vulkan trainer (sba_train)",
+    )
     parser.add_argument(
         "--tui", action="store_true", help="start the native Rust terminal app (sba_tui)"
     )
