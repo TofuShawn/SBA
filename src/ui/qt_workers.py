@@ -15,28 +15,10 @@ from PySide6.QtGui import QColor, QPainter, QPen
 import eventlog
 from az import rustinfer
 from engines.ai import analyze_position, az_policy_priors, get_ai_move, move_text
-from session.SBA import REASON_TEXT, alphazero_engine_label, log, t
+from session.SBA import REASON_TEXT, log, t
 from ui import qtui
 from ui.qt_chart import ChartView
 from ui.qt_widgets import EndfieldPage
-
-
-def _thinking_done_text(trace, elapsed):
-    """Post-move status line. AlphaZero names the engine that actually ran
-    its network plus the measured wall time (the native worker's latency is
-    the point); every other engine keeps the short 'engine done · Xs' form."""
-    engine = trace.get("engine", "AI")
-    if engine == "AlphaZero":
-        parts = ["AlphaZero"]
-        backend = alphazero_engine_label("ultimate")
-        if backend:
-            parts.append(backend)
-        sims = trace.get("budget")
-        if sims:
-            parts.append(f"{sims} sims")
-        parts.append(f"{elapsed:.2f} s")
-        return " · ".join(parts)
-    return f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s"
 
 
 def _format_analysis_reason(it):

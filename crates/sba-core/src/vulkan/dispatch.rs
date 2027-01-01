@@ -497,55 +497,51 @@ impl VulkanNet {
             match op.kind {
                 OpKind::Pack => {
                     if !use_coop_tower {
-                        self.check_dispatch(ceil_div(total_m, 256), 1, 1)?;
+                        let (gx, gy, gz) = grid_pack(total_m);
+                        self.check_dispatch(gx, gy, gz)?;
                     }
                 }
                 OpKind::ConvGeneric { cout_pad, .. } => {
                     if use_coop_tower {
                         self.check_dispatch(n_u32, 1, 1)?;
                     } else {
-                        let elems = total_m.checked_mul(cout_pad).ok_or_else(|| {
-                            format!("batch size {n} overflows ConvGeneric work size")
-                        })?;
-                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                        let (gx, gy, gz) = grid_conv_generic(total_m, cout_pad)?;
+                        self.check_dispatch(gx, gy, gz)?;
                     }
                 }
                 OpKind::ConvFast { .. } if split_small => {
-                    self.check_dispatch(
-                        ceil_div(total_m, SPLIT_TILE_M),
-                        ceil_div(128, SPLIT_TILE_N),
-                        1,
-                    )?;
-                    let total_vec4 = total_m.checked_mul(32).ok_or_else(|| {
-                        format!("batch size {n} overflows split-K reduce vec4 count")
-                    })?;
-                    self.check_dispatch(ceil_div(total_vec4, 64), 1, 1)?;
+                    let (gx, gy, gz) = grid_splitk(total_m);
+                    self.check_dispatch(gx, gy, gz)?;
+                    let (rx, ry, rz) = grid_splitk_reduce(total_m)?;
+                    self.check_dispatch(rx, ry, rz)?;
                 }
                 OpKind::ConvFast { .. } => {
                     if use_wino_coop && op.wino_w16_off != 0 {
-                        self.check_dispatch(ceil_div(total_tiles, 2), 1, 1)?;
-                        self.check_dispatch(ceil_div(total_tiles, WINO_TILE_M), 2, 16)?;
+                        let (ix, iy, iz) = grid_wino_io(total_tiles);
+                        self.check_dispatch(ix, iy, iz)?;
+                        let (gx, gy, gz) = grid_wino_gemm(total_tiles);
+                        self.check_dispatch(gx, gy, gz)?;
                     } else if use_coop_tower && op.w16_off != 0 {
-                        self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 2, 1)?;
+                        let (gx, gy, gz) = grid_conv_coop(total_m);
+                        self.check_dispatch(gx, gy, gz)?;
                     } else if let Some((tile_m, tile_n, _)) = self.fast_variant_for_path(path, n) {
-                        self.check_dispatch(ceil_div(total_m, tile_m), ceil_div(128, tile_n), 1)?;
+                        let (gx, gy, gz) = grid_conv_fast(total_m, tile_m, tile_n);
+                        self.check_dispatch(gx, gy, gz)?;
                     } else {
-                        let elems = total_m.checked_mul(128).ok_or_else(|| {
-                            format!("batch size {n} overflows ConvGeneric fallback")
-                        })?;
-                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                        let (gx, gy, gz) = grid_conv_generic(total_m, 128)?;
+                        self.check_dispatch(gx, gy, gz)?;
                     }
                 }
                 OpKind::Head { .. } => {
                     if use_coop_tower {
-                        self.check_dispatch(ceil_div(total_m, COOP_TILE_M), 1, 1)?;
+                        let (gx, gy, gz) = grid_head_dual_f16(total_m);
+                        self.check_dispatch(gx, gy, gz)?;
                     } else if self.pipelines.head_c128.is_some() {
-                        self.check_dispatch(ceil_div(total_m, 16), 1, 1)?;
+                        let (gx, gy, gz) = grid_head_c128(total_m);
+                        self.check_dispatch(gx, gy, gz)?;
                     } else {
-                        let elems = total_m
-                            .checked_mul(8)
-                            .ok_or_else(|| format!("batch size {n} overflows Head work size"))?;
-                        self.check_dispatch(ceil_div(elems, 64), 1, 1)?;
+                        let (gx, gy, gz) = grid_head_generic(total_m)?;
+                        self.check_dispatch(gx, gy, gz)?;
                     }
                 }
                 OpKind::PolFc => self.check_dispatch(n_u32, 1, 1)?,
@@ -656,8 +652,8 @@ impl VulkanNet {
                         } else {
                             self.pipelines.wino_out_plain.unwrap()
                         };
-                        let gx_io = ceil_div(total_tiles, 2);
-                        let gx_gemm = ceil_div(total_tiles, WINO_TILE_M);
+                        let (gx_io, _, _) = grid_wino_io(total_tiles);
+                        let (gx_gemm, _, _) = grid_wino_gemm(total_tiles);
                         let mem_barrier = [vk::MemoryBarrier {
                             src_access_mask: vk::AccessFlags::SHADER_WRITE,
                             dst_access_mask: vk::AccessFlags::SHADER_READ,
@@ -772,8 +768,7 @@ impl VulkanNet {
                     if let OpKind::ConvFast { relu, residual } = op.kind {
                         let sp = self.pipelines.split.unwrap();
                         let rp = self.pipelines.reduce.unwrap();
-                        let gx = ceil_div(total_m, SPLIT_TILE_M);
-                        let gy = ceil_div(128, SPLIT_TILE_N);
+                        let (gx, gy, _) = grid_splitk(total_m);
                         let flags = (relu as u32) | ((residual as u32) << 1);
                         self.device
                             .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, sp);
@@ -847,8 +842,8 @@ impl VulkanNet {
                             0,
                             push_bytes(&rpc),
                         );
-                        self.device
-                            .cmd_dispatch(cmd, ceil_div(total_vec4, 64), 1, 1);
+                        let (rx, ry, rz) = grid_splitk_reduce(total_m)?;
+                        self.device.cmd_dispatch(cmd, rx, ry, rz);
                         if idx + 1 < n_ops {
                             self.device.cmd_pipeline_barrier(
                                 cmd,
@@ -877,13 +872,16 @@ impl VulkanNet {
                     }
                 }
                 let (pipeline, desc_set, gx, gy, pc) = match op.kind {
-                    OpKind::Pack => (
-                        self.pipelines.pack,
-                        runtime.desc_sets[idx],
-                        ceil_div(total_m, 256),
-                        1,
-                        [total_m, 0, 0, 0, 0, 0, 0, 0],
-                    ),
+                    OpKind::Pack => {
+                        let (gx, gy, _) = grid_pack(total_m);
+                        (
+                            self.pipelines.pack,
+                            runtime.desc_sets[idx],
+                            gx,
+                            gy,
+                            [total_m, 0, 0, 0, 0, 0, 0, 0],
+                        )
+                    }
                     OpKind::ConvGeneric {
                         cin_pad,
                         cout_real,
@@ -900,11 +898,12 @@ impl VulkanNet {
                                 [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
                             )
                         } else {
+                            let (gx, gy, _) = grid_conv_generic(total_m, cout_pad)?;
                             (
                                 self.pipelines.conv_generic,
                                 runtime.desc_sets[idx],
-                                ceil_div(total_m * cout_pad, 64),
-                                1,
+                                gx,
+                                gy,
                                 [
                                     op.w_off,
                                     op.b_off,
@@ -925,11 +924,12 @@ impl VulkanNet {
                             } else {
                                 self.pipelines.conv_coop_plain.unwrap()
                             };
+                            let (gx, gy, _) = grid_conv_coop(total_m);
                             (
                                 cp,
                                 runtime.desc_sets[idx],
-                                ceil_div(total_m, COOP_TILE_M),
-                                2,
+                                gx,
+                                gy,
                                 [op.w16_off, op.b_off, total_m, 0, 0, 0, 0, 0],
                             )
                         } else {
@@ -937,19 +937,21 @@ impl VulkanNet {
                             if let Some((tile_m, tile_n, op_pipeline)) =
                                 self.fast_variant_for_path(path, n)
                             {
+                                let (gx, gy, _) = grid_conv_fast(total_m, tile_m, tile_n);
                                 (
                                     op_pipeline,
                                     runtime.desc_sets[idx],
-                                    ceil_div(total_m, tile_m),
-                                    ceil_div(128, tile_n),
+                                    gx,
+                                    gy,
                                     [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
                                 )
                             } else {
+                                let (gx, gy, _) = grid_conv_generic(total_m, 128)?;
                                 (
                                     self.pipelines.conv_generic,
                                     runtime.desc_sets[idx],
-                                    ceil_div(total_m * 128, 64),
-                                    1,
+                                    gx,
+                                    gy,
                                     [op.w_off, op.b_off, n as u32, 128, 128, 128, flags, 0],
                                 )
                             }
@@ -958,11 +960,12 @@ impl VulkanNet {
                     OpKind::Head { cin_pad } => {
                         if use_coop_tower && matches!(op.dst, BufId::PolHead) {
                             let val_op = &self.plan.ops[idx + 1];
+                            let (gx, gy, _) = grid_head_dual_f16(total_m);
                             (
                                 self.pipelines.head_dual_f16.unwrap(),
                                 runtime.desc_sets[3 * n_ops + 1],
-                                ceil_div(total_m, COOP_TILE_M),
-                                1,
+                                gx,
+                                gy,
                                 [
                                     op.w_off,
                                     op.b_off,
@@ -975,19 +978,21 @@ impl VulkanNet {
                                 ],
                             )
                         } else if let Some(hp) = self.pipelines.head_c128 {
+                            let (gx, gy, _) = grid_head_c128(total_m);
                             (
                                 hp,
                                 runtime.desc_sets[idx],
-                                ceil_div(total_m, 16),
-                                1,
+                                gx,
+                                gy,
                                 [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
                             )
                         } else {
+                            let (gx, gy, _) = grid_head_generic(total_m)?;
                             (
                                 self.pipelines.head,
                                 runtime.desc_sets[idx],
-                                ceil_div(total_m * 8, 64),
-                                1,
+                                gx,
+                                gy,
                                 [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
                             )
                         }
@@ -1124,4 +1129,61 @@ impl VulkanNet {
         }
         Ok(())
     }
+}
+
+pub(super) fn grid_pack(total_m: u32) -> (u32, u32, u32) {
+    (ceil_div(total_m, 256), 1, 1)
+}
+
+pub(super) fn grid_conv_generic(total_m: u32, cout_pad: u32) -> Result<(u32, u32, u32), String> {
+    let elems = total_m
+        .checked_mul(cout_pad)
+        .ok_or_else(|| format!("work size {total_m}x{cout_pad} overflows u32"))?;
+    Ok((ceil_div(elems, 64), 1, 1))
+}
+
+pub(super) fn grid_splitk(total_m: u32) -> (u32, u32, u32) {
+    (
+        ceil_div(total_m, SPLIT_TILE_M),
+        ceil_div(128, SPLIT_TILE_N),
+        1,
+    )
+}
+
+pub(super) fn grid_splitk_reduce(total_m: u32) -> Result<(u32, u32, u32), String> {
+    let total_vec4 = total_m
+        .checked_mul(32)
+        .ok_or_else(|| format!("split-K reduce vec4 count for {total_m} overflows u32"))?;
+    Ok((ceil_div(total_vec4, 64), 1, 1))
+}
+
+pub(super) fn grid_wino_io(total_tiles: u32) -> (u32, u32, u32) {
+    (ceil_div(total_tiles, 2), 1, 1)
+}
+
+pub(super) fn grid_wino_gemm(total_tiles: u32) -> (u32, u32, u32) {
+    (ceil_div(total_tiles, WINO_TILE_M), 2, 16)
+}
+
+pub(super) fn grid_conv_coop(total_m: u32) -> (u32, u32, u32) {
+    (ceil_div(total_m, COOP_TILE_M), 2, 1)
+}
+
+pub(super) fn grid_conv_fast(total_m: u32, tile_m: u32, tile_n: u32) -> (u32, u32, u32) {
+    (ceil_div(total_m, tile_m), ceil_div(128, tile_n), 1)
+}
+
+pub(super) fn grid_head_dual_f16(total_m: u32) -> (u32, u32, u32) {
+    (ceil_div(total_m, COOP_TILE_M), 1, 1)
+}
+
+pub(super) fn grid_head_c128(total_m: u32) -> (u32, u32, u32) {
+    (ceil_div(total_m, 16), 1, 1)
+}
+
+pub(super) fn grid_head_generic(total_m: u32) -> Result<(u32, u32, u32), String> {
+    let elems = total_m
+        .checked_mul(8)
+        .ok_or_else(|| format!("head work size for {total_m} overflows u32"))?;
+    Ok((ceil_div(elems, 64), 1, 1))
 }

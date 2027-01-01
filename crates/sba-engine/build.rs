@@ -57,7 +57,13 @@ fn needs_rebuild(src: &Path, obj: &Path, newest_header: Option<SystemTime>) -> b
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let engines_dir = manifest_dir.parent().expect("src/").join("engines");
+    let engines_dir = manifest_dir
+        .parent()
+        .expect("crates/")
+        .parent()
+        .expect("repo root")
+        .join("src")
+        .join("engines");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let target = env::var("TARGET").unwrap_or_default();
     let opt_level = env::var("OPT_LEVEL").unwrap_or_else(|_| String::from("3"));

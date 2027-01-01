@@ -215,6 +215,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test -p sba-core --no-default-features --features simd
 
+      - name: Rust tests (sba-core, vulkan pure unit tests)
+        if: runner.os == 'Linux'
+        run: cargo test -p sba-core --features vulkan,simd --lib vulkan::tests
+
       # The debug exes must exist BEFORE pytest: test_infer_parity drives
       # bench_burn and test_wave_golden drives sba_debug (found via the debug
       # probe paths) — one zero-dependency simd build covers all three bins

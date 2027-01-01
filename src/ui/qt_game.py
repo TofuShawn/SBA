@@ -59,8 +59,25 @@ from ui.qt_workers import (
     _format_analysis_reason,
     _log_ai_search_console,
     _log_macro_console,
-    _thinking_done_text,
 )
+
+
+def _thinking_done_text(trace, elapsed):
+    """Post-move status line. AlphaZero names the engine that actually ran
+    its network plus the measured wall time (the native worker's latency is
+    the point); every other engine keeps the short 'engine done · Xs' form."""
+    engine = trace.get("engine", "AI")
+    if engine == "AlphaZero":
+        parts = ["AlphaZero"]
+        backend = alphazero_engine_label("ultimate")
+        if backend:
+            parts.append(backend)
+        sims = trace.get("budget")
+        if sims:
+            parts.append(f"{sims} sims")
+        parts.append(f"{elapsed:.2f} s")
+        return " · ".join(parts)
+    return f"{engine} {t('done ·', '完成 ·')} {elapsed:.1f}s"
 
 
 class GamePage(EndfieldPage):

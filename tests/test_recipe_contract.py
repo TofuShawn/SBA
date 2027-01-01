@@ -20,9 +20,9 @@ import config
 from az import rustinfer, rustselfplay
 
 ROOT = Path(__file__).resolve().parents[1]
-SELFPLAY_RS = (ROOT / "src" / "sba-core" / "src" / "sba_selfplay.rs").read_text(encoding="utf-8")
-DEBUG_RS = (ROOT / "src" / "sba-core" / "src" / "sba_debug.rs").read_text(encoding="utf-8")
-WAVE_RS = (ROOT / "src" / "sba-core" / "src" / "wave.rs").read_text(encoding="utf-8")
+SELFPLAY_RS = (ROOT / "crates" / "sba-core" / "src" / "sba_selfplay.rs").read_text(encoding="utf-8")
+DEBUG_RS = (ROOT / "crates" / "sba-core" / "src" / "sba_debug.rs").read_text(encoding="utf-8")
+WAVE_RS = (ROOT / "crates" / "sba-core" / "src" / "wave.rs").read_text(encoding="utf-8")
 
 
 def _rust_arg_defaults(src):
@@ -224,7 +224,7 @@ def test_min_visit_threshold_formula_matches_wave_rs():
     # wrapper that shared it retired with D97.
     assert "let div = min_visit_divisor.max(1);" in WAVE_RS
     assert "let threshold = (min_visit_floor.max(budget / div)) as f32;" in WAVE_RS
-    engine_rs = (ROOT / "src" / "sba-engine" / "src" / "engine.rs").read_text(encoding="utf-8")
+    engine_rs = (ROOT / "crates" / "sba-engine" / "src" / "engine.rs").read_text(encoding="utf-8")
     assert "let eff_budget = (budget as f64).min(total_visits.max(1.0));" in engine_rs
     assert "let min_visits = (eff_budget / MIN_VISIT_DIVISOR as f64)" in engine_rs
     assert ".floor()\n        .max(MIN_VISIT_FLOOR as f64);" in engine_rs
@@ -235,7 +235,7 @@ def test_min_visit_threshold_formula_matches_wave_rs():
 
 
 def test_temp_moves_per_ply_contract():
-    runner_rs = (ROOT / "src" / "sba-core" / "src" / "runner.rs").read_text(encoding="utf-8")
+    runner_rs = (ROOT / "crates" / "sba-core" / "src" / "runner.rs").read_text(encoding="utf-8")
     assert (
         "pub fn sampling_temp(ply: usize, base_temp: f32, temp_moves: usize, temp_min: f32)"
         in runner_rs

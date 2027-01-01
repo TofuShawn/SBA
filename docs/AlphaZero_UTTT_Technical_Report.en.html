@@ -235,7 +235,7 @@ window.MathJax = {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-2">
-  <label class="codecap" for="cb-2"><span><span class="tag">src/sba-game/src/lib.rs</span> lines 219–263 — legal_into()/legal(): active_macro &amp; Wildcard branches</span><span>Routing Rules (Rust)</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-2"><span><span class="tag">crates/sba-game/src/lib.rs</span> lines 219–263 — legal_into()/legal(): active_macro &amp; Wildcard branches</span><span>Routing Rules (Rust)</span><span class="code-hint"></span></label>
   <pre><code class="language-rust">    /// Writes legal move codes k = m*9+i into `out` without heap allocation
     /// and returns the number of legal moves written. Same filter order as
     /// sba_game_legal: closed macro / active-macro routing -&gt; unoccupied cell.
@@ -301,7 +301,7 @@ window.MathJax = {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-rs1">
-  <label class="codecap" for="cb-rs1"><span><span class="tag">src/sba-game/src/lib.rs</span> lines 112–123, 182–217 — SbaState dump &amp; apply state machine</span><span>Rule Core (Rust)</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-rs1"><span><span class="tag">crates/sba-game/src/lib.rs</span> lines 112–123, 182–217 — SbaState dump &amp; apply state machine</span><span>Rule Core (Rust)</span><span class="code-hint"></span></label>
   <pre><code class="language-rust">/// A full state dump for encode-from-bits and the Python parity fuzz.
 /// Field order IS the ABI — rustbridge.SbaState mirrors it exactly.
 #[repr(C)]
@@ -810,7 +810,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-13">
-  <label class="codecap" for="cb-13"><span><span class="tag">src/sba-engine/src/tablebase.rs</span> lines 70–80, 155–179 — Tablebase::solve() &amp; solver_move(): table-driven 3^9 lookup (D97: Rust solver)</span><span>Solver</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-13"><span><span class="tag">crates/sba-engine/src/tablebase.rs</span> lines 70–80, 155–179 — Tablebase::solve() &amp; solver_move(): table-driven 3^9 lookup (D97: Rust solver)</span><span>Solver</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    pub fn solve() -&gt; Tablebase {
         let mut memo = vec![2i8; STATES];
         let mut board = [EMPTY; 9];
@@ -1015,7 +1015,7 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> lines 77–162 — search_wave (1): virtual loss, backprop &amp; leaf collection</span><span>Search Core</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-16"><span><span class="tag">crates/sba-core/src/wave.rs</span> lines 77–162 — search_wave (1): virtual loss, backprop &amp; leaf collection</span><span>Search Core</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
 /// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += vl`).
 fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32, vl: f32) {
@@ -1108,7 +1108,7 @@ fn search_wave(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> lines 163–199 — search_wave (2): batched inference, real backprop &amp; full expansion</span><span>Batch Integration</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-17"><span><span class="tag">crates/sba-core/src/wave.rs</span> lines 163–199 — search_wave (2): batched inference, real backprop &amp; full expansion</span><span>Batch Integration</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
         // ---- ONE batched evaluate, then real backprop + expansion each ----
         if !batch.is_empty() {
@@ -1178,7 +1178,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/sba-core/src/runner.rs</span> lines 181–243 — play_game_with_target/play_game_with_schedule: neural MCTS sampling &amp; (s, π, z)</span><span>Self-Play</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-18"><span><span class="tag">crates/sba-core/src/runner.rs</span> lines 181–243 — play_game_with_target/play_game_with_schedule: neural MCTS sampling &amp; (s, π, z)</span><span>Self-Play</span><span class="code-hint"></span></label>
   <pre><code class="language-python">pub fn play_game_with_target(
     start: SbaGame,
     eval: &amp;mut dyn Evaluator,
@@ -1467,7 +1467,7 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/sba-engine/src/engine.rs</span> lines 120–155 — parse_pro/parse_pro_time: direct toggle pass-through to C (D97)</span><span>Opts Bridge</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c3"><span><span class="tag">crates/sba-engine/src/engine.rs</span> lines 120–155 — parse_pro/parse_pro_time: direct toggle pass-through to C (D97)</span><span>Opts Bridge</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
 fn parse_pro(v: Option&lt;&amp;Value&gt;) -&gt; CProOpts {
     let mut o = CProOpts::default();
@@ -1517,7 +1517,7 @@ fn parse_pro_time(v: Option&lt;&amp;Value&gt;) -&gt; (CProOpts, i32) {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/sba-engine/src/engine.rs</span> lines 46–64, 257–322 — pop_prev/park_prev &amp; mcts_move: thread orchestration &amp; reuse pop (D97)</span><span>Root Parallel</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c4"><span><span class="tag">crates/sba-engine/src/engine.rs</span> lines 46–64, 257–322 — pop_prev/park_prev &amp; mcts_move: thread orchestration &amp; reuse pop (D97)</span><span>Root Parallel</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
 fn pop_prev(key: &amp;'static str, reuse: bool) -&gt; Option&lt;CTree&gt; {
     if !reuse {

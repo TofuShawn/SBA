@@ -851,8 +851,41 @@ impl crate::worker::BatchNet for VulkanNet {
 
 #[cfg(test)]
 mod tests {
+    use super::dispatch::{
+        grid_conv_coop, grid_conv_fast, grid_conv_generic, grid_head_c128, grid_head_dual_f16,
+        grid_head_generic, grid_pack, grid_splitk, grid_splitk_reduce, grid_wino_gemm,
+        grid_wino_io,
+    };
     use super::memory::winograd_scratch_words;
+    use super::plan::{f32_to_f16, winograd_transform_filter_3x3};
     use super::*;
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let sign = ((h as u32) & 0x8000) << 16;
+        let exp = ((h >> 10) & 0x1f) as i32;
+        let mant = (h & 0x03ff) as u32;
+        if exp == 0 {
+            if mant == 0 {
+                f32::from_bits(sign)
+            } else {
+                let val = (mant as f32) * 2.0f32.powi(-24);
+                if sign != 0 {
+                    -val
+                } else {
+                    val
+                }
+            }
+        } else if exp == 31 {
+            if mant == 0 {
+                f32::from_bits(sign | 0x7f80_0000)
+            } else {
+                f32::from_bits(sign | 0x7fc0_0000 | (mant << 13))
+            }
+        } else {
+            let f_exp = ((exp - 15 + 127) as u32) << 23;
+            f32::from_bits(sign | f_exp | (mant << 13))
+        }
+    }
 
     fn coop_pipelines() -> Pipelines {
         let present = Some(vk::Pipeline::null());
@@ -864,6 +897,305 @@ mod tests {
             head_dual_f16: present,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn f32_to_f16_reference_and_rounding() {
+        let cases: &[(f32, u16)] = &[
+            (0.0, 0x0000),
+            (-0.0, 0x8000),
+            (1.0, 0x3c00),
+            (-1.0, 0xbc00),
+            (2.0, 0x4000),
+            (0.5, 0x3800),
+            (-0.5, 0xb800),
+            (1.5, 0x3e00),
+            (65504.0, 0x7bff),
+            (-65504.0, 0xfbff),
+            (65520.0, 0x7c00),
+            (-65520.0, 0xfc00),
+            (1.0e10, 0x7c00),
+            (-1.0e10, 0xfc00),
+            (f32::INFINITY, 0x7c00),
+            (f32::NEG_INFINITY, 0xfc00),
+            // Smallest normal (2^-14), largest subnormal, smallest subnormal (2^-24).
+            (2.0f32.powi(-14), 0x0400),
+            (1023.0 * 2.0f32.powi(-24), 0x03ff),
+            (2.0f32.powi(-24), 0x0001),
+            (-2.0f32.powi(-24), 0x8001),
+            // Underflow preserves sign.
+            (2.0f32.powi(-26), 0x0000),
+            (-2.0f32.powi(-26), 0x8000),
+        ];
+        for &(input, expected) in cases {
+            assert_eq!(
+                f32_to_f16(input),
+                expected,
+                "f32_to_f16({input:?}) expected 0x{expected:04x}"
+            );
+        }
+
+        // NaN maps to a quiet NaN (exp = 31, mant != 0).
+        let nan_bits = f32_to_f16(f32::NAN);
+        assert_eq!(nan_bits & 0x7c00, 0x7c00);
+        assert_ne!(nan_bits & 0x03ff, 0);
+
+        // Round-to-nearest-even (RNE) tie-breaking around 1.0 (ulp_f16 = 2^-10).
+        assert_eq!(f32_to_f16(1.0 + 2.0f32.powi(-11)), 0x3c00); // tie -> even (0)
+        assert_eq!(
+            f32_to_f16(1.0 + 2.0f32.powi(-10) + 2.0f32.powi(-11)),
+            0x3c02
+        ); // tie -> even (2)
+        assert_eq!(
+            f32_to_f16(1.0 + 2.0f32.powi(-11) + 2.0f32.powi(-23)),
+            0x3c01
+        ); // > half -> up
+
+        // Dense round-trip error check across typical neural-net weight/activation magnitudes.
+        for i in -2000..=2000 {
+            let v = (i as f32) * 0.013_7;
+            let rt = f16_to_f32(f32_to_f16(v));
+            let err = (rt - v).abs();
+            let tol = v.abs() * 2.0f32.powi(-11) + 2.0f32.powi(-24);
+            assert!(
+                err <= tol * 1.01,
+                "f16 round-trip error {err} > {tol} at v={v}"
+            );
+        }
+    }
+
+    /// Reference Winograd F(2x2, 3x3) input transform `V = B^T d B` matching
+    /// `shaders/glsl/wino_in_c128_f16.comp`.
+    fn wino_input_transform(d: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+        let mut t = [[0.0f32; 4]; 4];
+        for c in 0..4 {
+            t[0][c] = d[0][c] - d[2][c];
+            t[1][c] = d[1][c] + d[2][c];
+            t[2][c] = -d[1][c] + d[2][c];
+            t[3][c] = d[1][c] - d[3][c];
+        }
+        let mut v = [[0.0f32; 4]; 4];
+        for r in 0..4 {
+            v[r][0] = t[r][0] - t[r][2];
+            v[r][1] = t[r][1] + t[r][2];
+            v[r][2] = -t[r][1] + t[r][2];
+            v[r][3] = t[r][1] - t[r][3];
+        }
+        v
+    }
+
+    /// Reference Winograd F(2x2, 3x3) output transform `Y = A^T M A` matching
+    /// `shaders/glsl/wino_out_c128_f16.comp`.
+    fn wino_output_transform(m: [[f32; 4]; 4]) -> [[f32; 2]; 2] {
+        let mut t0 = [0.0f32; 4];
+        let mut t1 = [0.0f32; 4];
+        for c in 0..4 {
+            t0[c] = m[0][c] + m[1][c] + m[2][c];
+            t1[c] = m[1][c] - m[2][c] - m[3][c];
+        }
+        [
+            [t0[0] + t0[1] + t0[2], t0[1] - t0[2] - t0[3]],
+            [t1[0] + t1[1] + t1[2], t1[1] - t1[2] - t1[3]],
+        ]
+    }
+
+    #[test]
+    fn winograd_f2x2_3x3_reconstructs_direct_conv_on_9x9() {
+        let c_in = 4usize;
+        let c_out = 3usize;
+        let mut lcg = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_f32 = || {
+            lcg = lcg
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (((lcg >> 40) as f32) / ((1u32 << 24) as f32)) * 2.0 - 1.0
+        };
+
+        let mut input = vec![0.0f32; c_in * 81];
+        for x in &mut input {
+            *x = next_f32();
+        }
+        let mut kernel = vec![0.0f32; c_out * c_in * 9];
+        for w in &mut kernel {
+            *w = next_f32() * 0.5;
+        }
+
+        // Direct 3x3 convolution with pad=1 on 9x9 board.
+        let mut direct = vec![0.0f32; c_out * 81];
+        for oc in 0..c_out {
+            for y in 0..9i32 {
+                for x in 0..9i32 {
+                    let mut acc = 0.0f32;
+                    for ic in 0..c_in {
+                        for ky in 0..3i32 {
+                            let iy = y + ky - 1;
+                            if !(0..9).contains(&iy) {
+                                continue;
+                            }
+                            for kx in 0..3i32 {
+                                let ix = x + kx - 1;
+                                if !(0..9).contains(&ix) {
+                                    continue;
+                                }
+                                let a = input[ic * 81 + (iy * 9 + ix) as usize];
+                                let w = kernel[(oc * c_in + ic) * 9 + (ky * 3 + kx) as usize];
+                                acc += a * w;
+                            }
+                        }
+                    }
+                    direct[oc * 81 + (y * 9 + x) as usize] = acc;
+                }
+            }
+        }
+
+        // Winograd F(2x2, 3x3) over 5x5 tiles (exact fp32 and fp16-quantized U/V).
+        let mut wino_f32 = vec![0.0f32; c_out * 81];
+        let mut wino_f16 = vec![0.0f32; c_out * 81];
+        for ty in 0..5i32 {
+            for tx in 0..5i32 {
+                let y0 = ty * 2 - 1;
+                let x0 = tx * 2 - 1;
+                let mut vs = Vec::with_capacity(c_in);
+                for ic in 0..c_in {
+                    let mut d = [[0.0f32; 4]; 4];
+                    for r in 0..4i32 {
+                        let iy = y0 + r;
+                        for c in 0..4i32 {
+                            let ix = x0 + c;
+                            if (0..9).contains(&iy) && (0..9).contains(&ix) {
+                                d[r as usize][c as usize] = input[ic * 81 + (iy * 9 + ix) as usize];
+                            }
+                        }
+                    }
+                    vs.push(wino_input_transform(d));
+                }
+
+                for oc in 0..c_out {
+                    let mut m32 = [[0.0f32; 4]; 4];
+                    let mut m16 = [[0.0f32; 4]; 4];
+                    for (ic, v) in vs.iter().enumerate() {
+                        let mut g = [[0.0f32; 3]; 3];
+                        for ky in 0..3 {
+                            for kx in 0..3 {
+                                g[ky][kx] = kernel[(oc * c_in + ic) * 9 + ky * 3 + kx];
+                            }
+                        }
+                        let u = winograd_transform_filter_3x3(g);
+                        for r in 0..4 {
+                            for c in 0..4 {
+                                m32[r][c] += u[r][c] * v[r][c];
+                                let uq = f16_to_f32(f32_to_f16(u[r][c]));
+                                let vq = f16_to_f32(f32_to_f16(v[r][c]));
+                                m16[r][c] += uq * vq;
+                            }
+                        }
+                    }
+                    let y32 = wino_output_transform(m32);
+                    let y16 = wino_output_transform(m16);
+                    for dy in 0..2 {
+                        let oy = (ty * 2 + dy as i32) as usize;
+                        if oy >= 9 {
+                            continue;
+                        }
+                        for dx in 0..2 {
+                            let ox = (tx * 2 + dx as i32) as usize;
+                            if ox >= 9 {
+                                continue;
+                            }
+                            wino_f32[oc * 81 + oy * 9 + ox] = y32[dy][dx];
+                            wino_f16[oc * 81 + oy * 9 + ox] = y16[dy][dx];
+                        }
+                    }
+                }
+            }
+        }
+
+        let max_err_f32 = direct
+            .iter()
+            .zip(&wino_f32)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let max_err_f16 = direct
+            .iter()
+            .zip(&wino_f16)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err_f32 < 1e-5,
+            "fp32 Winograd reconstruction error {max_err_f32} >= 1e-5"
+        );
+        assert!(
+            max_err_f16 < 2e-2,
+            "fp16 Winograd reconstruction error {max_err_f16} >= 2e-2"
+        );
+    }
+
+    #[test]
+    fn dispatch_grid_geometry_and_overflow_guards() {
+        for &n in &[1u32, 8, 9, 16, 32, 64, 256] {
+            let total_m = n * 81;
+            let total_tiles = n * WINO_TILES_PER_BOARD as u32;
+
+            let (gx, gy, gz) = grid_pack(total_m);
+            assert_eq!((gy, gz), (1, 1));
+            assert!(gx * 256 >= total_m && (gx - 1) * 256 < total_m);
+
+            let (gx, gy, gz) = grid_conv_generic(total_m, 128).unwrap();
+            assert_eq!((gy, gz), (1, 1));
+            assert!(gx * 64 >= total_m * 128);
+
+            let (gx, gy, gz) = grid_splitk(total_m);
+            assert_eq!((gy, gz), (4, 1));
+            assert!(gx * SPLIT_TILE_M >= total_m);
+
+            let (gx, gy, gz) = grid_splitk_reduce(total_m).unwrap();
+            assert_eq!((gy, gz), (1, 1));
+            assert!(gx * 64 >= total_m * 32);
+
+            let (gx, gy, gz) = grid_wino_io(total_tiles);
+            assert_eq!((gy, gz), (1, 1));
+            assert!(gx * 2 >= total_tiles && (gx - 1) * 2 < total_tiles);
+
+            let (gx, gy, gz) = grid_wino_gemm(total_tiles);
+            assert_eq!((gy, gz), (2, 16));
+            assert!(gx * WINO_TILE_M >= total_tiles);
+
+            let (gx, gy, gz) = grid_conv_coop(total_m);
+            assert_eq!((gy, gz), (2, 1));
+            assert!(gx * COOP_TILE_M >= total_m);
+
+            let (gx, gy, gz) = grid_conv_fast(total_m, FAST_TILE_M_LARGE, FAST_TILE_N_LARGE);
+            assert_eq!((gy, gz), (2, 1));
+            assert!(gx * FAST_TILE_M_LARGE >= total_m);
+
+            let (gx, gy, gz) = grid_conv_fast(total_m, FAST_TILE_M_SMALL, FAST_TILE_N_SMALL);
+            assert_eq!((gy, gz), (4, 1));
+            assert!(gx * FAST_TILE_M_SMALL >= total_m);
+
+            let (gx, gy, gz) = grid_head_dual_f16(total_m);
+            assert_eq!((gy, gz), (1, 1));
+            assert!(gx * COOP_TILE_M >= total_m);
+
+            let (gx, gy, gz) = grid_head_c128(total_m);
+            assert_eq!((gy, gz), (1, 1));
+            assert!(gx * 16 >= total_m);
+
+            let (gx, gy, gz) = grid_head_generic(total_m).unwrap();
+            assert_eq!((gy, gz), (1, 1));
+            assert!(gx * 64 >= total_m * 8);
+        }
+
+        // Exact boundary checks at n=1 (total_m=81, total_tiles=25) and n=256 (20736, 6400).
+        assert_eq!(grid_wino_io(25), (13, 1, 1));
+        assert_eq!(grid_wino_gemm(25), (1, 2, 16));
+        assert_eq!(grid_wino_gemm(6400), (100, 2, 16));
+        assert_eq!(grid_conv_coop(81), (2, 2, 1));
+        assert_eq!(grid_conv_coop(20736), (324, 2, 1));
+
+        // Overflow guards.
+        assert!(grid_conv_generic(u32::MAX, 128).is_err());
+        assert!(grid_splitk_reduce(u32::MAX).is_err());
+        assert!(grid_head_generic(u32::MAX).is_err());
     }
 
     #[test]
@@ -908,5 +1240,138 @@ mod tests {
 
         pipelines.conv_in_f16 = None;
         assert_eq!(winograd_scratch_words(256, 128, &pipelines).unwrap(), 4);
+    }
+
+    /// Local GPU pass/fail parity check against `SimdNet` across both the
+    /// specialized `C=128` path (CoopMat / Winograd / Split-K / Dual Head) and
+    /// the generic non-128 fallback path (`C=16`). Run locally with:
+    /// `cargo test -p sba-core --features vulkan,simd --lib vulkan_matches_simd_parity -- --ignored --nocapture`
+    #[cfg(feature = "simd")]
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn vulkan_matches_simd_parity() {
+        use crate::cpu_simd::SimdNet;
+        use crate::weights::{ConvWeights, LinearWeights, ResBlockWeights};
+
+        fn synth_weights(channels: usize, blocks: usize, seed: u64) -> AzNetWeights {
+            let mut lcg = seed;
+            let mut fill = |len: usize, scale: f32| -> Vec<f32> {
+                (0..len)
+                    .map(|_| {
+                        lcg = lcg
+                            .wrapping_mul(6_364_136_223_846_793_005)
+                            .wrapping_add(1_442_695_040_888_963_407);
+                        let u = (((lcg >> 40) as f32) / ((1u32 << 24) as f32)) * 2.0 - 1.0;
+                        u * scale
+                    })
+                    .collect()
+            };
+            let make_conv =
+                |c_out: usize,
+                 c_in: usize,
+                 k: usize,
+                 fill: &mut dyn FnMut(usize, f32) -> Vec<f32>| {
+                    let s = 1.0 / ((c_in * k * k) as f32).sqrt();
+                    ConvWeights {
+                        weight: fill(c_out * c_in * k * k, s * 0.5),
+                        bias: fill(c_out, 0.05),
+                        out_channels: c_out,
+                        in_channels: c_in,
+                        kernel: k,
+                    }
+                };
+            let make_lin =
+                |out_f: usize, in_f: usize, fill: &mut dyn FnMut(usize, f32) -> Vec<f32>| {
+                    let s = 1.0 / (in_f as f32).sqrt();
+                    LinearWeights {
+                        weight: fill(out_f * in_f, s * 0.5),
+                        bias: fill(out_f, 0.05),
+                        out_features: out_f,
+                        in_features: in_f,
+                    }
+                };
+            let conv_in = make_conv(channels, 4, 3, &mut fill);
+            let res_blocks = (0..blocks)
+                .map(|_| ResBlockWeights {
+                    conv1: make_conv(channels, channels, 3, &mut fill),
+                    conv2: make_conv(channels, channels, 3, &mut fill),
+                })
+                .collect();
+            AzNetWeights {
+                channels,
+                blocks,
+                conv_in,
+                res_blocks,
+                pol_conv: make_conv(8, channels, 1, &mut fill),
+                pol_fc: make_lin(81, 8 * 81, &mut fill),
+                val_conv: make_conv(8, channels, 1, &mut fill),
+                val_fc1: make_lin(64, 8 * 81, &mut fill),
+                val_fc2: make_lin(1, 64, &mut fill),
+            }
+        }
+
+        for &(channels, blocks, batches) in &[
+            (128usize, 5usize, &[1usize, 8, 16, 64, 256][..]),
+            (16usize, 1usize, &[1usize, 9, 32][..]),
+        ] {
+            let weights = synth_weights(channels, blocks, 0x51a7_0001 ^ channels as u64);
+            let mut vk_net = VulkanNet::from_weights(&weights).expect("VulkanNet init");
+            let mut simd_net = SimdNet::from_weights(&weights).expect("SimdNet init");
+
+            for &n in batches {
+                let mut lcg = 0xdead_beef_0000_0000u64 ^ (n as u64);
+                let planes: Vec<[f32; 324]> = (0..n)
+                    .map(|_| {
+                        let mut p = [0.0f32; 324];
+                        for x in &mut p {
+                            lcg = lcg
+                                .wrapping_mul(6_364_136_223_846_793_005)
+                                .wrapping_add(1_442_695_040_888_963_407);
+                            *x = if (lcg >> 61) == 0 { 1.0 } else { 0.0 };
+                        }
+                        p
+                    })
+                    .collect();
+
+                let (vk_p, vk_v) = vk_net.forward_batch(&planes).expect("vulkan forward");
+                let (cpu_p, cpu_v) = simd_net.forward_batch(&planes).expect("simd forward");
+
+                let p_max = vk_p
+                    .iter()
+                    .zip(&cpu_p)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                let v_max = vk_v
+                    .iter()
+                    .zip(&cpu_v)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                let mut top1_matches = 0usize;
+                for i in 0..n {
+                    let argmax = |s: &[f32]| {
+                        s.iter()
+                            .enumerate()
+                            .max_by(|a, b| a.1.total_cmp(b.1))
+                            .map(|(idx, _)| idx)
+                            .unwrap()
+                    };
+                    if argmax(&vk_p[i * 81..(i + 1) * 81]) == argmax(&cpu_p[i * 81..(i + 1) * 81]) {
+                        top1_matches += 1;
+                    }
+                }
+                assert!(
+                    p_max < 5e-2,
+                    "C={channels} N={n}: policy_max_err={p_max:.3e} >= 5e-2"
+                );
+                assert!(
+                    v_max < 2e-2,
+                    "C={channels} N={n}: value_max_err={v_max:.3e} >= 2e-2"
+                );
+                assert_eq!(
+                    top1_matches, n,
+                    "C={channels} N={n}: top-1 parity {top1_matches}/{n}"
+                );
+            }
+        }
     }
 }

@@ -5,6 +5,25 @@
 
 use crate::weights::{AzNetWeights, ConvWeights};
 
+/// Winograd `F(2x2, 3x3)` filter transform `U = G * g * G^T`.
+pub(super) fn winograd_transform_filter_3x3(g: [[f32; 3]; 3]) -> [[f32; 4]; 4] {
+    let mut t = [[0.0f32; 3]; 4];
+    for j in 0..3 {
+        t[0][j] = g[0][j];
+        t[1][j] = 0.5 * (g[0][j] + g[1][j] + g[2][j]);
+        t[2][j] = 0.5 * (g[0][j] - g[1][j] + g[2][j]);
+        t[3][j] = g[2][j];
+    }
+    let mut u = [[0.0f32; 4]; 4];
+    for (i, row) in t.iter().enumerate() {
+        u[i][0] = row[0];
+        u[i][1] = 0.5 * (row[0] + row[1] + row[2]);
+        u[i][2] = 0.5 * (row[0] - row[1] + row[2]);
+        u[i][3] = row[2];
+    }
+    u
+}
+
 /// IEEE 754 binary32 -> binary16 with round-to-nearest-even (weights are
 /// rounded once at plan build; the shader rounds activations with the same
 /// mode).
@@ -330,23 +349,13 @@ impl PackedPlan {
                                     g[ky][kx] = src[((ky * 3 + kx) * 128 + ic) * 128 + oc];
                                 }
                             }
-                            let mut t = [[0.0f32; 3]; 4];
-                            for j in 0..3 {
-                                t[0][j] = g[0][j];
-                                t[1][j] = 0.5 * (g[0][j] + g[1][j] + g[2][j]);
-                                t[2][j] = 0.5 * (g[0][j] - g[1][j] + g[2][j]);
-                                t[3][j] = g[2][j];
-                            }
-                            for (i, row) in t.iter().enumerate() {
-                                let u0 = row[0];
-                                let u1 = 0.5 * (row[0] + row[1] + row[2]);
-                                let u2 = 0.5 * (row[0] - row[1] + row[2]);
-                                let u3 = row[2];
+                            let u = winograd_transform_filter_3x3(g);
+                            for (i, row) in u.iter().enumerate() {
                                 let base = (i * 4) * 128 * 128 + ic * 128 + oc;
-                                u16_buf[base] = f32_to_f16(u0);
-                                u16_buf[base + 128 * 128] = f32_to_f16(u1);
-                                u16_buf[base + 2 * 128 * 128] = f32_to_f16(u2);
-                                u16_buf[base + 3 * 128 * 128] = f32_to_f16(u3);
+                                u16_buf[base] = f32_to_f16(row[0]);
+                                u16_buf[base + 128 * 128] = f32_to_f16(row[1]);
+                                u16_buf[base + 2 * 128 * 128] = f32_to_f16(row[2]);
+                                u16_buf[base + 3 * 128 * 128] = f32_to_f16(row[3]);
                             }
                         }
                     }
