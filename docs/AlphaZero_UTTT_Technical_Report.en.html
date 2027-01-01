@@ -359,7 +359,7 @@ pub struct SbaState {
   <label class="codecap" for="cb-rs2"><span><span class="tag">src/az/rustbridge.py</span> lines 113–125 — SbaState mirror</span><span>ctypes ABI</span><span class="code-hint"></span></label>
   <pre><code class="language-python">class SbaState(ctypes.Structure):
     """Mirror of the Rust SbaState dump — field order IS the ABI
-    (rust cdylib src/sba-game/src/lib.rs #[repr(C)] SbaState)."""
+    (rust cdylib crates/sba-game/src/lib.rs #[repr(C)] SbaState)."""
 
     _fields_ = [
         ("px", ctypes.c_uint16 * 9),
