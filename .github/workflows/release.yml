@@ -236,12 +236,8 @@ jobs:
           cp docs/share/pdf/report_en.pdf "dist/SBA-${TAG}-report-en.pdf"
           cp docs/static/Vulkan_Technical_Report.html "dist/SBA-${TAG}-vulkan-report.html"
           cp docs/static/Vulkan_Technical_Report.zh-Hans.html "dist/SBA-${TAG}-vulkan-report-zh-Hans.html"
-          if [ -f docs/latex/main.pdf ]; then
-            cp docs/latex/main.pdf "dist/SBA-${TAG}-paper.pdf"
-          fi
-          if [ -f docs/latex/vulkan.pdf ]; then
-            cp docs/latex/vulkan.pdf "dist/SBA-${TAG}-vulkan-paper.pdf"
-          fi
+          # Academic LaTeX paper PDFs (docs/latex/main.pdf, vulkan.pdf) are
+          # intentionally withheld from release assets until arXiv DOIs are finalized.
 
       - uses: actions/upload-artifact@v7
         with:
