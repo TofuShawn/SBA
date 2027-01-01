@@ -25,6 +25,8 @@ const BN_MOMENTUM: f32 = 0.1;
 const SPV_CONV_FWD: &[u8] = include_bytes!("../../shaders/spv/train_conv_fwd.spv");
 const SPV_CONV_BWD_IN: &[u8] = include_bytes!("../../shaders/spv/train_conv_bwd_in.spv");
 const SPV_CONV_BWD_W: &[u8] = include_bytes!("../../shaders/spv/train_conv_bwd_w.spv");
+const SPV_CONV_BWD_W_REDUCE: &[u8] =
+    include_bytes!("../../shaders/spv/train_conv_bwd_w_reduce.spv");
 const SPV_BN_FWD: &[u8] = include_bytes!("../../shaders/spv/train_bn_fwd.spv");
 const SPV_BN_BWD: &[u8] = include_bytes!("../../shaders/spv/train_bn_bwd.spv");
 const SPV_LINEAR_FWD: &[u8] = include_bytes!("../../shaders/spv/train_linear_fwd.spv");
@@ -307,6 +309,7 @@ struct TrainPipelines {
     conv_fwd: vk::Pipeline,
     conv_bwd_in: vk::Pipeline,
     conv_bwd_w: vk::Pipeline,
+    conv_bwd_w_reduce: vk::Pipeline,
     bn_fwd: vk::Pipeline,
     bn_bwd: vk::Pipeline,
     linear_fwd: vk::Pipeline,
@@ -322,6 +325,7 @@ enum PipeKind {
     ConvFwd,
     ConvBwdIn,
     ConvBwdW,
+    ConvBwdWReduce,
     BnFwd,
     BnBwd,
     LinearFwd,
@@ -339,6 +343,8 @@ struct StepOp {
     push_bytes: usize,
     gx: u32,
     gy: u32,
+    gz: u32,
+    barrier_before: bool,
 }
 
 /// Pure Vulkan 1.1 FP32 NCHW GPU trainer for `AZNet`.
@@ -351,6 +357,9 @@ pub struct VulkanTrainer {
     cmd_pool: vk::CommandPool,
     cmd_buf: vk::CommandBuffer,
     fence: vk::Fence,
+    query_pool: Option<vk::QueryPool>,
+    timestamp_period: f32,
+    profile_enabled: bool,
     mem_props: vk::PhysicalDeviceMemoryProperties,
     device_name: String,
 
@@ -533,8 +542,22 @@ impl VulkanTrainer {
                 vk::AccessFlags::SHADER_READ,
             );
 
-            for (i, op) in self.ops.iter().enumerate() {
-                if i > 0 {
+            let mut dispatched_any = false;
+            let profile_qp = if self.profile_enabled {
+                self.query_pool
+            } else {
+                None
+            };
+            let mut active_ops: Vec<(PipeKind, u32)> = Vec::new();
+            if let Some(qp) = profile_qp {
+                self.device
+                    .cmd_reset_query_pool(self.cmd_buf, qp, 0, (self.ops.len() as u32) * 2);
+            }
+            for op in &self.ops {
+                if matches!(op.pipe, PipeKind::GradNorm) && cfg.max_grad_norm <= 0.0 {
+                    continue;
+                }
+                if dispatched_any && op.barrier_before {
                     cmd_mem_barrier(
                         &self.device,
                         self.cmd_buf,
@@ -542,6 +565,15 @@ impl VulkanTrainer {
                         vk::PipelineStageFlags::COMPUTE_SHADER,
                         vk::AccessFlags::SHADER_WRITE,
                         vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                    );
+                }
+                let qidx = (active_ops.len() as u32) * 2;
+                if let Some(qp) = profile_qp {
+                    self.device.cmd_write_timestamp(
+                        self.cmd_buf,
+                        vk::PipelineStageFlags::TOP_OF_PIPE,
+                        qp,
+                        qidx,
                     );
                 }
                 let pipe = self.pipes.get(op.pipe);
@@ -564,7 +596,17 @@ impl VulkanTrainer {
                     0,
                     bytes,
                 );
-                self.device.cmd_dispatch(self.cmd_buf, op.gx, op.gy, 1);
+                self.device.cmd_dispatch(self.cmd_buf, op.gx, op.gy, op.gz);
+                if let Some(qp) = profile_qp {
+                    self.device.cmd_write_timestamp(
+                        self.cmd_buf,
+                        vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                        qp,
+                        qidx + 1,
+                    );
+                    active_ops.push((op.pipe, qidx));
+                }
+                dispatched_any = true;
             }
 
             cmd_mem_barrier(
@@ -604,6 +646,38 @@ impl VulkanTrainer {
                 .map_err(|e| format!("vkWaitForFences failed: {e:?}"))?;
 
             // 4. Read back per-sample policy & value losses.
+            if let Some(qp) = profile_qp {
+                if self.step == 5 || self.step == 20 {
+                    let count = active_ops.len() * 2;
+                    let mut ts = vec![0u64; count];
+                    if self
+                        .device
+                        .get_query_pool_results(
+                            qp,
+                            0,
+                            &mut ts,
+                            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                        )
+                        .is_ok()
+                    {
+                        let mut by_kind = [0.0f64; 12];
+                        let scale_ms = (self.timestamp_period as f64) * 1e-6;
+                        for &(kind, qi) in &active_ops {
+                            let dt = ts[(qi + 1) as usize].saturating_sub(ts[qi as usize]);
+                            by_kind[kind as usize] += (dt as f64) * scale_ms;
+                        }
+                        let total_ms = ts[count - 1].saturating_sub(ts[0]) as f64 * scale_ms;
+                        eprintln!(
+                            "[vk-train-prof step={} N={}] total={:.2}ms | conv_fwd={:.2} conv_bwd_in={:.2} conv_bwd_w={:.2} bwd_red={:.2} | bn_fwd={:.2} bn_bwd={:.2} | lin_fwd={:.2} lin_bwd_in={:.2} lin_bwd_w={:.2} | loss={:.2} norm={:.2} adamw={:.2}",
+                            self.step, n, total_ms,
+                            by_kind[0], by_kind[1], by_kind[2], by_kind[3],
+                            by_kind[4], by_kind[5],
+                            by_kind[6], by_kind[7], by_kind[8],
+                            by_kind[9], by_kind[10], by_kind[11]
+                        );
+                    }
+                }
+            }
             let loss_slice =
                 std::slice::from_raw_parts(self.staging_loss.map_ptr as *const f32, 2 * n);
             let sum_p: f64 = loss_slice[..n].iter().map(|&v| v as f64).sum();
@@ -654,6 +728,11 @@ impl VulkanTrainer {
             .map_err(|e| format!("vkCreateInstance failed: {e:?}"))?;
 
         let (phys, queue_family, device_name) = pick_compute_device(&instance)?;
+        let phys_props = instance.get_physical_device_properties(phys);
+        let timestamp_period = phys_props.limits.timestamp_period;
+        let profile_enabled = std::env::var("SBA_VK_TRAIN_PROFILE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         let mem_props = instance.get_physical_device_memory_properties(phys);
         let priority = 1.0f32;
         let q_info = vk::DeviceQueueCreateInfo {
@@ -833,8 +912,18 @@ impl VulkanTrainer {
         let d_trunk_b = alloc_work(trunk_elems)?;
         let d_trunk_c = alloc_work(trunk_elems)?;
 
-        // Total ops: forward (9 + 4B) + loss (1) + backward (14 + 6B) + optim (2) = 26 + 10B.
-        let max_sets = (26 + 10 * b_cnt) as u32;
+        let split_m: u32 = if n >= 32 { 16 } else { 1 };
+        let max_conv_w_plus_b = (c * c * 9 + c).max(4 * c * 9 + c).max(8 * c + 8);
+        let partial_dw = alloc_work((split_m as usize) * max_conv_w_plus_b)?;
+        let bwd_w_dst = if split_m > 1 {
+            &work_bufs[partial_dw]
+        } else {
+            &grads_buf
+        };
+
+        // Total ops: forward (9 + 4B) + loss (1) + backward (14 + 6B) + bwd_w_reduce (3 + 2B if split_m>1) + optim (2)
+        let extra_red = if split_m > 1 { 3 + 2 * b_cnt } else { 0 };
+        let max_sets = (26 + 10 * b_cnt + extra_red) as u32;
         let pool_sizes = [vk::DescriptorPoolSize {
             ty: vk::DescriptorType::STORAGE_BUFFER,
             descriptor_count: max_sets * TRAIN_DESC_BINDINGS,
@@ -875,6 +964,18 @@ impl VulkanTrainer {
                 let mut push = [0u32; 16];
                 push[..push_slice.len()].copy_from_slice(push_slice);
                 let idx = ops.len();
+                // BwdIn immediately following its paired BwdW reads the same inputs and
+                // writes disjoint buffers (grads_buf vs activation grad), so it can overlap.
+                let barrier_before = match ops.last().map(|o| o.pipe) {
+                    Some(PipeKind::ConvBwdIn) if matches!(pipe, PipeKind::ConvBwdW) => false,
+                    Some(PipeKind::LinearBwdW) if matches!(pipe, PipeKind::LinearBwdIn) => false,
+                    _ => true,
+                };
+                let gz = if matches!(pipe, PipeKind::ConvBwdW) && push_slice.len() >= 7 {
+                    push_slice[6].max(1)
+                } else {
+                    1
+                };
                 ops.push(StepOp {
                     pipe,
                     desc_set: set,
@@ -882,13 +983,15 @@ impl VulkanTrainer {
                     push_bytes: push_slice.len() * 4,
                     gx,
                     gy,
+                    gz,
+                    barrier_before,
                 });
                 idx
             };
 
-        let m_tiles = ((n * 81) as u32).div_ceil(16);
-        let c_tiles = (c as u32).div_ceil(16);
-        let h_tiles = 8u32.div_ceil(16);
+        let m_tiles = ((n * 81) as u32).div_ceil(64);
+        let c_tiles = (c as u32).div_ceil(64);
+        let h_tiles = 8u32.div_ceil(64);
 
         // ==================== FORWARD ====================
         // conv_in: x_in -> conv_in_pre
@@ -1238,21 +1341,7 @@ impl VulkanTrainer {
             8,
             1,
         );
-        // val_conv bwd_w & bwd_in -> writes d_trunk_a (accumulate = 0)
-        push_op(
-            PipeKind::ConvBwdW,
-            &[&work_bufs[trunk[b_cnt]], &work_bufs[d_head_pre], &grads_buf],
-            &[
-                n as u32,
-                c as u32,
-                8,
-                1,
-                layout.val_conv.w_off,
-                layout.val_conv.b_off,
-            ],
-            (c as u32).div_ceil(16),
-            8u32.div_ceil(16),
-        );
+        // val_conv bwd_in & bwd_w -> writes d_trunk_a (accumulate = 0)
         push_op(
             PipeKind::ConvBwdIn,
             &[&work_bufs[d_head_pre], &params_buf, &work_bufs[d_trunk_a]],
@@ -1260,6 +1349,36 @@ impl VulkanTrainer {
             m_tiles,
             c_tiles,
         );
+        push_op(
+            PipeKind::ConvBwdW,
+            &[&work_bufs[trunk[b_cnt]], &work_bufs[d_head_pre], bwd_w_dst],
+            &[
+                n as u32,
+                c as u32,
+                8,
+                1,
+                layout.val_conv.w_off,
+                layout.val_conv.b_off,
+                split_m,
+            ],
+            (c as u32).div_ceil(64),
+            8u32.div_ceil(64),
+        );
+        if split_m > 1 {
+            push_op(
+                PipeKind::ConvBwdWReduce,
+                &[&work_bufs[partial_dw], &grads_buf],
+                &[
+                    (8 * c) as u32,
+                    8,
+                    layout.val_conv.w_off,
+                    layout.val_conv.b_off,
+                    split_m,
+                ],
+                ((8 * c + 8) as u32).div_ceil(256),
+                1,
+            );
+        }
 
         // pol_fc bwd_w & bwd_in
         push_op(
@@ -1305,21 +1424,7 @@ impl VulkanTrainer {
             8,
             1,
         );
-        // pol_conv bwd_w & bwd_in -> accumulates into d_trunk_a (accumulate = 1)
-        push_op(
-            PipeKind::ConvBwdW,
-            &[&work_bufs[trunk[b_cnt]], &work_bufs[d_head_pre], &grads_buf],
-            &[
-                n as u32,
-                c as u32,
-                8,
-                1,
-                layout.pol_conv.w_off,
-                layout.pol_conv.b_off,
-            ],
-            (c as u32).div_ceil(16),
-            8u32.div_ceil(16),
-        );
+        // pol_conv bwd_in & bwd_w -> accumulates into d_trunk_a (accumulate = 1)
         push_op(
             PipeKind::ConvBwdIn,
             &[&work_bufs[d_head_pre], &params_buf, &work_bufs[d_trunk_a]],
@@ -1327,6 +1432,36 @@ impl VulkanTrainer {
             m_tiles,
             c_tiles,
         );
+        push_op(
+            PipeKind::ConvBwdW,
+            &[&work_bufs[trunk[b_cnt]], &work_bufs[d_head_pre], bwd_w_dst],
+            &[
+                n as u32,
+                c as u32,
+                8,
+                1,
+                layout.pol_conv.w_off,
+                layout.pol_conv.b_off,
+                split_m,
+            ],
+            (c as u32).div_ceil(64),
+            8u32.div_ceil(64),
+        );
+        if split_m > 1 {
+            push_op(
+                PipeKind::ConvBwdWReduce,
+                &[&work_bufs[partial_dw], &grads_buf],
+                &[
+                    (8 * c) as u32,
+                    8,
+                    layout.pol_conv.w_off,
+                    layout.pol_conv.b_off,
+                    split_m,
+                ],
+                ((8 * c + 8) as u32).div_ceil(256),
+                1,
+            );
+        }
 
         // ==================== BACKWARD: RESBLOCKS ====================
         for i in (0..b_cnt).rev() {
@@ -1355,21 +1490,7 @@ impl VulkanTrainer {
                 c as u32,
                 1,
             );
-            // conv2 bwd_w & bwd_in (d_trunk_b -> d_trunk_c)
-            push_op(
-                PipeKind::ConvBwdW,
-                &[&work_bufs[blk_c1_out[i]], &work_bufs[d_trunk_b], &grads_buf],
-                &[
-                    n as u32,
-                    c as u32,
-                    c as u32,
-                    3,
-                    bo.conv2.w_off,
-                    bo.conv2.b_off,
-                ],
-                ((c * 9) as u32).div_ceil(16),
-                (c as u32).div_ceil(16),
-            );
+            // conv2 bwd_in & bwd_w (d_trunk_b -> d_trunk_c)
             push_op(
                 PipeKind::ConvBwdIn,
                 &[&work_bufs[d_trunk_b], &params_buf, &work_bufs[d_trunk_c]],
@@ -1377,6 +1498,36 @@ impl VulkanTrainer {
                 m_tiles,
                 c_tiles,
             );
+            push_op(
+                PipeKind::ConvBwdW,
+                &[&work_bufs[blk_c1_out[i]], &work_bufs[d_trunk_b], bwd_w_dst],
+                &[
+                    n as u32,
+                    c as u32,
+                    c as u32,
+                    3,
+                    bo.conv2.w_off,
+                    bo.conv2.b_off,
+                    split_m,
+                ],
+                ((c * 9) as u32).div_ceil(64),
+                (c as u32).div_ceil(64),
+            );
+            if split_m > 1 {
+                push_op(
+                    PipeKind::ConvBwdWReduce,
+                    &[&work_bufs[partial_dw], &grads_buf],
+                    &[
+                        (c * c * 9) as u32,
+                        c as u32,
+                        bo.conv2.w_off,
+                        bo.conv2.b_off,
+                        split_m,
+                    ],
+                    ((c * c * 9 + c) as u32).div_ceil(256),
+                    1,
+                );
+            }
             // bn1 bwd (d_trunk_c -> d_trunk_b)
             push_op(
                 PipeKind::BnBwd,
@@ -1401,21 +1552,7 @@ impl VulkanTrainer {
                 c as u32,
                 1,
             );
-            // conv1 bwd_w & bwd_in (accumulates into d_trunk_a which holds skip grad)
-            push_op(
-                PipeKind::ConvBwdW,
-                &[&work_bufs[trunk[i]], &work_bufs[d_trunk_b], &grads_buf],
-                &[
-                    n as u32,
-                    c as u32,
-                    c as u32,
-                    3,
-                    bo.conv1.w_off,
-                    bo.conv1.b_off,
-                ],
-                ((c * 9) as u32).div_ceil(16),
-                (c as u32).div_ceil(16),
-            );
+            // conv1 bwd_in & bwd_w (accumulates into d_trunk_a which holds skip grad)
             push_op(
                 PipeKind::ConvBwdIn,
                 &[&work_bufs[d_trunk_b], &params_buf, &work_bufs[d_trunk_a]],
@@ -1423,6 +1560,36 @@ impl VulkanTrainer {
                 m_tiles,
                 c_tiles,
             );
+            push_op(
+                PipeKind::ConvBwdW,
+                &[&work_bufs[trunk[i]], &work_bufs[d_trunk_b], bwd_w_dst],
+                &[
+                    n as u32,
+                    c as u32,
+                    c as u32,
+                    3,
+                    bo.conv1.w_off,
+                    bo.conv1.b_off,
+                    split_m,
+                ],
+                ((c * 9) as u32).div_ceil(64),
+                (c as u32).div_ceil(64),
+            );
+            if split_m > 1 {
+                push_op(
+                    PipeKind::ConvBwdWReduce,
+                    &[&work_bufs[partial_dw], &grads_buf],
+                    &[
+                        (c * c * 9) as u32,
+                        c as u32,
+                        bo.conv1.w_off,
+                        bo.conv1.b_off,
+                        split_m,
+                    ],
+                    ((c * c * 9 + c) as u32).div_ceil(256),
+                    1,
+                );
+            }
         }
 
         // ==================== BACKWARD: INPUT STEM ====================
@@ -1451,7 +1618,7 @@ impl VulkanTrainer {
         );
         push_op(
             PipeKind::ConvBwdW,
-            &[&x_in, &work_bufs[d_trunk_b], &grads_buf],
+            &[&x_in, &work_bufs[d_trunk_b], bwd_w_dst],
             &[
                 n as u32,
                 4,
@@ -1459,10 +1626,26 @@ impl VulkanTrainer {
                 3,
                 layout.conv_in.w_off,
                 layout.conv_in.b_off,
+                split_m,
             ],
-            (4u32 * 9).div_ceil(16),
-            (c as u32).div_ceil(16),
+            (4u32 * 9).div_ceil(64),
+            (c as u32).div_ceil(64),
         );
+        if split_m > 1 {
+            push_op(
+                PipeKind::ConvBwdWReduce,
+                &[&work_bufs[partial_dw], &grads_buf],
+                &[
+                    (c * 4 * 9) as u32,
+                    c as u32,
+                    layout.conv_in.w_off,
+                    layout.conv_in.b_off,
+                    split_m,
+                ],
+                ((c * 4 * 9 + c) as u32).div_ceil(256),
+                1,
+            );
+        }
 
         // ==================== GRAD NORM + ADAMW ====================
         push_op(
@@ -1493,6 +1676,21 @@ impl VulkanTrainer {
 
         debug_assert_eq!(next_set, max_sets as usize);
 
+        let query_pool = if profile_enabled {
+            device
+                .create_query_pool(
+                    &vk::QueryPoolCreateInfo {
+                        query_type: vk::QueryType::TIMESTAMP,
+                        query_count: (ops.len() as u32) * 2,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .ok()
+        } else {
+            None
+        };
+
         Ok(Self {
             _entry: entry,
             instance,
@@ -1502,6 +1700,9 @@ impl VulkanTrainer {
             cmd_pool,
             cmd_buf,
             fence,
+            query_pool,
+            timestamp_period,
+            profile_enabled,
             mem_props,
             device_name,
             layout,
@@ -1564,6 +1765,9 @@ impl Drop for VulkanTrainer {
             }
             self.device.destroy_descriptor_pool(self.desc_pool, None);
             self.pipes.destroy(&self.device);
+            if let Some(qp) = self.query_pool {
+                self.device.destroy_query_pool(qp, None);
+            }
             self.device.destroy_fence(self.fence, None);
             self.device.destroy_command_pool(self.cmd_pool, None);
             self.device.destroy_device(None);
@@ -1578,6 +1782,7 @@ impl TrainPipelines {
             PipeKind::ConvFwd => self.conv_fwd,
             PipeKind::ConvBwdIn => self.conv_bwd_in,
             PipeKind::ConvBwdW => self.conv_bwd_w,
+            PipeKind::ConvBwdWReduce => self.conv_bwd_w_reduce,
             PipeKind::BnFwd => self.bn_fwd,
             PipeKind::BnBwd => self.bn_bwd,
             PipeKind::LinearFwd => self.linear_fwd,
@@ -1594,6 +1799,7 @@ impl TrainPipelines {
             self.conv_fwd,
             self.conv_bwd_in,
             self.conv_bwd_w,
+            self.conv_bwd_w_reduce,
             self.bn_fwd,
             self.bn_bwd,
             self.linear_fwd,
@@ -1662,6 +1868,7 @@ unsafe fn build_train_pipelines(device: &ash::Device) -> Result<TrainPipelines, 
         conv_fwd: mk(SPV_CONV_FWD)?,
         conv_bwd_in: mk(SPV_CONV_BWD_IN)?,
         conv_bwd_w: mk(SPV_CONV_BWD_W)?,
+        conv_bwd_w_reduce: mk(SPV_CONV_BWD_W_REDUCE)?,
         bn_fwd: mk(SPV_BN_FWD)?,
         bn_bwd: mk(SPV_BN_BWD)?,
         linear_fwd: mk(SPV_LINEAR_FWD)?,

@@ -2,16 +2,18 @@
 // Copyright (c) 2026 TofuShawn
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// NCHW FP32 Conv2d backward w.r.t. weight W and bias B using 16x16 LDS-tiled GEMM:
-//   dW[Cout, Cin*K*K] = dY[Cout, N*81] * im2col(X)[N*81, Cin*K*K]
-//   dB[Cout]          = sum_{m=0..N*81-1} dY[Cout, m]  (accumulated in gx == 0, lx == 0)
-// Dispatch: gx = ceil(Cin * K * K / 16), gy = ceil(Cout / 16), gz = 1.
+// NCHW FP32 Conv2d backward w.r.t. weight W and bias B using 64x64 LDS tiling
+// with 4x4 register blocking (local_size 16x16 = 256 threads), 100% coalesced
+// spatial loads along M, and Split-M across gz:
+//   dW[Cout, Cin*K*K] = sum_z (dY_z[Cout, M_z] * im2col(X_z)[M_z, Cin*K*K])
+//   dB[Cout]          = sum_z sum_{m in M_z} dY[Cout, m]
+// Dispatch: gx = ceil(Cin * K * K / 64), gy = ceil(Cout / 64), gz = split_m.
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) readonly buffer XBuf { float x[]; };
 layout(set = 0, binding = 1) readonly buffer DYBuf { float dy[]; };
-layout(set = 0, binding = 2) buffer GradsBuf { float grads[]; };
+layout(set = 0, binding = 2) writeonly buffer OutBuf { float out_buf[]; };
 
 layout(push_constant) uniform Push {
     uint N;
@@ -20,76 +22,143 @@ layout(push_constant) uniform Push {
     uint K;
     uint dw_off;
     uint db_off;
+    uint split_m;
 } pc;
 
-shared float As[16][16];
-shared float Bs[16][16];
+shared float As[64][17];
+shared float Bs[16][65];
 
 void main() {
     uint lx = gl_LocalInvocationID.x;
     uint ly = gl_LocalInvocationID.y;
-    uint col = gl_WorkGroupID.x * 16u + lx; // in [0, Cin * K * K)
-    uint row = gl_WorkGroupID.y * 16u + ly; // in [0, Cout)
+    uint tid = ly * 16u + lx; // 0..255
+
+    uint col_base = gl_WorkGroupID.x * 64u;
+    uint row_base = gl_WorkGroupID.y * 64u;
+    uint gz = gl_WorkGroupID.z;
 
     uint M = pc.N * 81u;
     uint k2 = pc.K * pc.K;
     uint K_dim = pc.Cin * k2;
     int pad = int(pc.K >> 1u);
 
-    uint ic = col / k2;
-    uint rem = col - ic * k2;
-    int ky = int(rem / pc.K);
-    int kx = int(rem - uint(ky) * pc.K);
+    uint splits = max(pc.split_m, 1u);
+    uint chunk = (((M + splits - 1u) / splits) + 15u) & ~15u;
+    uint m_start = gz * chunk;
+    uint m_end = min(m_start + chunk, M);
+
+    // 256 threads load As (64x16 = 1024 -> 4 loads/thread) and Bs (16x64 = 1024 -> 4 loads/thread).
+    // Both coalesce along m_local = tid & 15 (16 consecutive pixels), lane_grp = tid >> 4 (0..15, stride +16).
+    uint m_local = tid & 15u;
+    uint lane_grp = tid >> 4u;
+
+    uint b_ic[4];
+    int b_ky[4];
+    int b_kx[4];
+    bool b_ok[4];
+    for (uint t = 0u; t < 4u; ++t) {
+        uint c_local = lane_grp + t * 16u;
+        uint col = col_base + c_local;
+        b_ok[t] = (col < K_dim);
+        uint ic = col / k2;
+        uint rem = col - ic * k2;
+        int ky = int(rem / pc.K);
+        int kx = int(rem - uint(ky) * pc.K);
+        b_ic[t] = ic;
+        b_ky[t] = ky;
+        b_kx[t] = kx;
+    }
 
     bool do_bias = (gl_WorkGroupID.x == 0u && lx == 0u);
-    float acc_w = 0.0;
-    float acc_b = 0.0;
-
-    for (uint m0 = 0u; m0 < M; m0 += 16u) {
-        // Load A tile: dY[row, m0 + lx]
-        uint ma = m0 + lx;
-        float aval = 0.0;
-        if (row < pc.Cout && ma < M) {
-            uint n = ma / 81u;
-            uint pos = ma - n * 81u;
-            aval = dy[(n * pc.Cout + row) * 81u + pos];
+    float acc_w[4][4];
+    float acc_b[4];
+    for (uint r = 0u; r < 4u; ++r) {
+        acc_b[r] = 0.0;
+        for (uint c = 0u; c < 4u; ++c) {
+            acc_w[r][c] = 0.0;
         }
-        As[ly][lx] = aval;
+    }
 
-        // Load B tile: im2col(X)[m0 + ly, col]
-        uint mb = m0 + ly;
-        float bval = 0.0;
-        if (col < K_dim && mb < M) {
-            uint n = mb / 81u;
-            uint pos = mb - n * 81u;
-            int oy = int(pos / 9u);
-            int ox = int(pos - uint(oy) * 9u);
-            int iy = oy + ky - pad;
-            int ix = ox + kx - pad;
-            if (iy >= 0 && iy < 9 && ix >= 0 && ix < 9) {
-                bval = x[(n * pc.Cin + ic) * 81u + uint(iy * 9 + ix)];
+    for (uint m0 = m_start; m0 < m_end; m0 += 16u) {
+        uint m = m0 + m_local;
+        bool m_ok = (m < m_end);
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        int oy = int(pos / 9u);
+        int ox = int(pos - uint(oy) * 9u);
+        uint dy_base = n * pc.Cout;
+        uint x_base = n * pc.Cin;
+
+        for (uint t = 0u; t < 4u; ++t) {
+            uint r_local = lane_grp + t * 16u;
+            uint row = row_base + r_local;
+            float aval = 0.0;
+            if (m_ok && row < pc.Cout) {
+                aval = dy[(dy_base + row) * 81u + pos];
             }
+            As[r_local][m_local] = aval;
         }
-        Bs[ly][lx] = bval;
+
+        for (uint t = 0u; t < 4u; ++t) {
+            uint c_local = lane_grp + t * 16u;
+            float bval = 0.0;
+            if (m_ok && b_ok[t]) {
+                int iy = oy + b_ky[t] - pad;
+                int ix = ox + b_kx[t] - pad;
+                if (iy >= 0 && iy < 9 && ix >= 0 && ix < 9) {
+                    bval = x[(x_base + b_ic[t]) * 81u + uint(iy * 9 + ix)];
+                }
+            }
+            Bs[m_local][c_local] = bval;
+        }
 
         barrier();
 
-        for (uint i = 0u; i < 16u; ++i) {
-            acc_w = fma(As[ly][i], Bs[i][lx], acc_w);
+        uint r_off = ly * 4u;
+        uint c_off = lx * 4u;
+        for (uint k = 0u; k < 16u; ++k) {
+            float ar[4];
+            float br[4];
+            ar[0] = As[r_off + 0u][k];
+            ar[1] = As[r_off + 1u][k];
+            ar[2] = As[r_off + 2u][k];
+            ar[3] = As[r_off + 3u][k];
+            br[0] = Bs[k][c_off + 0u];
+            br[1] = Bs[k][c_off + 1u];
+            br[2] = Bs[k][c_off + 2u];
+            br[3] = Bs[k][c_off + 3u];
+            for (uint r = 0u; r < 4u; ++r) {
+                acc_w[r][0] = fma(ar[r], br[0], acc_w[r][0]);
+                acc_w[r][1] = fma(ar[r], br[1], acc_w[r][1]);
+                acc_w[r][2] = fma(ar[r], br[2], acc_w[r][2]);
+                acc_w[r][3] = fma(ar[r], br[3], acc_w[r][3]);
+            }
+            if (do_bias) {
+                acc_b[0] += ar[0];
+                acc_b[1] += ar[1];
+                acc_b[2] += ar[2];
+                acc_b[3] += ar[3];
+            }
+        }
+
+        barrier();
+    }
+
+    uint w_size = pc.Cout * K_dim;
+    uint w_base = (splits > 1u) ? (gz * w_size) : pc.dw_off;
+    uint b_base = (splits > 1u) ? (splits * w_size + gz * pc.Cout) : pc.db_off;
+
+    for (uint r = 0u; r < 4u; ++r) {
+        uint row = row_base + ly * 4u + r;
+        if (row >= pc.Cout) continue;
+        for (uint c = 0u; c < 4u; ++c) {
+            uint col = col_base + lx * 4u + c;
+            if (col < K_dim) {
+                out_buf[w_base + row * K_dim + col] = acc_w[r][c];
+            }
         }
         if (do_bias) {
-            for (uint i = 0u; i < 16u; ++i) {
-                acc_b += As[ly][i];
-            }
+            out_buf[b_base + row] = acc_b[r];
         }
-
-        barrier();
-    }
-
-    if (row < pc.Cout && col < K_dim) {
-        grads[pc.dw_off + row * K_dim + col] = acc_w;
-    }
-    if (do_bias && row < pc.Cout) {
-        grads[pc.db_off + row] = acc_b;
     }
 }
