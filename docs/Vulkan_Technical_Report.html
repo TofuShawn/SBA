@@ -1012,8 +1012,12 @@ footer {
     </table>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 2348–2366 行 — fast_variant_for_path：依 autotune 路徑與 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
-  <pre><code>    <span class="code-kw">fn</span> fast_variant_for_path(&amp;<span class="code-kw">self</span>, path: <span class="code-ty">TowerPath</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan/autotune.rs</span> 第 193–215 行 — fast_variant_for_path：依 autotune 路徑與 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <pre><code>    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) <span class="code-kw">fn</span> fast_variant_for_path(
+        &amp;<span class="code-kw">self</span>,
+        path: <span class="code-ty">TowerPath</span>,
+        n: <span class="code-ty">usize</span>,
+    ) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
         <span class="code-kw">let</span> prefer_small = <span class="code-kw">match</span> path {
             <span class="code-ty">TowerPath</span>::<span class="code-ty">FastSmall</span> =&gt; <span class="code-kw">true</span>,
             <span class="code-ty">TowerPath</span>::<span class="code-ty">FastLarge</span> =&gt; <span class="code-kw">false</span>,
@@ -1060,25 +1064,25 @@ footer {
     </div>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 551–566 行 — RuntimeState：將 direct_io 拆分為非對稱 direct_in / direct_out</span><span>ReBAR 修正</span></div>
-  <pre><code><span class="code-kw">struct</span> <span class="code-ty">RuntimeState</span> {
-    capacity: <span class="code-ty">usize</span>,
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan/memory.rs</span> 第 66–81 行 — RuntimeState：將 direct_io 拆分為非對稱 direct_in / direct_out</span><span>ReBAR 修正</span></div>
+  <pre><code><span class="code-kw">pub</span>(<span class="code-kw">super</span>) <span class="code-kw">struct</span> <span class="code-ty">RuntimeState</span> {
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) capacity: <span class="code-ty">usize</span>,
     <span class="code-cm">/// True when `bufs.input` lives in ReBAR / unified</span>
     <span class="code-cm">/// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory (fast CPU sequential</span>
     <span class="code-cm">/// writes, zero input staging copy).</span>
-    direct_in: <span class="code-ty">bool</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) direct_in: <span class="code-ty">bool</span>,
     <span class="code-cm">/// True ONLY when `bufs.out` lives in host-cached unified memory</span>
     <span class="code-cm">/// (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT | HOST_CACHED`). Never set</span>
     <span class="code-cm">/// on discrete GPU write-combined PCIe BAR memory, where CPU reads stall.</span>
-    direct_out: <span class="code-ty">bool</span>,
-    bufs: <span class="code-ty">RuntimeBuffers</span>,
-    staging_in: <span class="code-ty">GpuBuffer</span>,
-    staging_out: <span class="code-ty">GpuBuffer</span>,
-    desc_pool: vk::<span class="code-ty">DescriptorPool</span>,
-    desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) direct_out: <span class="code-ty">bool</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) bufs: <span class="code-ty">RuntimeBuffers</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) staging_in: <span class="code-ty">GpuBuffer</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) staging_out: <span class="code-ty">GpuBuffer</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) desc_pool: vk::<span class="code-ty">DescriptorPool</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
 }</code></pre>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1383–1400、1521–1541 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan/dispatch.rs</span> 第 191–208、329–349 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
   <pre><code>        unsafe {
             let rt = if slot == 0 {
                 &amp;self.runtime
