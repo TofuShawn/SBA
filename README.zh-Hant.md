@@ -67,15 +67,8 @@ AlphaZero 推論引擎**（`VK_KHR_cooperative_matrix`，跨 AMD `wave64` 與 NV
 ```bash
 pip install -r requirements.txt
 python src/tools/build.py                         # 編譯 sba_engine、sba_game、sba_tui
-cargo build --release -p sba-core --bin sba_debug # 純 Vulkan AlphaZero worker
-# 無 GPU 主機請改加 `--no-default-features --features cpu`
-```
-
-選用訓練／評估套件（僅 `--train-az`／`--eval-az` 需要）：
-
-```bash
-pip install -r requirements-train.txt
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+cargo build --release -p sba-core --bin sba_debug --bin sba_train # 純 Vulkan AlphaZero 推論與訓練執行檔
+# 無 GPU 主機（僅推論）請改加 `--no-default-features --features simd`
 ```
 
 ### 啟動與指令
@@ -94,8 +87,8 @@ cargo run --release -p sba-tui # 直接從原始碼啟動（零 Python）
 python sba.py                  # PySide6 桌面版（預設）
 python sba.py --tui            # 原生 Rust TUI（bin/sba_tui[.exe]）
 python sba.py --bench          # 附 Rich 即時進度條的 CLI 引擎對戰測試
-python sba.py --train-az --games 400 --sims 80
-python sba.py --eval-az  --games 30  --sims 200
+python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 30 --iters 200
+python sba.py --train-az --selfplay-games 400 --sims 200 --out models/az_ultimate.safetensors
 python sba.py --self-test      # 無頭 pytest 測試套件
 ```
 
@@ -109,7 +102,7 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 | --- | --- |
 | [`docs/architecture.md`](docs/architecture.md) | 分層架構地圖、1→5 閱讀路線、Crate 邊界與終極井字棋規則 |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | Vulkan CoopMat（7900 XTX & L4）、C11 MCTS、Rust 狀態層與全引擎勝率基準 |
-| [`docs/cli.md`](docs/cli.md) | 完整 CLI 旗標、`--bench` / `--train-az` / `--eval-az`、Rust TUI 操作與 `config.toml` |
+| [`docs/cli.md`](docs/cli.md) | 完整 CLI 旗標、`--bench` / `--train-az`、Rust TUI 操作與 `config.toml` |
 | [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html) | 原生 Vulkan 計算後端與 Cooperative Matrix 深度技術報告 |
 | [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html) | AlphaZero 終極井字棋訓練配方、消融實驗與同預算評估 |
 | [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) / [`docs/tutorial-zh.md`](docs/tutorial-zh.md) | 從零上手原始碼導讀（繁體／簡體中文） |

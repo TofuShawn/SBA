@@ -11,8 +11,7 @@ Every command starts from the root entry shim `python sba.py` (identical to `pyt
 | `--qt` | Start the PySide6 desktop app (default) |
 | `--tui` | Launch the standalone native Rust terminal app (`bin/sba_tui[.exe]`) |
 | `--bench [options]` | Run live-progress engine win-rate benchmarks (Rich progress bar + table) |
-| `--train-az [options]` | Train an Ultimate AlphaZero model (`src/az/alphazero.py train`) |
-| `--eval-az [options]` | Evaluate a trained AlphaZero model vs MCTS (`src/az/alphazero.py eval`) |
+| `--train-az [options]` | Launch the pure-Rust native Vulkan AlphaZero trainer (`bin/sba_train[.exe]`) |
 | `--build-tables` | Rebuild `data/tt_normal.bin` (exact 3×3 tablebase, 5,478 reachable states) |
 | `--self-test` | Run the headless pytest suite and exit |
 | `--debug` | Enable verbose backend logging |
@@ -39,27 +38,28 @@ Supported `--ai-a` / `--ai-b` names: `Random`, `Basic`, `Minimax`, `Minimax Pro`
 
 ---
 
-## AlphaZero Training & Evaluation (`--train-az` / `--eval-az`)
+## AlphaZero Training (`--train-az`) & Evaluation (`--bench`)
 
-Training requires the optional extras (`pip install -r requirements-train.txt` + `torch`):
+Training runs directly on the pure-Rust native Vulkan 1.1 GPU trainer (`sba_train`, zero PyTorch):
 
 ```bash
-# Train Ultimate AlphaZero (Normal is solved and not supported)
-python sba.py --train-az --games 400 --sims 80
+# End-to-end self-play + Vulkan GPU training (Ultimate only)
+python sba.py --train-az --selfplay-games 1000 --round-games 64 --sims 200 --out models/az_ultimate.safetensors
+
+# Offline training on existing .safetensors self-play records
+python sba.py --train-az --records-dir runs/iter01/games --epochs 5 --batch-size 256 --out models/az_ultimate.safetensors
 
 # Evaluate a trained checkpoint against C MCTS
-python sba.py --eval-az --games 30 --sims 200
+python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 30 --iters 200
 ```
 
-Common training options:
-- `--games N`, `--sims N` — self-play games and MCTS simulations per move
-- `--workers N` — self-play game threads inside native `sba_selfplay`
-- `--selfplay-procs N` — split self-play across `N` native processes
-- `--ckpt-every N` — save checkpoint every `N` games
-- `--dirichlet-eps 0.25` — root exploration noise (`0` disables)
-- `--lr 1e-3` — learning rate (linear annealing to `1/5`)
-- `--channels 128`, `--blocks 5` — ResNet architecture width/depth
-- `--csv <path>` — training-curve CSV (defaults to `<model>.csv`; new runs overwrite, resume appends)
+Common `sba_train` options:
+- `--selfplay-games N`, `--round-games N`, `--sims N` — end-to-end self-play budget and hot-reload interval
+- `--records-dir <dir>`, `--epochs N` — offline training over pre-generated `.safetensors` game records
+- `--threads N` — concurrent self-play game threads sharing the batched `VulkanNet` worker
+- `--batch-size 256`, `--lr 1e-3`, `--weight-decay 1e-4` — AdamW hyperparameters (linear LR annealing to `0.2 * lr`)
+- `--channels 128`, `--blocks 5` — ResNet architecture width/depth (when `--weights` is omitted)
+- `--out <path>` — output `.safetensors` checkpoint path (written atomically after each round)
 
 ---
 

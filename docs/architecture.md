@@ -20,7 +20,7 @@ For the full engineering decision history (`D1`–`D98+`), see [`docs/decisions.
   +-----------v-------------------------------+------------+
   | src/session/SBA.py  [4]                                |
   | CLI entry · session state · bilingual strings          |
-  | --qt / --tui / --bench / --train-az / --eval-az        |
+  | --qt / --tui / --bench / --train-az                      |
   +---------------------------+----------------------------+
                               |
       ENGINE LAYER            v
@@ -69,7 +69,7 @@ For the full engineering decision history (`D1`–`D98+`), see [`docs/decisions.
 1. **`src/core/game.py` & `src/az/rustbridge.py`** — Normal 3×3 rules live in `game.py` (`NormalGame`), while Ultimate 9×9 rules live in the Rust state layer `rustbridge.py` (`RustUltimateGame`, backed by `crates/sba-game/`). Start with the forced-macro routing rule.
 2. **`src/engines/ai.py` (facade)** — Everything below the facade is the `sba_engine` cdylib reached through `engines/native.py` (JSON in / JSON out): move dispatch, C search kernels, Basic/books, Normal tablebase, and position analysis all live in `crates/sba-engine/` (D97). Skim `get_ai_move` → `native.move` → `analyze_position`.
 3. **`src/az/alphazero.py`** — Read `train()` and `self_play_game()`; self-play runs through `src/az/rustselfplay.py` → `sba_selfplay`, and runtime play/priors go through `src/az/rustinfer.py` → `sba_debug serve` (zero `torch` at runtime).
-4. **`src/session/SBA.py`** — Session state, unified CLI routing (`--qt`, `--tui`, `--bench`, `--train-az`, `--eval-az`, `--self-test`, `--build-tables`), and engine capability matrix.
+4. **`src/session/SBA.py`** — Session state, unified CLI routing (`--qt`, `--tui`, `--bench`, `--train-az`, `--self-test`, `--build-tables`), and engine capability matrix.
 5. **UI front ends** — Both front ends share `config.toml`, `logs/sba.jsonl`, and the native engines:
    - Desktop: `src/ui/qtui.py` (facade), `src/ui/qt_game.py` (`GamePage` + win-rate chart), `src/ui/qt_board.py` (`BoardWidget`), `src/ui/qt_lab.py` (`EnginePage` GPU profiler).
    - Terminal: `crates/sba-tui/src/` (`main.rs`, `state.rs`, `theme.rs`, `ui/menu.rs`, `ui/board.rs`, `ui/hud.rs`, `eventlog.rs`).

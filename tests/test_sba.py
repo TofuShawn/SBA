@@ -333,6 +333,10 @@ def test_main_forwards_train_az_to_native_trainer(monkeypatch):
     assert seen == [(["/fake/sba_train", "--selfplay-games", "8"], SBA.ROOT)]
     assert ei.value.code == 0
 
+    with pytest.raises(SystemExit) as ei_eval:
+        SBA.main(["--eval-az", "--games", "10"])
+    assert ei_eval.value.code == 2
+
 
 def test_main_bench_flags_read_argv(monkeypatch):
     """bench() reads its flags from the argv LIST passed to main() —

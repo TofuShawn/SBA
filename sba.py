@@ -13,8 +13,7 @@ filesystems (Windows) once `import SBA` resolves.
     python sba.py --bench            # engine win-rate benchmark
     python sba.py --build-tables     # rebuild data/tt_normal.bin
     python sba.py --self-test        # headless test suite
-    python sba.py --train-az ...     # AlphaZero training (forwards args)
-    python sba.py --eval-az ...      # AlphaZero evaluation (forwards args)
+    python sba.py --train-az ...     # Native Vulkan AlphaZero trainer (sba_train)
 """
 
 import os

@@ -67,15 +67,8 @@ Full tables and methodology: [`docs/benchmarks.md`](docs/benchmarks.md), [`docs/
 ```bash
 pip install -r requirements.txt
 python src/tools/build.py                         # builds sba_engine, sba_game, sba_tui
-cargo build --release -p sba-core --bin sba_debug # pure-Vulkan AlphaZero worker
-# On GPU-less hosts: add `--no-default-features --features cpu`
-```
-
-Optional training / evaluation extras (`--train-az` / `--eval-az` only):
-
-```bash
-pip install -r requirements-train.txt
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+cargo build --release -p sba-core --bin sba_debug --bin sba_train # pure-Vulkan AlphaZero inference & trainer
+# On GPU-less hosts (inference only): add `--no-default-features --features simd`
 ```
 
 ### Run
@@ -94,8 +87,8 @@ cargo run --release -p sba-tui # Direct zero-Python TUI launch from source
 python sba.py                  # PySide6 desktop app (default)
 python sba.py --tui            # Native Rust TUI (bin/sba_tui[.exe])
 python sba.py --bench          # Live-progress Rich CLI engine benchmark
-python sba.py --train-az --games 400 --sims 80
-python sba.py --eval-az  --games 30  --sims 200
+python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 30 --iters 200
+python sba.py --train-az --selfplay-games 400 --sims 200 --out models/az_ultimate.safetensors
 python sba.py --self-test      # Headless pytest suite
 ```
 
@@ -109,7 +102,7 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 | --- | --- |
 | [`docs/architecture.md`](docs/architecture.md) | Layered architecture map, 5-step reading route, crate boundaries, UTTT rules |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | Vulkan CoopMat (7900 XTX & L4), C11 MCTS, Rust state layer, and engine win-rate tables |
-| [`docs/cli.md`](docs/cli.md) | Full CLI flags, `--bench` / `--train-az` / `--eval-az`, Rust TUI controls, `config.toml` |
+| [`docs/cli.md`](docs/cli.md) | Full CLI flags, `--bench` / `--train-az`, Rust TUI controls, `config.toml` |
 | [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html) | Native Vulkan compute backend & Cooperative Matrix deep dive |
 | [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html) | AlphaZero UTTT training recipe, ablations & equal-budget evaluation |
 | [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) / [`docs/tutorial-zh.md`](docs/tutorial-zh.md) | From-zero codebase walkthrough (Traditional / Simplified Chinese) |
