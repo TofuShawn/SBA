@@ -27,6 +27,14 @@ const SPV_CONV_BWD_IN: &[u8] = include_bytes!("../../shaders/spv/train_conv_bwd_
 const SPV_CONV_BWD_W: &[u8] = include_bytes!("../../shaders/spv/train_conv_bwd_w.spv");
 const SPV_CONV_BWD_W_REDUCE: &[u8] =
     include_bytes!("../../shaders/spv/train_conv_bwd_w_reduce.spv");
+const SPV_WINO_FILTER: &[u8] = include_bytes!("../../shaders/spv/train_wino_filter.spv");
+const SPV_WINO_IN: &[u8] = include_bytes!("../../shaders/spv/train_wino_in.spv");
+const SPV_WINO_DY: &[u8] = include_bytes!("../../shaders/spv/train_wino_dy.spv");
+const SPV_WINO_GEMM: &[u8] = include_bytes!("../../shaders/spv/train_wino_gemm.spv");
+const SPV_WINO_GEMM_W: &[u8] = include_bytes!("../../shaders/spv/train_wino_gemm_w.spv");
+const SPV_WINO_OUT: &[u8] = include_bytes!("../../shaders/spv/train_wino_out.spv");
+const SPV_WINO_DW_OUT: &[u8] = include_bytes!("../../shaders/spv/train_wino_dw_out.spv");
+const SPV_BIAS_BWD: &[u8] = include_bytes!("../../shaders/spv/train_bias_bwd.spv");
 const SPV_BN_FWD: &[u8] = include_bytes!("../../shaders/spv/train_bn_fwd.spv");
 const SPV_BN_BWD: &[u8] = include_bytes!("../../shaders/spv/train_bn_bwd.spv");
 const SPV_LINEAR_FWD: &[u8] = include_bytes!("../../shaders/spv/train_linear_fwd.spv");
@@ -310,6 +318,14 @@ struct TrainPipelines {
     conv_bwd_in: vk::Pipeline,
     conv_bwd_w: vk::Pipeline,
     conv_bwd_w_reduce: vk::Pipeline,
+    wino_filter: vk::Pipeline,
+    wino_in: vk::Pipeline,
+    wino_dy: vk::Pipeline,
+    wino_gemm: vk::Pipeline,
+    wino_gemm_w: vk::Pipeline,
+    wino_out: vk::Pipeline,
+    wino_dw_out: vk::Pipeline,
+    bias_bwd: vk::Pipeline,
     bn_fwd: vk::Pipeline,
     bn_bwd: vk::Pipeline,
     linear_fwd: vk::Pipeline,
@@ -326,6 +342,14 @@ enum PipeKind {
     ConvBwdIn,
     ConvBwdW,
     ConvBwdWReduce,
+    WinoFilter,
+    WinoIn,
+    WinoDy,
+    WinoGemm,
+    WinoGemmW,
+    WinoOut,
+    WinoDwOut,
+    BiasBwd,
     BnFwd,
     BnBwd,
     LinearFwd,
@@ -660,20 +684,34 @@ impl VulkanTrainer {
                         )
                         .is_ok()
                     {
-                        let mut by_kind = [0.0f64; 12];
+                        let mut by_kind = [0.0f64; 20];
                         let scale_ms = (self.timestamp_period as f64) * 1e-6;
                         for &(kind, qi) in &active_ops {
                             let dt = ts[(qi + 1) as usize].saturating_sub(ts[qi as usize]);
                             by_kind[kind as usize] += (dt as f64) * scale_ms;
                         }
                         let total_ms = ts[count - 1].saturating_sub(ts[0]) as f64 * scale_ms;
+                        let direct_conv = by_kind[0] + by_kind[1] + by_kind[2] + by_kind[3];
+                        let wino_xform = by_kind[4]
+                            + by_kind[5]
+                            + by_kind[6]
+                            + by_kind[9]
+                            + by_kind[10]
+                            + by_kind[11];
+                        let wino_gemm = by_kind[7];
+                        let wino_gemm_w = by_kind[8];
+                        let bn_ms = by_kind[12] + by_kind[13];
+                        let other_ms = by_kind[14]
+                            + by_kind[15]
+                            + by_kind[16]
+                            + by_kind[17]
+                            + by_kind[18]
+                            + by_kind[19];
                         eprintln!(
-                            "[vk-train-prof step={} N={}] total={:.2}ms | conv_fwd={:.2} conv_bwd_in={:.2} conv_bwd_w={:.2} bwd_red={:.2} | bn_fwd={:.2} bn_bwd={:.2} | lin_fwd={:.2} lin_bwd_in={:.2} lin_bwd_w={:.2} | loss={:.2} norm={:.2} adamw={:.2}",
+                            "[vk-train-prof step={} N={}] total={:.2}ms | wino_gemm={:.2} wino_gemm_w={:.2} wino_xform={:.2} | direct_conv={:.2} | bn={:.2} | lin+loss+adamw={:.2}",
                             self.step, n, total_ms,
-                            by_kind[0], by_kind[1], by_kind[2], by_kind[3],
-                            by_kind[4], by_kind[5],
-                            by_kind[6], by_kind[7], by_kind[8],
-                            by_kind[9], by_kind[10], by_kind[11]
+                            wino_gemm, wino_gemm_w, wino_xform,
+                            direct_conv, bn_ms, other_ms
                         );
                     }
                 }
@@ -915,15 +953,28 @@ impl VulkanTrainer {
         let split_m: u32 = if n >= 32 { 16 } else { 1 };
         let max_conv_w_plus_b = (c * c * 9 + c).max(4 * c * 9 + c).max(8 * c + 8);
         let partial_dw = alloc_work((split_m as usize) * max_conv_w_plus_b)?;
+
+        // Winograd F(2x2, 3x3) FP32 scratch buffers shared across all C->C residual 3x3 convs.
+        let wino_t = n * 25;
+        let split_t: u32 = if n >= 64 {
+            8
+        } else if n >= 16 {
+            4
+        } else {
+            1
+        };
+        let wino_u = alloc_work(16 * c * c)?;
+        let wino_v = alloc_work(16 * wino_t * c)?;
+        let wino_m = alloc_work(16 * wino_t * c)?;
+        let wino_du = alloc_work((split_t as usize) * 16 * c * c)?;
+
         let bwd_w_dst = if split_m > 1 {
             &work_bufs[partial_dw]
         } else {
             &grads_buf
         };
 
-        // Total ops: forward (9 + 4B) + loss (1) + backward (14 + 6B) + bwd_w_reduce (3 + 2B if split_m>1) + optim (2)
-        let extra_red = if split_m > 1 { 3 + 2 * b_cnt } else { 0 };
-        let max_sets = (26 + 10 * b_cnt + extra_red) as u32;
+        let max_sets = (40 + 36 * b_cnt) as u32;
         let pool_sizes = [vk::DescriptorPoolSize {
             ty: vk::DescriptorType::STORAGE_BUFFER,
             descriptor_count: max_sets * TRAIN_DESC_BINDINGS,
@@ -969,12 +1020,16 @@ impl VulkanTrainer {
                 let barrier_before = match ops.last().map(|o| o.pipe) {
                     Some(PipeKind::ConvBwdIn) if matches!(pipe, PipeKind::ConvBwdW) => false,
                     Some(PipeKind::LinearBwdW) if matches!(pipe, PipeKind::LinearBwdIn) => false,
+                    Some(PipeKind::WinoFilter) if matches!(pipe, PipeKind::WinoIn) => false,
+                    Some(PipeKind::WinoOut) if matches!(pipe, PipeKind::WinoIn) => false,
+                    Some(PipeKind::WinoDy) if matches!(pipe, PipeKind::BiasBwd) => false,
                     _ => true,
                 };
-                let gz = if matches!(pipe, PipeKind::ConvBwdW) && push_slice.len() >= 7 {
-                    push_slice[6].max(1)
-                } else {
-                    1
+                let gz = match pipe {
+                    PipeKind::ConvBwdW if push_slice.len() >= 7 => push_slice[6].max(1),
+                    PipeKind::WinoGemm => 16,
+                    PipeKind::WinoGemmW => 16 * split_t,
+                    _ => 1,
                 };
                 ops.push(StepOp {
                     pipe,
@@ -1037,22 +1092,40 @@ impl VulkanTrainer {
             1,
         );
 
-        // Residual blocks
+        // Residual blocks (Winograd F(2x2, 3x3) FP32)
+        let wino_t_tiles = (wino_t as u32).div_ceil(64);
+        let wino_xform_g = ((wino_t * c) as u32).div_ceil(64);
+        let wino_filt_g = ((c * c) as u32).div_ceil(64);
         for i in 0..b_cnt {
             let bo = layout.res_blocks[i];
+            // conv1 forward via Winograd
             push_op(
-                PipeKind::ConvFwd,
-                &[&work_bufs[trunk[i]], &params_buf, &work_bufs[blk_c1_pre[i]]],
-                &[
-                    n as u32,
-                    c as u32,
-                    c as u32,
-                    3,
-                    bo.conv1.w_off,
-                    bo.conv1.b_off,
-                ],
-                m_tiles,
+                PipeKind::WinoFilter,
+                &[&params_buf, &work_bufs[wino_u]],
+                &[c as u32, c as u32, bo.conv1.w_off, 0],
+                wino_filt_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoIn,
+                &[&work_bufs[trunk[i]], &work_bufs[wino_v]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoGemm,
+                &[&work_bufs[wino_v], &work_bufs[wino_u], &work_bufs[wino_m]],
+                &[wino_t as u32, c as u32, c as u32],
+                wino_t_tiles,
                 c_tiles,
+            );
+            push_op(
+                PipeKind::WinoOut,
+                &[&work_bufs[wino_m], &params_buf, &work_bufs[blk_c1_pre[i]]],
+                &[n as u32, c as u32, bo.conv1.b_off, 0],
+                wino_xform_g,
+                1,
             );
             push_op(
                 PipeKind::BnFwd,
@@ -1080,23 +1153,34 @@ impl VulkanTrainer {
                 c as u32,
                 1,
             );
+            // conv2 forward via Winograd
             push_op(
-                PipeKind::ConvFwd,
-                &[
-                    &work_bufs[blk_c1_out[i]],
-                    &params_buf,
-                    &work_bufs[blk_c2_pre[i]],
-                ],
-                &[
-                    n as u32,
-                    c as u32,
-                    c as u32,
-                    3,
-                    bo.conv2.w_off,
-                    bo.conv2.b_off,
-                ],
-                m_tiles,
+                PipeKind::WinoFilter,
+                &[&params_buf, &work_bufs[wino_u]],
+                &[c as u32, c as u32, bo.conv2.w_off, 0],
+                wino_filt_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoIn,
+                &[&work_bufs[blk_c1_out[i]], &work_bufs[wino_v]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoGemm,
+                &[&work_bufs[wino_v], &work_bufs[wino_u], &work_bufs[wino_m]],
+                &[wino_t as u32, c as u32, c as u32],
+                wino_t_tiles,
                 c_tiles,
+            );
+            push_op(
+                PipeKind::WinoOut,
+                &[&work_bufs[wino_m], &params_buf, &work_bufs[blk_c2_pre[i]]],
+                &[n as u32, c as u32, bo.conv2.b_off, 0],
+                wino_xform_g,
+                1,
             );
             push_op(
                 PipeKind::BnFwd,
@@ -1490,44 +1574,70 @@ impl VulkanTrainer {
                 c as u32,
                 1,
             );
-            // conv2 bwd_in & bwd_w (d_trunk_b -> d_trunk_c)
+            // conv2 backward via Winograd (d_trunk_b -> d_trunk_c, grads)
             push_op(
-                PipeKind::ConvBwdIn,
-                &[&work_bufs[d_trunk_b], &params_buf, &work_bufs[d_trunk_c]],
-                &[n as u32, c as u32, c as u32, 3, bo.conv2.w_off, 0],
-                m_tiles,
+                PipeKind::WinoFilter,
+                &[&params_buf, &work_bufs[wino_u]],
+                &[c as u32, c as u32, bo.conv2.w_off, 1],
+                wino_filt_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoIn,
+                &[&work_bufs[d_trunk_b], &work_bufs[wino_v]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoGemm,
+                &[&work_bufs[wino_v], &work_bufs[wino_u], &work_bufs[wino_m]],
+                &[wino_t as u32, c as u32, c as u32],
+                wino_t_tiles,
                 c_tiles,
             );
             push_op(
-                PipeKind::ConvBwdW,
-                &[&work_bufs[blk_c1_out[i]], &work_bufs[d_trunk_b], bwd_w_dst],
-                &[
-                    n as u32,
-                    c as u32,
-                    c as u32,
-                    3,
-                    bo.conv2.w_off,
-                    bo.conv2.b_off,
-                    split_m,
-                ],
-                ((c * 9) as u32).div_ceil(64),
-                (c as u32).div_ceil(64),
+                PipeKind::WinoOut,
+                &[&work_bufs[wino_m], &params_buf, &work_bufs[d_trunk_c]],
+                &[n as u32, c as u32, 0, 1],
+                wino_xform_g,
+                1,
             );
-            if split_m > 1 {
-                push_op(
-                    PipeKind::ConvBwdWReduce,
-                    &[&work_bufs[partial_dw], &grads_buf],
-                    &[
-                        (c * c * 9) as u32,
-                        c as u32,
-                        bo.conv2.w_off,
-                        bo.conv2.b_off,
-                        split_m,
-                    ],
-                    ((c * c * 9 + c) as u32).div_ceil(256),
-                    1,
-                );
-            }
+            push_op(
+                PipeKind::WinoIn,
+                &[&work_bufs[blk_c1_out[i]], &work_bufs[wino_v]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoDy,
+                &[&work_bufs[d_trunk_b], &work_bufs[wino_m]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::BiasBwd,
+                &[&work_bufs[d_trunk_b], &grads_buf],
+                &[n as u32, c as u32, bo.conv2.b_off],
+                c as u32,
+                1,
+            );
+            push_op(
+                PipeKind::WinoGemmW,
+                &[&work_bufs[wino_m], &work_bufs[wino_v], &work_bufs[wino_du]],
+                &[wino_t as u32, c as u32, c as u32, split_t],
+                c_tiles,
+                c_tiles,
+            );
+            push_op(
+                PipeKind::WinoDwOut,
+                &[&work_bufs[wino_du], &grads_buf],
+                &[c as u32, c as u32, bo.conv2.w_off, split_t],
+                wino_filt_g,
+                1,
+            );
             // bn1 bwd (d_trunk_c -> d_trunk_b)
             push_op(
                 PipeKind::BnBwd,
@@ -1552,44 +1662,70 @@ impl VulkanTrainer {
                 c as u32,
                 1,
             );
-            // conv1 bwd_in & bwd_w (accumulates into d_trunk_a which holds skip grad)
+            // conv1 backward via Winograd (accumulates into d_trunk_a which holds skip grad)
             push_op(
-                PipeKind::ConvBwdIn,
-                &[&work_bufs[d_trunk_b], &params_buf, &work_bufs[d_trunk_a]],
-                &[n as u32, c as u32, c as u32, 3, bo.conv1.w_off, 1],
-                m_tiles,
+                PipeKind::WinoFilter,
+                &[&params_buf, &work_bufs[wino_u]],
+                &[c as u32, c as u32, bo.conv1.w_off, 1],
+                wino_filt_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoIn,
+                &[&work_bufs[d_trunk_b], &work_bufs[wino_v]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoGemm,
+                &[&work_bufs[wino_v], &work_bufs[wino_u], &work_bufs[wino_m]],
+                &[wino_t as u32, c as u32, c as u32],
+                wino_t_tiles,
                 c_tiles,
             );
             push_op(
-                PipeKind::ConvBwdW,
-                &[&work_bufs[trunk[i]], &work_bufs[d_trunk_b], bwd_w_dst],
-                &[
-                    n as u32,
-                    c as u32,
-                    c as u32,
-                    3,
-                    bo.conv1.w_off,
-                    bo.conv1.b_off,
-                    split_m,
-                ],
-                ((c * 9) as u32).div_ceil(64),
-                (c as u32).div_ceil(64),
+                PipeKind::WinoOut,
+                &[&work_bufs[wino_m], &params_buf, &work_bufs[d_trunk_a]],
+                &[n as u32, c as u32, 0, 2],
+                wino_xform_g,
+                1,
             );
-            if split_m > 1 {
-                push_op(
-                    PipeKind::ConvBwdWReduce,
-                    &[&work_bufs[partial_dw], &grads_buf],
-                    &[
-                        (c * c * 9) as u32,
-                        c as u32,
-                        bo.conv1.w_off,
-                        bo.conv1.b_off,
-                        split_m,
-                    ],
-                    ((c * c * 9 + c) as u32).div_ceil(256),
-                    1,
-                );
-            }
+            push_op(
+                PipeKind::WinoIn,
+                &[&work_bufs[trunk[i]], &work_bufs[wino_v]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::WinoDy,
+                &[&work_bufs[d_trunk_b], &work_bufs[wino_m]],
+                &[n as u32, c as u32],
+                wino_xform_g,
+                1,
+            );
+            push_op(
+                PipeKind::BiasBwd,
+                &[&work_bufs[d_trunk_b], &grads_buf],
+                &[n as u32, c as u32, bo.conv1.b_off],
+                c as u32,
+                1,
+            );
+            push_op(
+                PipeKind::WinoGemmW,
+                &[&work_bufs[wino_m], &work_bufs[wino_v], &work_bufs[wino_du]],
+                &[wino_t as u32, c as u32, c as u32, split_t],
+                c_tiles,
+                c_tiles,
+            );
+            push_op(
+                PipeKind::WinoDwOut,
+                &[&work_bufs[wino_du], &grads_buf],
+                &[c as u32, c as u32, bo.conv1.w_off, split_t],
+                wino_filt_g,
+                1,
+            );
         }
 
         // ==================== BACKWARD: INPUT STEM ====================
@@ -1674,7 +1810,7 @@ impl VulkanTrainer {
             1,
         );
 
-        debug_assert_eq!(next_set, max_sets as usize);
+        debug_assert!(next_set <= max_sets as usize);
 
         let query_pool = if profile_enabled {
             device
@@ -1783,6 +1919,14 @@ impl TrainPipelines {
             PipeKind::ConvBwdIn => self.conv_bwd_in,
             PipeKind::ConvBwdW => self.conv_bwd_w,
             PipeKind::ConvBwdWReduce => self.conv_bwd_w_reduce,
+            PipeKind::WinoFilter => self.wino_filter,
+            PipeKind::WinoIn => self.wino_in,
+            PipeKind::WinoDy => self.wino_dy,
+            PipeKind::WinoGemm => self.wino_gemm,
+            PipeKind::WinoGemmW => self.wino_gemm_w,
+            PipeKind::WinoOut => self.wino_out,
+            PipeKind::WinoDwOut => self.wino_dw_out,
+            PipeKind::BiasBwd => self.bias_bwd,
             PipeKind::BnFwd => self.bn_fwd,
             PipeKind::BnBwd => self.bn_bwd,
             PipeKind::LinearFwd => self.linear_fwd,
@@ -1800,6 +1944,14 @@ impl TrainPipelines {
             self.conv_bwd_in,
             self.conv_bwd_w,
             self.conv_bwd_w_reduce,
+            self.wino_filter,
+            self.wino_in,
+            self.wino_dy,
+            self.wino_gemm,
+            self.wino_gemm_w,
+            self.wino_out,
+            self.wino_dw_out,
+            self.bias_bwd,
             self.bn_fwd,
             self.bn_bwd,
             self.linear_fwd,
@@ -1869,6 +2021,14 @@ unsafe fn build_train_pipelines(device: &ash::Device) -> Result<TrainPipelines, 
         conv_bwd_in: mk(SPV_CONV_BWD_IN)?,
         conv_bwd_w: mk(SPV_CONV_BWD_W)?,
         conv_bwd_w_reduce: mk(SPV_CONV_BWD_W_REDUCE)?,
+        wino_filter: mk(SPV_WINO_FILTER)?,
+        wino_in: mk(SPV_WINO_IN)?,
+        wino_dy: mk(SPV_WINO_DY)?,
+        wino_gemm: mk(SPV_WINO_GEMM)?,
+        wino_gemm_w: mk(SPV_WINO_GEMM_W)?,
+        wino_out: mk(SPV_WINO_OUT)?,
+        wino_dw_out: mk(SPV_WINO_DW_OUT)?,
+        bias_bwd: mk(SPV_BIAS_BWD)?,
         bn_fwd: mk(SPV_BN_FWD)?,
         bn_bwd: mk(SPV_BN_BWD)?,
         linear_fwd: mk(SPV_LINEAR_FWD)?,

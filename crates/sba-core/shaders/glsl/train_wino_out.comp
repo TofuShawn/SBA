@@ -1,0 +1,81 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Winograd F(2x2, 3x3) output transform: M[16, N*25, C] -> Y[N, C, 9, 9].
+// mode == 0: Y = A^T * M * A + params[b_off + c] (forward)
+// mode == 1: Y = A^T * M * A                     (bwd_in overwrite)
+// mode == 2: Y += A^T * M * A                    (bwd_in accumulate)
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer MBuf { float m_in[]; };
+layout(set = 0, binding = 1) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 2) buffer YBuf { float y_out[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint C;
+    uint b_off;
+    uint mode;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint T = pc.N * 25u;
+    uint total = T * pc.C;
+    if (gid >= total) return;
+
+    uint t = gid / pc.C;
+    uint c = gid - t * pc.C;
+    uint n = t / 25u;
+    uint tile = t - n * 25u;
+    int ty = int(tile / 5u);
+    int tx = int(tile - uint(ty) * 5u);
+
+    uint stride = T * pc.C;
+    float m[16];
+    for (uint p = 0u; p < 16u; ++p) {
+        m[p] = m_in[p * stride + gid];
+    }
+
+    // tmp = A^T * m (2x4)
+    float t00 = m[0] + m[4] + m[8];
+    float t01 = m[1] + m[5] + m[9];
+    float t02 = m[2] + m[6] + m[10];
+    float t03 = m[3] + m[7] + m[11];
+
+    float t10 = m[4] - m[8] - m[12];
+    float t11 = m[5] - m[9] - m[13];
+    float t12 = m[6] - m[10] - m[14];
+    float t13 = m[7] - m[11] - m[15];
+
+    // y = tmp * A (2x2)
+    float y00 = t00 + t01 + t02;
+    float y01 = t01 - t02 - t03;
+    float y10 = t10 + t11 + t12;
+    float y11 = t11 - t12 - t13;
+
+    if (pc.mode == 0u) {
+        float b = params[pc.b_off + c];
+        y00 += b; y01 += b; y10 += b; y11 += b;
+    }
+
+    uint base = (n * pc.C + c) * 81u;
+    int r0 = ty * 2;
+    int r1 = r0 + 1;
+    int c0 = tx * 2;
+    int c1 = c0 + 1;
+
+    if (pc.mode == 2u) {
+        if (r0 < 9 && c0 < 9) y_out[base + uint(r0 * 9 + c0)] += y00;
+        if (r0 < 9 && c1 < 9) y_out[base + uint(r0 * 9 + c1)] += y01;
+        if (r1 < 9 && c0 < 9) y_out[base + uint(r1 * 9 + c0)] += y10;
+        if (r1 < 9 && c1 < 9) y_out[base + uint(r1 * 9 + c1)] += y11;
+    } else {
+        if (r0 < 9 && c0 < 9) y_out[base + uint(r0 * 9 + c0)] = y00;
+        if (r0 < 9 && c1 < 9) y_out[base + uint(r0 * 9 + c1)] = y01;
+        if (r1 < 9 && c0 < 9) y_out[base + uint(r1 * 9 + c0)] = y10;
+        if (r1 < 9 && c1 < 9) y_out[base + uint(r1 * 9 + c1)] = y11;
+    }
+}

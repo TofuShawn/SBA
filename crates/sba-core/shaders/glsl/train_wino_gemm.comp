@@ -1,0 +1,101 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// 16-batch Winograd FP32 SGEMM for forward and backward dX:
+//   M_out[p, t, o] = sum_k V[p, t, k] * U[p, o, k]
+// 64x64 LDS tile + 4x4 register blocking, zero integer divisions, 100% coalesced loads.
+// Dispatch: gx = ceil(T / 64), gy = ceil(Out / 64), gz = 16.
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer VBuf { float v_in[]; };
+layout(set = 0, binding = 1) readonly buffer UBuf { float u_in[]; };
+layout(set = 0, binding = 2) writeonly buffer MBuf { float m_out[]; };
+
+layout(push_constant) uniform Push {
+    uint T;   // N * 25
+    uint In;
+    uint Out;
+} pc;
+
+shared float As[64][17];
+shared float Bs[16][65];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint tid = ly * 16u + lx;
+    uint p = gl_WorkGroupID.z;
+
+    uint row_base = gl_WorkGroupID.x * 64u;
+    uint col_base = gl_WorkGroupID.y * 64u;
+
+    uint v_base = p * pc.T * pc.In;
+    uint u_base = p * pc.Out * pc.In;
+    uint m_base = p * pc.T * pc.Out;
+
+    uint a_k = tid & 15u;
+    uint a_r0 = tid >> 4u; // 0..15, stride +16 covers 64 rows
+    uint b_k = tid & 15u;
+    uint b_c0 = tid >> 4u; // 0..15, stride +16 covers 64 cols
+
+    float acc[4][4];
+    for (uint r = 0u; r < 4u; ++r) {
+        for (uint c = 0u; c < 4u; ++c) {
+            acc[r][c] = 0.0;
+        }
+    }
+
+    for (uint k0 = 0u; k0 < pc.In; k0 += 16u) {
+        uint k_idx = k0 + a_k;
+        bool k_ok = (k_idx < pc.In);
+        for (uint t = 0u; t < 4u; ++t) {
+            uint r_loc = a_r0 + t * 16u;
+            uint row = row_base + r_loc;
+            As[r_loc][a_k] = (k_ok && row < pc.T) ? v_in[v_base + row * pc.In + k_idx] : 0.0;
+        }
+        for (uint t = 0u; t < 4u; ++t) {
+            uint c_loc = b_c0 + t * 16u;
+            uint col = col_base + c_loc;
+            Bs[b_k][c_loc] = (k_ok && col < pc.Out) ? u_in[u_base + col * pc.In + k_idx] : 0.0;
+        }
+
+        barrier();
+
+        uint r_off = ly * 4u;
+        uint c_off = lx * 4u;
+        for (uint k = 0u; k < 16u; ++k) {
+            float ar[4];
+            float br[4];
+            ar[0] = As[r_off + 0u][k];
+            ar[1] = As[r_off + 1u][k];
+            ar[2] = As[r_off + 2u][k];
+            ar[3] = As[r_off + 3u][k];
+            br[0] = Bs[k][c_off + 0u];
+            br[1] = Bs[k][c_off + 1u];
+            br[2] = Bs[k][c_off + 2u];
+            br[3] = Bs[k][c_off + 3u];
+            for (uint r = 0u; r < 4u; ++r) {
+                acc[r][0] = fma(ar[r], br[0], acc[r][0]);
+                acc[r][1] = fma(ar[r], br[1], acc[r][1]);
+                acc[r][2] = fma(ar[r], br[2], acc[r][2]);
+                acc[r][3] = fma(ar[r], br[3], acc[r][3]);
+            }
+        }
+
+        barrier();
+    }
+
+    for (uint r = 0u; r < 4u; ++r) {
+        uint row = row_base + ly * 4u + r;
+        if (row >= pc.T) continue;
+        uint out_row = m_base + row * pc.Out;
+        for (uint c = 0u; c < 4u; ++c) {
+            uint col = col_base + lx * 4u + c;
+            if (col < pc.Out) {
+                m_out[out_row + col] = acc[r][c];
+            }
+        }
+    }
+}
