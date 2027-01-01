@@ -33,7 +33,7 @@ AlphaZero 推論引擎**（`VK_KHR_cooperative_matrix`，跨 AMD `wave64` 與 NV
 
 - **雙前端、共用原生引擎與遙測**：
   - **PySide6 桌面版（預設）**：自繪終末地風格棋盤、Endfield 暗色／IKB 亮色即時切換、互動勝率圖、AI 助手與 AlphaZero 策略熱圖、棋譜回放／重下、Engine Lab GPU 時間戳剖析與完整鍵盤操控。
-  - **原生 Rust TUI（`src/sba-tui`）**：零 Python `ratatui` + `crossterm` 執行檔，進程內直接連結 `sba-game` 與 `sba-engine`；完整鍵盤＋滑鼠操作、`B1`–`B9` 小盤標號、點擊／`R` 翻開已封存小盤、勝率走勢 Sparkline、即時切換 Endfield／IKB、`N` 原生引擎層詳情彈窗、`?` 快捷鍵浮窗，並與桌面版共用 `config.toml` 與 `logs/sba.jsonl` 事件日誌。
+  - **原生 Rust TUI（`crates/sba-tui`）**：零 Python `ratatui` + `crossterm` 執行檔，進程內直接連結 `sba-game` 與 `sba-engine`；完整鍵盤＋滑鼠操作、`B1`–`B9` 小盤標號、點擊／`R` 翻開已封存小盤、勝率走勢 Sparkline、即時切換 Endfield／IKB、`N` 原生引擎層詳情彈窗、`?` 快捷鍵浮窗，並與桌面版共用 `config.toml` 與 `logs/sba.jsonl` 事件日誌。
 - **8 種可選 AI 引擎**（設定頁另可開啟實驗性引擎）：
   `Random`、`Basic`、`Minimax`、`Minimax Pro`（置換表＋疊代加深）、`MCTS`、`MCTS+GRAVE`、`Solver`（3×3 完美解表 `data/tt_normal.bin`）與 `AlphaZero`（終極 9×9）。
 - **免 `torch` 跨廠商原生 Vulkan AlphaZero**：
@@ -67,15 +67,8 @@ AlphaZero 推論引擎**（`VK_KHR_cooperative_matrix`，跨 AMD `wave64` 與 NV
 ```bash
 pip install -r requirements.txt
 python src/tools/build.py                         # 編譯 sba_engine、sba_game、sba_tui
-cargo build --release -p sba-core --bin sba_debug # 純 Vulkan AlphaZero worker
-# 無 GPU 主機請改加 `--no-default-features --features cpu`
-```
-
-選用訓練／評估套件（僅 `--train-az`／`--eval-az` 需要）：
-
-```bash
-pip install -r requirements-train.txt
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+cargo build --release -p sba-core --bin sba_debug --bin sba_train # 純 Vulkan AlphaZero 推論與訓練執行檔
+# 無 GPU 主機（僅推論）請改加 `--no-default-features --features simd`
 ```
 
 ### 啟動與指令
@@ -94,8 +87,8 @@ cargo run --release -p sba-tui # 直接從原始碼啟動（零 Python）
 python sba.py                  # PySide6 桌面版（預設）
 python sba.py --tui            # 原生 Rust TUI（bin/sba_tui[.exe]）
 python sba.py --bench          # 附 Rich 即時進度條的 CLI 引擎對戰測試
-python sba.py --train-az --games 400 --sims 80
-python sba.py --eval-az  --games 30  --sims 200
+python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 30 --iters 200
+python sba.py --train-az --selfplay-games 400 --sims 200 --out models/az_ultimate.safetensors
 python sba.py --self-test      # 無頭 pytest 測試套件
 ```
 
@@ -109,7 +102,7 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 | --- | --- |
 | [`docs/architecture.md`](docs/architecture.md) | 分層架構地圖、1→5 閱讀路線、Crate 邊界與終極井字棋規則 |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | Vulkan CoopMat（7900 XTX & L4）、C11 MCTS、Rust 狀態層與全引擎勝率基準 |
-| [`docs/cli.md`](docs/cli.md) | 完整 CLI 旗標、`--bench` / `--train-az` / `--eval-az`、Rust TUI 操作與 `config.toml` |
+| [`docs/cli.md`](docs/cli.md) | 完整 CLI 旗標、`--bench` / `--train-az`、Rust TUI 操作與 `config.toml` |
 | [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html) | 原生 Vulkan 計算後端與 Cooperative Matrix 深度技術報告 |
 | [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html) | AlphaZero 終極井字棋訓練配方、消融實驗與同預算評估 |
 | [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) / [`docs/tutorial-zh.md`](docs/tutorial-zh.md) | 從零上手原始碼導讀（繁體／簡體中文） |
@@ -134,6 +127,10 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 ### 演算法論文來源
 
 - [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018 & [ResNet](https://arxiv.org/abs/1512.03385) — He et al., CVPR 2016：殘差雙頭網路（`AZNet`）引導 PUCT MCTS 與自對弈訓練
+- [Batch Normalization](https://arxiv.org/abs/1502.03167) — Ioffe & Szegedy, ICML 2015 & [AdamW](https://arxiv.org/abs/1711.05101) — Loshchilov & Hutter, ICLR 2019：13 層 BatchNorm2d（推論期靜態折疊入卷積權重）與訓練期解耦權重衰減優化器
+- [Parallel MCTS 與 Virtual Loss](https://doi.org/10.1007/978-3-540-87608-3_6) — Chaslot, Winands & van den Herik, CG 2008 & [FPU Reduction](https://arxiv.org/abs/1902.10565) — Wang & Gelly, IEEE CIG 2007 / Wu 2019（KataGo）：波次並行 PUCT 搜尋的虛擬損失與首訪急迫度折減
+- [Winograd 最小濾波卷積](https://arxiv.org/abs/1509.09308) — Lavin & Gray, CVPR 2016（基於 Winograd 1980）：`F(2×2, 3×3)` 快速卷積演算法（減少 2.25× 乘法量），同時用於原生 Vulkan CoopMat 與 CPU SIMD 推論後端
+- [GotoBLAS](https://doi.org/10.1145/1356052.1356053) — Goto & van de Geijn, ACM TOMS 2008 & [BLIS](https://doi.org/10.1145/2764454) — Van Zee & van de Geijn, ACM TOMS 2015：快取分塊 `pack_a`／預打包 `B` panel 與暫存器分塊 `MR×NR` 微核心 GEMM 架構（原生 CPU SIMD 後端）
 - [MCTS](https://link.springer.com/chapter/10.1007/978-3-540-75538-8_7) — Coulom 2006：蒙地卡羅樹搜尋
 - [UCT](https://link.springer.com/chapter/10.1007/11871842_29) — Kocsis & Szepesvári 2006：基於 UCB1 的樹選擇策略
 - [RAVE](https://doi.org/10.1145/1273496.1273531) — Gelly & Silver 2007, ICML：AMAF 統計量加速 UCT
@@ -149,7 +146,7 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 
 Copyright (C) 2026 TofuShawn。以下分段授權同步記載於 [NOTICE](NOTICE)，原始條款全文見 [LICENSE](LICENSE)（GPL-3.0）、[LICENSE.docs](LICENSE.docs)（CC BY 4.0）與 [LICENSE.models](LICENSE.models)（Apache-2.0）：
 
-- **程式碼**：`src/`、`tests/`、`locales/`、C 引擎與全部四個 Rust crates（`sba-core`、`sba-game`、`sba-engine`、`sba-tui`），以及根目錄建置／啟動／發布腳本（`dev.py`、`sba.py`、`start-tui.bat`、`start-tui.sh`、`Cargo.toml`、`pyproject.toml`、`config.toml`、`.github/workflows/`）— **GNU GPL v3 或更新版本（`GPL-3.0-or-later`）**（[LICENSE](LICENSE)）。
+- **程式碼**：`src/`、`crates/`（`sba-core`、`sba-game`、`sba-engine`、`sba-tui`）、`tests/`、`locales/`、C 引擎，以及根目錄建置／啟動／發布腳本（`dev.py`、`sba.py`、`start-tui.bat`、`start-tui.sh`、`Cargo.toml`、`pyproject.toml`、`config.toml`、`.github/workflows/`）— **GNU GPL v3 或更新版本（`GPL-3.0-or-later`）**（[LICENSE](LICENSE)）。
 - **技術報告、教學與美術**：`docs/AlphaZero_UTTT_Technical_Report.html`、`docs/Vulkan_Technical_Report.html`（含發布版 HTML/PDF）、`docs/tutorial-zh*.md` 與 `static/backgrounds/*.svg` — **CC BY 4.0**（[LICENSE.docs](LICENSE.docs)）。署名：TofuShawn, *SBA — Basically Awful*。報告內嵌元件維持原授權：Noto Sans TC（SIL OFL 1.1）、highlight.js 主題（BSD-3-Clause）、MathJax 3（Apache-2.0）。
 - **工程紀錄**：`docs/decisions.md`、`docs/development.md`、`docs/architecture.md`、`docs/benchmarks.md`、`docs/cli.md`、`CONTRIBUTING.md`、`docs/releases/*.md` — **GPL-3.0-or-later**。
 - **訓練權重**：發布於 GitHub Releases 的 `.pt` 與 `.safetensors` 權重檔 — **Apache License 2.0**（[LICENSE.models](LICENSE.models)）。

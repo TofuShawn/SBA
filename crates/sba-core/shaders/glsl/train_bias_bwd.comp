@@ -1,0 +1,41 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Deterministic bias gradient reduction: dB[c] = sum_{n, pos} dY[n, c, pos].
+// Dispatch: gx = C, gy = 1, gz = 1.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer DYBuf { float dy[]; };
+layout(set = 0, binding = 1) writeonly buffer GradsBuf { float grads[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint C;
+    uint db_off;
+} pc;
+
+shared float s_sum[256];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint c = gl_WorkGroupID.x;
+    uint M = pc.N * 81u;
+
+    float acc = 0.0;
+    for (uint m = tid; m < M; m += 256u) {
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        acc += dy[(n * pc.C + c) * 81u + pos];
+    }
+    s_sum[tid] = acc;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) s_sum[tid] += s_sum[tid + s];
+        barrier();
+    }
+    if (tid == 0u) {
+        grads[pc.db_off + c] = s_sum[0];
+    }
+}

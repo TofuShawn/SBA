@@ -1,0 +1,40 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Partial sum-of-squares reduction over the flat gradient buffer for global
+// L2 gradient norm clipping. Dispatch num_groups workgroups (e.g. 256).
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer GradsBuf { float grads[]; };
+layout(set = 0, binding = 1) writeonly buffer PartialBuf { float partial[]; };
+
+layout(push_constant) uniform Push {
+    uint total_params;
+} pc;
+
+shared float s_sum[256];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint gid = gl_WorkGroupID.x;
+    uint stride = gl_NumWorkGroups.x * 256u;
+
+    float acc = 0.0;
+    for (uint i = gid * 256u + tid; i < pc.total_params; i += stride) {
+        float g = grads[i];
+        acc = fma(g, g, acc);
+    }
+
+    s_sum[tid] = acc;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) s_sum[tid] += s_sum[tid + s];
+        barrier();
+    }
+
+    if (tid == 0u) {
+        partial[gid] = s_sum[0];
+    }
+}

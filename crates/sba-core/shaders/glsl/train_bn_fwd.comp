@@ -1,0 +1,108 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// NCHW FP32 BatchNorm2d training forward + Bessel-corrected running stats EMA
+// + optional residual addition + optional ReLU.
+// One workgroup (256 threads) per channel c in [0, C).
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer XBuf { float x[]; };
+layout(set = 0, binding = 1) readonly buffer ResBuf { float res[]; };
+layout(set = 0, binding = 2) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 3) buffer RunningBuf { float running[]; };
+layout(set = 0, binding = 4) writeonly buffer SaveStatsBuf { float save_stats[]; };
+layout(set = 0, binding = 5) writeonly buffer YBuf { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint C;
+    uint has_res;
+    uint has_relu;
+    uint gamma_off;
+    uint beta_off;
+    uint rm_off;
+    uint rv_off;
+    uint stats_off;
+    float eps;
+    float momentum;
+} pc;
+
+shared float s_red[256];
+shared float s_mean;
+shared float s_inv_std;
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint c = gl_WorkGroupID.x;
+    uint M = pc.N * 81u;
+    float inv_m = 1.0 / float(M);
+
+    // Pass 1: mean
+    float sum = 0.0;
+    for (uint m = tid; m < M; m += 256u) {
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        sum += x[(n * pc.C + c) * 81u + pos];
+    }
+    s_red[tid] = sum;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) s_red[tid] += s_red[tid + s];
+        barrier();
+    }
+    if (tid == 0u) {
+        s_mean = s_red[0] * inv_m;
+    }
+    barrier();
+
+    // Pass 2: variance (two-pass for numerical stability, matches PyTorch)
+    float mean = s_mean;
+    float sum_sq = 0.0;
+    for (uint m = tid; m < M; m += 256u) {
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        float d = x[(n * pc.C + c) * 81u + pos] - mean;
+        sum_sq = fma(d, d, sum_sq);
+    }
+    s_red[tid] = sum_sq;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) s_red[tid] += s_red[tid + s];
+        barrier();
+    }
+    if (tid == 0u) {
+        float var_biased = s_red[0] * inv_m;
+        float inv_std = inversesqrt(var_biased + pc.eps);
+        s_inv_std = inv_std;
+        save_stats[pc.stats_off + c] = mean;
+        save_stats[pc.stats_off + pc.C + c] = inv_std;
+
+        float var_unbiased = (M > 1u) ? (s_red[0] / float(M - 1u)) : var_biased;
+        float mom = pc.momentum;
+        running[pc.rm_off + c] = (1.0 - mom) * running[pc.rm_off + c] + mom * mean;
+        running[pc.rv_off + c] = (1.0 - mom) * running[pc.rv_off + c] + mom * var_unbiased;
+    }
+    barrier();
+
+    // Pass 3: normalize + affine (+ residual) (+ ReLU)
+    float inv_std = s_inv_std;
+    float gamma = params[pc.gamma_off + c];
+    float beta = params[pc.beta_off + c];
+    float scale = gamma * inv_std;
+
+    for (uint m = tid; m < M; m += 256u) {
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        uint idx = (n * pc.C + c) * 81u + pos;
+        float val = fma(x[idx] - mean, scale, beta);
+        if (pc.has_res != 0u) {
+            val += res[idx];
+        }
+        if (pc.has_relu != 0u && val < 0.0) {
+            val = 0.0;
+        }
+        y[idx] = val;
+    }
+}

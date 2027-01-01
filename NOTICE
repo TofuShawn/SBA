@@ -7,7 +7,7 @@ publishers: LICENSE (GNU GPL v3), LICENSE.docs (CC BY 4.0) and
 LICENSE.models (Apache License 2.0).
 
   Code — src/, tests/, locales/, the C engines and all four Rust crates
-  (src/sba-core, src/sba-game, src/sba-engine, src/sba-tui), plus the build,
+  (crates/sba-core, crates/sba-game, crates/sba-engine, crates/sba-tui), plus the build,
   launcher, and release scripts at the repository root (dev.py, sba.py,
   start-tui.bat, start-tui.sh, Cargo.toml, pyproject.toml, config.toml,
   .github/workflows/).

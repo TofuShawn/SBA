@@ -994,7 +994,7 @@ def main(argv=None):
     argv defaults to sys.argv[1:]; the root sba.py shim forwards its own
     argv, so `python sba.py ...` and `python src/session/SBA.py ...` are the same
     surface: --tui / --bench / --build-tables / --self-test /
-    --train-az / --eval-az, default = the PySide6 desktop app.
+    --train-az, default = the PySide6 desktop app.
     """
     args = list(sys.argv[1:] if argv is None else argv)
     _configure_logging("--debug" in args)
@@ -1017,17 +1017,25 @@ def main(argv=None):
         )
         sys.exit(pytest.main(["-q", tests]))
     if "--train-az" in args:
-        from az import alphazero
-
-        sys.exit(alphazero.main(["train"] + [a for a in args if a != "--train-az"]))
+        exe = rustinfer.find_exe(name="sba_train", root=ROOT)
+        if exe is None:
+            print(
+                "Native Rust Vulkan trainer (sba_train) is not built.\n"
+                "Build it with: cargo build --release -p sba-core --bin sba_train",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        forwarded = [a for a in args if a != "--train-az"]
+        sys.exit(subprocess.run([exe, *forwarded], cwd=ROOT).returncode)
     if "--eval-az" in args:
-        from az import alphazero
-
-        sys.exit(alphazero.main(["eval"] + [a for a in args if a != "--eval-az"]))
+        print(
+            "--eval-az was retired with the Python/PyTorch stack.\n"
+            "Evaluate AlphaZero with: python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 30 --iters 200",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if "--tui" in args:
-        from az import rustselfplay
-
-        exe = rustselfplay.find_exe(name="sba_tui", root=ROOT)
+        exe = rustinfer.find_exe(name="sba_tui", root=ROOT)
         if exe is None:
             print(
                 "Native Rust TUI (sba_tui) is not built.\n"

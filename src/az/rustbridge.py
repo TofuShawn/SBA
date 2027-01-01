@@ -112,7 +112,7 @@ atexit.register(_flush_handles)
 
 class SbaState(ctypes.Structure):
     """Mirror of the Rust SbaState dump — field order IS the ABI
-    (rust cdylib src/sba-game/src/lib.rs #[repr(C)] SbaState)."""
+    (rust cdylib crates/sba-game/src/lib.rs #[repr(C)] SbaState)."""
 
     _fields_ = [
         ("px", ctypes.c_uint16 * 9),

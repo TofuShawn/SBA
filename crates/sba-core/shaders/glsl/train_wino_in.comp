@@ -1,0 +1,67 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Winograd F(2x2, 3x3) input transform: X[N, C, 9, 9] -> V[16, N*25, C].
+// 5x5 = 25 overlapping 4x4 tiles per 9x9 board (pad=1, stride=2).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer XBuf { float x[]; };
+layout(set = 0, binding = 1) writeonly buffer VBuf { float v_out[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint C;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint T = pc.N * 25u;
+    uint total = T * pc.C;
+    if (gid >= total) return;
+
+    uint t = gid / pc.C;
+    uint c = gid - t * pc.C;
+    uint n = t / 25u;
+    uint tile = t - n * 25u;
+    int ty = int(tile / 5u);
+    int tx = int(tile - uint(ty) * 5u);
+
+    uint base = (n * pc.C + c) * 81u;
+    float d[4][4];
+    for (int r = 0; r < 4; ++r) {
+        int iy = ty * 2 + r - 1;
+        for (int s = 0; s < 4; ++s) {
+            int ix = tx * 2 + s - 1;
+            if (iy >= 0 && iy < 9 && ix >= 0 && ix < 9) {
+                d[r][s] = x[base + uint(iy * 9 + ix)];
+            } else {
+                d[r][s] = 0.0;
+            }
+        }
+    }
+
+    // tmp = B^T * d
+    float tmp[4][4];
+    for (int s = 0; s < 4; ++s) {
+        tmp[0][s] = d[0][s] - d[2][s];
+        tmp[1][s] = d[1][s] + d[2][s];
+        tmp[2][s] = -d[1][s] + d[2][s];
+        tmp[3][s] = d[1][s] - d[3][s];
+    }
+
+    // v = tmp * B
+    uint stride = T * pc.C;
+    for (uint r = 0u; r < 4u; ++r) {
+        float v0 = tmp[r][0] - tmp[r][2];
+        float v1 = tmp[r][1] + tmp[r][2];
+        float v2 = -tmp[r][1] + tmp[r][2];
+        float v3 = tmp[r][1] - tmp[r][3];
+        uint pbase = r * 4u;
+        v_out[(pbase + 0u) * stride + gid] = v0;
+        v_out[(pbase + 1u) * stride + gid] = v1;
+        v_out[(pbase + 2u) * stride + gid] = v2;
+        v_out[(pbase + 3u) * stride + gid] = v3;
+    }
+}

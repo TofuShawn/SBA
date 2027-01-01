@@ -1,0 +1,66 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Winograd F(2x2, 3x3) dW reduction & inverse transform:
+//   dU[p, oc, ic] = sum_{s=0..split_t-1} dU_part[s, p, oc, ic]
+//   dW[oc, ic, 3, 3] = G^T * dU * G -> grads[dw_off..]
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer DUBuf { float du_part[]; };
+layout(set = 0, binding = 1) writeonly buffer GradsBuf { float grads[]; };
+
+layout(push_constant) uniform Push {
+    uint Cin;
+    uint Cout;
+    uint dw_off;
+    uint split_t;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint stride_p = pc.Cout * pc.Cin;
+    if (gid >= stride_p) return;
+
+    uint splits = max(pc.split_t, 1u);
+    float du[16];
+    for (uint p = 0u; p < 16u; ++p) {
+        float acc = 0.0;
+        for (uint s = 0u; s < splits; ++s) {
+            acc += du_part[(s * 16u + p) * stride_p + gid];
+        }
+        du[p] = acc;
+    }
+
+    // tmp = G^T * dU (3x4)
+    // G^T = [[1, 0.5, 0.5, 0], [0, 0.5, -0.5, 0], [0, 0.5, 0.5, 1]]
+    float t00 = du[0] + 0.5 * (du[4] + du[8]);
+    float t01 = du[1] + 0.5 * (du[5] + du[9]);
+    float t02 = du[2] + 0.5 * (du[6] + du[10]);
+    float t03 = du[3] + 0.5 * (du[7] + du[11]);
+
+    float t10 = 0.5 * (du[4] - du[8]);
+    float t11 = 0.5 * (du[5] - du[9]);
+    float t12 = 0.5 * (du[6] - du[10]);
+    float t13 = 0.5 * (du[7] - du[11]);
+
+    float t20 = 0.5 * (du[4] + du[8]) + du[12];
+    float t21 = 0.5 * (du[5] + du[9]) + du[13];
+    float t22 = 0.5 * (du[6] + du[10]) + du[14];
+    float t23 = 0.5 * (du[7] + du[11]) + du[15];
+
+    // dW = tmp * G (3x3)
+    uint out_base = pc.dw_off + gid * 9u;
+    grads[out_base + 0u] = t00 + 0.5 * (t01 + t02);
+    grads[out_base + 1u] = 0.5 * (t01 - t02);
+    grads[out_base + 2u] = 0.5 * (t01 + t02) + t03;
+
+    grads[out_base + 3u] = t10 + 0.5 * (t11 + t12);
+    grads[out_base + 4u] = 0.5 * (t11 - t12);
+    grads[out_base + 5u] = 0.5 * (t11 + t12) + t13;
+
+    grads[out_base + 6u] = t20 + 0.5 * (t21 + t22);
+    grads[out_base + 7u] = 0.5 * (t21 - t22);
+    grads[out_base + 8u] = 0.5 * (t21 + t22) + t23;
+}

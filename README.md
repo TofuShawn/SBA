@@ -33,7 +33,7 @@ a Rust bitboard state engine, and a **torch-free native Vulkan AlphaZero backend
 
 - **Two front ends, shared native core**:
   - **PySide6 Desktop App** (default): custom-painted board, Endfield Dark & IKB Light live skins, interactive win-rate chart, AI assistant + AlphaZero policy heat map, move history with Replay/Re-move, Engine Lab GPU timestamp profiler, and full keyboard navigation.
-  - **Native Rust TUI (`src/sba-tui`)**: zero-Python `ratatui` + `crossterm` binary linking `sba-game` and `sba-engine` in-process, with full mouse & keyboard controls, `B1`–`B9` badges, sealed sub-board reveal, win-rate sparkline, live Endfield/IKB toggle, `N` native-layer modal, `?` keybinding overlay, and shared `config.toml` / `logs/sba.jsonl` telemetry.
+  - **Native Rust TUI (`crates/sba-tui`)**: zero-Python `ratatui` + `crossterm` binary linking `sba-game` and `sba-engine` in-process, with full mouse & keyboard controls, `B1`–`B9` badges, sealed sub-board reveal, win-rate sparkline, live Endfield/IKB toggle, `N` native-layer modal, `?` keybinding overlay, and shared `config.toml` / `logs/sba.jsonl` telemetry.
 - **8 selectable AI engines** (+ experimental engines toggleable in Settings):
   `Random`, `Basic`, `Minimax`, `Minimax Pro` (TT + ID), `MCTS`, `MCTS+GRAVE`, `Solver` (exact 3×3 tablebase `data/tt_normal.bin`), and `AlphaZero` (Ultimate 9×9).
 - **Torch-free cross-vendor Vulkan AlphaZero**:
@@ -67,15 +67,8 @@ Full tables and methodology: [`docs/benchmarks.md`](docs/benchmarks.md), [`docs/
 ```bash
 pip install -r requirements.txt
 python src/tools/build.py                         # builds sba_engine, sba_game, sba_tui
-cargo build --release -p sba-core --bin sba_debug # pure-Vulkan AlphaZero worker
-# On GPU-less hosts: add `--no-default-features --features cpu`
-```
-
-Optional training / evaluation extras (`--train-az` / `--eval-az` only):
-
-```bash
-pip install -r requirements-train.txt
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+cargo build --release -p sba-core --bin sba_debug --bin sba_train # pure-Vulkan AlphaZero inference & trainer
+# On GPU-less hosts (inference only): add `--no-default-features --features simd`
 ```
 
 ### Run
@@ -94,8 +87,8 @@ cargo run --release -p sba-tui # Direct zero-Python TUI launch from source
 python sba.py                  # PySide6 desktop app (default)
 python sba.py --tui            # Native Rust TUI (bin/sba_tui[.exe])
 python sba.py --bench          # Live-progress Rich CLI engine benchmark
-python sba.py --train-az --games 400 --sims 80
-python sba.py --eval-az  --games 30  --sims 200
+python sba.py --bench --ai-a AlphaZero --ai-b MCTS --games 30 --iters 200
+python sba.py --train-az --selfplay-games 400 --sims 200 --out models/az_ultimate.safetensors
 python sba.py --self-test      # Headless pytest suite
 ```
 
@@ -109,7 +102,7 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 | --- | --- |
 | [`docs/architecture.md`](docs/architecture.md) | Layered architecture map, 5-step reading route, crate boundaries, UTTT rules |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | Vulkan CoopMat (7900 XTX & L4), C11 MCTS, Rust state layer, and engine win-rate tables |
-| [`docs/cli.md`](docs/cli.md) | Full CLI flags, `--bench` / `--train-az` / `--eval-az`, Rust TUI controls, `config.toml` |
+| [`docs/cli.md`](docs/cli.md) | Full CLI flags, `--bench` / `--train-az`, Rust TUI controls, `config.toml` |
 | [`docs/Vulkan_Technical_Report.html`](docs/Vulkan_Technical_Report.html) | Native Vulkan compute backend & Cooperative Matrix deep dive |
 | [`docs/AlphaZero_UTTT_Technical_Report.html`](docs/AlphaZero_UTTT_Technical_Report.html) | AlphaZero UTTT training recipe, ablations & equal-budget evaluation |
 | [`docs/tutorial-zh-Hant.md`](docs/tutorial-zh-Hant.md) / [`docs/tutorial-zh.md`](docs/tutorial-zh.md) | From-zero codebase walkthrough (Traditional / Simplified Chinese) |
@@ -136,6 +129,10 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 The engines reimplement these published methods:
 
 - [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018 & [ResNet](https://arxiv.org/abs/1512.03385) — He et al., CVPR 2016: residual dual-head network (`AZNet`) with neural-guided PUCT MCTS trained by self-play
+- [Batch Normalization](https://arxiv.org/abs/1502.03167) — Ioffe & Szegedy, ICML 2015 & [AdamW](https://arxiv.org/abs/1711.05101) — Loshchilov & Hutter, ICLR 2019: 13 BatchNorm2d layers (statically folded into conv weights at inference) and decoupled weight-decay optimization during training
+- [Parallel MCTS & Virtual Loss](https://doi.org/10.1007/978-3-540-87608-3_6) — Chaslot, Winands & van den Herik, CG 2008 & [FPU Reduction](https://arxiv.org/abs/1902.10565) — Wang & Gelly, IEEE CIG 2007 / Wu 2019 (KataGo): wave-batched PUCT search with virtual loss and first-play urgency reduction
+- [Winograd Minimal Filtering](https://arxiv.org/abs/1509.09308) — Lavin & Gray, CVPR 2016 (building on Winograd 1980): `F(2×2, 3×3)` fast convolution (2.25× fewer multiplications) powering both the native Vulkan CoopMat and CPU SIMD inference backends
+- [GotoBLAS](https://doi.org/10.1145/1356052.1356053) — Goto & van de Geijn, ACM TOMS 2008 & [BLIS](https://doi.org/10.1145/2764454) — Van Zee & van de Geijn, ACM TOMS 2015: cache-blocked `pack_a` / pre-packed `B` panel GEMM with register-blocked `MR×NR` micro-kernels in the native CPU SIMD backend
 - [MCTS](https://link.springer.com/chapter/10.1007/978-3-540-75538-8_7) — Coulom 2006: Monte-Carlo tree search with efficient selectivity and backup operators
 - [UCT](https://link.springer.com/chapter/10.1007/11871842_29) — Kocsis & Szepesvári 2006: UCB1-based tree policy
 - [RAVE](https://doi.org/10.1145/1273496.1273531) — Gelly & Silver 2007, ICML: all-moves-as-first (AMAF) statistics inside UCT
@@ -151,7 +148,7 @@ The engines reimplement these published methods:
 
 Copyright (C) 2026 TofuShawn. The split below is also recorded in [NOTICE](NOTICE); the unmodified license texts live in [LICENSE](LICENSE) (GPL-3.0), [LICENSE.docs](LICENSE.docs) (CC BY 4.0), and [LICENSE.models](LICENSE.models) (Apache-2.0).
 
-- **Code** — `src/`, `tests/`, `locales/`, the C engines and all four Rust crates (`sba-core`, `sba-game`, `sba-engine`, `sba-tui`), plus root build/launcher/release scripts (`dev.py`, `sba.py`, `start-tui.bat`, `start-tui.sh`, `Cargo.toml`, `pyproject.toml`, `config.toml`, `.github/workflows/`) — **GNU GPL v3 or later (`GPL-3.0-or-later`)** ([LICENSE](LICENSE)).
+- **Code** — `src/`, `crates/` (`sba-core`, `sba-game`, `sba-engine`, `sba-tui`), `tests/`, `locales/`, the C engines, plus root build/launcher/release scripts (`dev.py`, `sba.py`, `start-tui.bat`, `start-tui.sh`, `Cargo.toml`, `pyproject.toml`, `config.toml`, `.github/workflows/`) — **GNU GPL v3 or later (`GPL-3.0-or-later`)** ([LICENSE](LICENSE)).
 - **Documents & artwork** — `docs/AlphaZero_UTTT_Technical_Report.html`, `docs/Vulkan_Technical_Report.html` (and released HTML/PDF renditions), `docs/tutorial-zh*.md`, and `static/backgrounds/*.svg` — **CC BY 4.0** ([LICENSE.docs](LICENSE.docs)). Attribution: TofuShawn, *SBA — Basically Awful*. Embedded report assets keep their own licenses: Noto Sans TC (SIL OFL 1.1), highlight.js theme (BSD-3-Clause), MathJax 3 (Apache-2.0).
 - **Engineering records** — `docs/decisions.md`, `docs/development.md`, `docs/architecture.md`, `docs/benchmarks.md`, `docs/cli.md`, `CONTRIBUTING.md`, `docs/releases/*.md` — **GPL-3.0-or-later**.
 - **Trained model weights** — `.pt` and `.safetensors` checkpoints published on GitHub Releases — **Apache License 2.0** ([LICENSE.models](LICENSE.models)).

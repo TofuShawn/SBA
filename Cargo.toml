@@ -6,7 +6,7 @@
 
 [workspace]
 resolver = "2"
-members = ["src/sba-game", "src/sba-core", "src/sba-engine", "src/sba-tui"]
+members = ["crates/sba-game", "crates/sba-core", "crates/sba-engine", "crates/sba-tui"]
 
 [profile.release]
 opt-level = 3

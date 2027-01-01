@@ -202,31 +202,3 @@ def test_ai_routes_to_rustinfer_without_torch(monkeypatch, tmp_path):
     assert ai.alphazero_move(g, budget=123) == (2, 3)
     assert ai.az_policy_priors(g) == {(2, 3): 0.6, (2, 4): 0.4}
     assert ai.az_policy_priors(NormalGame()) is None
-
-
-def test_save_model_writes_single_safetensors(tmp_path):
-    torch = pytest.importorskip("torch")
-    from az import alphazero
-
-    model = alphazero.AZNet(9, channels=8, blocks=1).eval()
-    st_path = tmp_path / "az_ultimate.safetensors"
-    alphazero._save_model(model, 9, 8, 1, str(st_path))
-    assert st_path.exists()
-    assert not (tmp_path / "az_ultimate.pt").exists()
-    loaded, size, ch, blk = alphazero.load_checkpoint(str(st_path), device="cpu")
-    assert (size, ch, blk) == (9, 8, 1)
-    assert len(loaded.state_dict()) == len(model.state_dict())
-
-    # Normal (3x3) also writes a single .safetensors checkpoint
-    st3 = tmp_path / "az_normal.safetensors"
-    m3 = alphazero.AZNet(3, channels=8, blocks=1).eval()
-    alphazero._save_model(m3, 3, 8, 1, str(st3))
-    assert st3.exists() and not (tmp_path / "az_normal.pt").exists()
-    _, size3, ch3, blk3 = alphazero.load_checkpoint(str(st3), device="cpu")
-    assert (size3, ch3, blk3) == (3, 8, 1)
-
-    # Legacy .pt remains readable via load_checkpoint for backwards compatibility
-    legacy_pt = tmp_path / "legacy.pt"
-    torch.save({"state_dict": model.state_dict(), "size": 9, "channels": 8, "blocks": 1}, legacy_pt)
-    _, sl, cl, bl = alphazero.load_checkpoint(str(legacy_pt), device="cpu")
-    assert (sl, cl, bl) == (9, 8, 1)

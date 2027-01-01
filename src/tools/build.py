@@ -6,7 +6,7 @@ state layer) and sba_engine.dll/.so (the native engine: Rust dispatch linking
 the C search kernels).
 
 Since D97 both artifacts are Rust cdylibs built by cargo. The C kernels
-(`src/engines/*.c`) are compiled by `src/sba-engine/build.rs`; this script no
+(`src/engines/*.c`) are compiled by `crates/sba-engine/build.rs`; this script no
 longer invokes a C compiler itself.
 
 Cargo route:

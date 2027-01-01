@@ -1,0 +1,97 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Winograd F(2x2, 3x3) filter transform: U = G * W * G^T -> U[16, Out, In].
+// flip_t == 0 (forward): Out = Cout, In = Cin, W[oc, ic, ky, kx].
+// flip_t == 1 (bwd_in):  Out = Cin, In = Cout, W[oc, ic, 2-ky, 2-kx] transposed.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 1) writeonly buffer UBuf { float u_out[]; };
+
+layout(push_constant) uniform Push {
+    uint Cin;
+    uint Cout;
+    uint w_off;
+    uint flip_t;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint total = pc.Cout * pc.Cin;
+    if (gid >= total) return;
+
+    uint out_i;
+    uint in_i;
+    uint oc;
+    uint ic;
+    uint out_dim;
+    uint in_dim;
+    if (pc.flip_t == 0u) {
+        out_dim = pc.Cout;
+        in_dim = pc.Cin;
+        out_i = gid / in_dim;
+        in_i = gid - out_i * in_dim;
+        oc = out_i;
+        ic = in_i;
+    } else {
+        out_dim = pc.Cin;
+        in_dim = pc.Cout;
+        out_i = gid / in_dim;
+        in_i = gid - out_i * in_dim;
+        ic = out_i;
+        oc = in_i;
+    }
+
+    uint wbase = pc.w_off + (oc * pc.Cin + ic) * 9u;
+    float g[9];
+    if (pc.flip_t == 0u) {
+        for (uint i = 0u; i < 9u; ++i) g[i] = params[wbase + i];
+    } else {
+        for (uint i = 0u; i < 9u; ++i) g[i] = params[wbase + (8u - i)];
+    }
+
+    // t = G * g (4x3)
+    float t00 = g[0];
+    float t01 = g[1];
+    float t02 = g[2];
+    float t10 = 0.5 * (g[0] + g[3] + g[6]);
+    float t11 = 0.5 * (g[1] + g[4] + g[7]);
+    float t12 = 0.5 * (g[2] + g[5] + g[8]);
+    float t20 = 0.5 * (g[0] - g[3] + g[6]);
+    float t21 = 0.5 * (g[1] - g[4] + g[7]);
+    float t22 = 0.5 * (g[2] - g[5] + g[8]);
+    float t30 = g[6];
+    float t31 = g[7];
+    float t32 = g[8];
+
+    // u = t * G^T (4x4)
+    float u[16];
+    u[0]  = t00;
+    u[1]  = 0.5 * (t00 + t01 + t02);
+    u[2]  = 0.5 * (t00 - t01 + t02);
+    u[3]  = t02;
+
+    u[4]  = t10;
+    u[5]  = 0.5 * (t10 + t11 + t12);
+    u[6]  = 0.5 * (t10 - t11 + t12);
+    u[7]  = t12;
+
+    u[8]  = t20;
+    u[9]  = 0.5 * (t20 + t21 + t22);
+    u[10] = 0.5 * (t20 - t21 + t22);
+    u[11] = t22;
+
+    u[12] = t30;
+    u[13] = 0.5 * (t30 + t31 + t32);
+    u[14] = 0.5 * (t30 - t31 + t32);
+    u[15] = t32;
+
+    uint stride = out_dim * in_dim;
+    uint idx = out_i * in_dim + in_i;
+    for (uint p = 0u; p < 16u; ++p) {
+        u_out[p * stride + idx] = u[p];
+    }
+}

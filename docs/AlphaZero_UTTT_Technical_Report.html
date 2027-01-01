@@ -235,7 +235,7 @@ window.MathJax = {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-2">
-  <label class="codecap" for="cb-2"><span><span class="tag">src/sba-game/src/lib.rs</span> 第 219–263 行 — legal_into()/legal()：active_macro 與 Wildcard 兩種分支</span><span>遞移規則（Rust）</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-2"><span><span class="tag">crates/sba-game/src/lib.rs</span> 第 219–263 行 — legal_into()/legal()：active_macro 與 Wildcard 兩種分支</span><span>遞移規則（Rust）</span><span class="code-hint"></span></label>
   <pre><code class="language-rust">    /// Writes legal move codes k = m*9+i into `out` without heap allocation
     /// and returns the number of legal moves written. Same filter order as
     /// sba_game_legal: closed macro / active-macro routing -&gt; unoccupied cell.
@@ -301,7 +301,7 @@ window.MathJax = {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-rs1">
-  <label class="codecap" for="cb-rs1"><span><span class="tag">src/sba-game/src/lib.rs</span> 第 112–123、182–217 行 — SbaState dump 與 apply 狀態機</span><span>規則核心（Rust）</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-rs1"><span><span class="tag">crates/sba-game/src/lib.rs</span> 第 112–123、182–217 行 — SbaState dump 與 apply 狀態機</span><span>規則核心（Rust）</span><span class="code-hint"></span></label>
   <pre><code class="language-rust">/// A full state dump for encode-from-bits and the Python parity fuzz.
 /// Field order IS the ABI — rustbridge.SbaState mirrors it exactly.
 #[repr(C)]
@@ -359,7 +359,7 @@ pub struct SbaState {
   <label class="codecap" for="cb-rs2"><span><span class="tag">src/az/rustbridge.py</span> 第 113–125 行 — SbaState 鏡像</span><span>ctypes ABI</span><span class="code-hint"></span></label>
   <pre><code class="language-python">class SbaState(ctypes.Structure):
     """Mirror of the Rust SbaState dump — field order IS the ABI
-    (rust cdylib src/sba-game/src/lib.rs #[repr(C)] SbaState)."""
+    (rust cdylib crates/sba-game/src/lib.rs #[repr(C)] SbaState)."""
 
     _fields_ = [
         ("px", ctypes.c_uint16 * 9),
@@ -419,7 +419,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-5">
-  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py</span> 第 99–117 行 — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-5"><span><span class="tag">src/az/alphazero.py (legacy, retired)</span> — encode()：Ultimate 走 Rust 批量張量、Normal 走 NumPy</span><span>DL 接口</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def encode(game):
     """Return tensor [4, size, size]:
     plane 0 = X marks, plane 1 = O marks, plane 2 = turn (1.0 if X to move),
@@ -810,7 +810,7 @@ pub struct SbaState {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-13">
-  <label class="codecap" for="cb-13"><span><span class="tag">src/sba-engine/src/tablebase.rs</span> 第 70–80、155–179 行 — Tablebase::solve() 與 solver_move()：表驅動 3^9 查表（D97：Rust 求解）</span><span>Solver</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-13"><span><span class="tag">crates/sba-engine/src/tablebase.rs</span> 第 70–80、155–179 行 — Tablebase::solve() 與 solver_move()：表驅動 3^9 查表（D97：Rust 求解）</span><span>Solver</span><span class="code-hint"></span></label>
   <pre><code class="language-python">    pub fn solve() -&gt; Tablebase {
         let mut memo = vec![2i8; STATES];
         let mut board = [EMPTY; 9];
@@ -906,7 +906,7 @@ pub fn solver_move(game: &amp;Normal) -&gt; Option&lt;usize&gt; {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-14">
-  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py</span> 第 132–170 行 — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-14"><span><span class="tag">src/az/alphazero.py (legacy, retired)</span> — ResBlock 與 AZNet 雙頭網路</span><span>神經網路</span><span class="code-hint"></span></label>
   <pre><code class="language-python">class ResBlock(nn.Module):
     def __init__(self, channels):
         super().__init__()
@@ -1015,7 +1015,7 @@ v_{\mathrm{leaf}}(s) = v_\theta(s)
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-16">
-  <label class="codecap" for="cb-16"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 77–162 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-16"><span><span class="tag">crates/sba-core/src/wave.rs</span> 第 77–162 行 — search_wave（一）：虛擬損失、backprop 與葉子收集</span><span>搜尋主體</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
 /// Virtual loss along a leaf-&gt;root chain (`v_visits += 1.0`, `v_wins += vl`).
 fn add_virtual_loss(tree: &amp;mut Tree, mut cur: u32, vl: f32) {
@@ -1108,7 +1108,7 @@ fn search_wave(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-17">
-  <label class="codecap" for="cb-17"><span><span class="tag">src/sba-core/src/wave.rs</span> 第 163–199 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-17"><span><span class="tag">crates/sba-core/src/wave.rs</span> 第 163–199 行 — search_wave（二）：批次推論、real backprop 與全展開</span><span>批次整合</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
         // ---- ONE batched evaluate, then real backprop + expansion each ----
         if !batch.is_empty() {
@@ -1178,7 +1178,7 @@ p(a) \propto N(s,a)^{1/\tau}
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-18">
-  <label class="codecap" for="cb-18"><span><span class="tag">src/sba-core/src/runner.rs</span> 第 181–243 行 — play_game_with_target/play_game_with_schedule：神經 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-18"><span><span class="tag">crates/sba-core/src/runner.rs</span> 第 181–243 行 — play_game_with_target/play_game_with_schedule：神經 MCTS 採樣與 (s, π, z)</span><span>自對弈</span><span class="code-hint"></span></label>
   <pre><code class="language-python">pub fn play_game_with_target(
     start: SbaGame,
     eval: &amp;mut dyn Evaluator,
@@ -1246,7 +1246,7 @@ pub fn play_game_with_schedule(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-19">
-  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py</span> 第 587–679 行 — _optimize_step：D4 增強、KL／CE 損失、固定 128 批次與選配 AMP</span><span>訓練步</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-19"><span><span class="tag">src/az/alphazero.py (legacy, retired)</span> — _optimize_step：D4 增強、KL／CE 損失、固定 128 批次與選配 AMP</span><span>訓練步</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _optimize_step(
     model,
     optimizer,
@@ -1353,7 +1353,7 @@ pub fn play_game_with_schedule(
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-20">
-  <label class="codecap" for="cb-20"><span><span class="tag">src/az/rustselfplay.py</span> 第 261–298、421–486 行 — _partition_round/run_round：K 個 exe 進程分攤、共用截止時限與整輪重派</span><span>多進程</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-20"><span><span class="tag">src/az/rustselfplay.py (legacy, retired)</span> — _partition_round/run_round：K 個 exe 進程分攤、共用截止時限與整輪重派</span><span>多進程</span><span class="code-hint"></span></label>
   <pre><code class="language-python">def _partition_round(args, procs):
     """Split one round across `procs` exe processes: disjoint game
     counts (games/procs rounded up for every process except the last, which
@@ -1467,7 +1467,7 @@ def run_round(args, *, exe, on_event=None, timeout=MP_GAME_TIMEOUT, popen=None, 
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c3">
-  <label class="codecap" for="cb-c3"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 120–155 行 — parse_pro/parse_pro_time：開關直達 C（D97）</span><span>Opts 橋</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c3"><span><span class="tag">crates/sba-engine/src/engine.rs</span> 第 120–155 行 — parse_pro/parse_pro_time：開關直達 C（D97）</span><span>Opts 橋</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
 fn parse_pro(v: Option&lt;&amp;Value&gt;) -&gt; CProOpts {
     let mut o = CProOpts::default();
@@ -1517,7 +1517,7 @@ fn parse_pro_time(v: Option&lt;&amp;Value&gt;) -&gt; (CProOpts, i32) {
 
 <div class="code-block">
   <input class="code-toggle" type="checkbox" id="cb-c4">
-  <label class="codecap" for="cb-c4"><span><span class="tag">src/sba-engine/src/engine.rs</span> 第 46–64、257–322 行 — pop_prev/park_prev 與 mcts_move：執行緒編排與重用 pop（D97）</span><span>根並行</span><span class="code-hint"></span></label>
+  <label class="codecap" for="cb-c4"><span><span class="tag">crates/sba-engine/src/engine.rs</span> 第 46–64、257–322 行 — pop_prev/park_prev 與 mcts_move：執行緒編排與重用 pop（D97）</span><span>根並行</span><span class="code-hint"></span></label>
   <pre><code class="language-python">
 fn pop_prev(key: &amp;'static str, reuse: bool) -&gt; Option&lt;CTree&gt; {
     if !reuse {

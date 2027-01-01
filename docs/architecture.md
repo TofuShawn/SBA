@@ -11,7 +11,7 @@ For the full engineering decision history (`D1`–`D98+`), see [`docs/decisions.
 ```
       UI LAYER (pick one — two front ends, shared native backend)
   +------------------------+      +------------------------+
-  | src/ui/qtui.py   [5a]  |      | src/sba-tui/     [5b]  |
+  | src/ui/qtui.py   [5a]  |      | crates/sba-tui/  [5b]  |
   | PySide6 desktop app    |      | Native Rust TUI        |
   | (qt_game / qt_lab)     |      | (ratatui + crossterm)  |
   +-----------+------------+      +-----------+------------+
@@ -20,7 +20,7 @@ For the full engineering decision history (`D1`–`D98+`), see [`docs/decisions.
   +-----------v-------------------------------+------------+
   | src/session/SBA.py  [4]                                |
   | CLI entry · session state · bilingual strings          |
-  | --qt / --tui / --bench / --train-az / --eval-az        |
+  | --qt / --tui / --bench / --train-az                      |
   +---------------------------+----------------------------+
                               |
       ENGINE LAYER            v
@@ -53,11 +53,11 @@ For the full engineering decision history (`D1`–`D98+`), see [`docs/decisions.
   SIDE CAR (loads in from the side)
     config.toml -------------- > src/config.py         engine switches + session defaults (D11)
     src/eventlog.py + rs ----- > logs/sba.jsonl        structured JSONL telemetry (QtUI + Rust TUI)
-    src/sba-engine (Rust+C) -- > bin/sba_engine.dll|so C11 MCTS/GRAVE/Minimax, Basic/books, Normal tablebase (D97)
-    src/sba-game (Rust) ------ > bin/sba_game.dll|so   packed bitboard state layer (D48)
-    src/sba-core (Rust+VK) --- > bin/sba_debug[.exe]   torch-free Vulkan AlphaZero IPC worker (`serve`)
+    crates/sba-engine (Rust+C) > bin/sba_engine.dll|so C11 MCTS/GRAVE/Minimax, Basic/books, Normal tablebase (D97)
+    crates/sba-game (Rust) --- > bin/sba_game.dll|so   packed bitboard state layer (D48)
+    crates/sba-core (Rust+VK)  > bin/sba_debug[.exe]   torch-free Vulkan AlphaZero IPC worker (`serve`)
                                > bin/sba_selfplay[.exe] wave-batched self-play + safetensors records
-    src/sba-tui (Rust) ------- > bin/sba_tui[.exe]     zero-Python standalone terminal client
+    crates/sba-tui (Rust) ---- > bin/sba_tui[.exe]     zero-Python standalone terminal client
     static/ (qss·fonts·bg) --- > src/ui/qtui.py        Endfield & IKB stylesheets, OFL fonts, backdrops
     tests/ -------------------                         headless pytest: rules, AI, C/Rust parity, golden vectors
 ```
@@ -66,13 +66,13 @@ For the full engineering decision history (`D1`–`D98+`), see [`docs/decisions.
 
 ## Reading Route (1 → 5)
 
-1. **`src/core/game.py` & `src/az/rustbridge.py`** — Normal 3×3 rules live in `game.py` (`NormalGame`), while Ultimate 9×9 rules live in the Rust state layer `rustbridge.py` (`RustUltimateGame`, backed by `src/sba-game/`). Start with the forced-macro routing rule.
-2. **`src/engines/ai.py` (facade)** — Everything below the facade is the `sba_engine` cdylib reached through `engines/native.py` (JSON in / JSON out): move dispatch, C search kernels, Basic/books, Normal tablebase, and position analysis all live in `src/sba-engine/` (D97). Skim `get_ai_move` → `native.move` → `analyze_position`.
+1. **`src/core/game.py` & `src/az/rustbridge.py`** — Normal 3×3 rules live in `game.py` (`NormalGame`), while Ultimate 9×9 rules live in the Rust state layer `rustbridge.py` (`RustUltimateGame`, backed by `crates/sba-game/`). Start with the forced-macro routing rule.
+2. **`src/engines/ai.py` (facade)** — Everything below the facade is the `sba_engine` cdylib reached through `engines/native.py` (JSON in / JSON out): move dispatch, C search kernels, Basic/books, Normal tablebase, and position analysis all live in `crates/sba-engine/` (D97). Skim `get_ai_move` → `native.move` → `analyze_position`.
 3. **`src/az/alphazero.py`** — Read `train()` and `self_play_game()`; self-play runs through `src/az/rustselfplay.py` → `sba_selfplay`, and runtime play/priors go through `src/az/rustinfer.py` → `sba_debug serve` (zero `torch` at runtime).
-4. **`src/session/SBA.py`** — Session state, unified CLI routing (`--qt`, `--tui`, `--bench`, `--train-az`, `--eval-az`, `--self-test`, `--build-tables`), and engine capability matrix.
+4. **`src/session/SBA.py`** — Session state, unified CLI routing (`--qt`, `--tui`, `--bench`, `--train-az`, `--self-test`, `--build-tables`), and engine capability matrix.
 5. **UI front ends** — Both front ends share `config.toml`, `logs/sba.jsonl`, and the native engines:
    - Desktop: `src/ui/qtui.py` (facade), `src/ui/qt_game.py` (`GamePage` + win-rate chart), `src/ui/qt_board.py` (`BoardWidget`), `src/ui/qt_lab.py` (`EnginePage` GPU profiler).
-   - Terminal: `src/sba-tui/src/` (`main.rs`, `state.rs`, `theme.rs`, `ui/menu.rs`, `ui/board.rs`, `ui/hud.rs`, `eventlog.rs`).
+   - Terminal: `crates/sba-tui/src/` (`main.rs`, `state.rs`, `theme.rs`, `ui/menu.rs`, `ui/board.rs`, `ui/hud.rs`, `eventlog.rs`).
 
 ---
 

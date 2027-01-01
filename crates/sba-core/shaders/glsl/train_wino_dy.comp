@@ -1,0 +1,69 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Winograd F(2x2, 3x3) dY transform for backward dW:
+//   E = A * dY_tile(2x2) * A^T -> E[16, N*25, C].
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer DYBuf { float dy[]; };
+layout(set = 0, binding = 1) writeonly buffer EBuf { float e_out[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint C;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint T = pc.N * 25u;
+    uint total = T * pc.C;
+    if (gid >= total) return;
+
+    uint t = gid / pc.C;
+    uint c = gid - t * pc.C;
+    uint n = t / 25u;
+    uint tile = t - n * 25u;
+    int ty = int(tile / 5u);
+    int tx = int(tile - uint(ty) * 5u);
+
+    uint base = (n * pc.C + c) * 81u;
+    int y0 = ty * 2;
+    int y1 = y0 + 1;
+    int x0 = tx * 2;
+    int x1 = x0 + 1;
+
+    float d00 = (y0 < 9 && x0 < 9) ? dy[base + uint(y0 * 9 + x0)] : 0.0;
+    float d01 = (y0 < 9 && x1 < 9) ? dy[base + uint(y0 * 9 + x1)] : 0.0;
+    float d10 = (y1 < 9 && x0 < 9) ? dy[base + uint(y1 * 9 + x0)] : 0.0;
+    float d11 = (y1 < 9 && x1 < 9) ? dy[base + uint(y1 * 9 + x1)] : 0.0;
+
+    // tmp = A * d (4x2): rows [d0, d0+d1, d0-d1, -d1]
+    float t00 = d00,       t01 = d01;
+    float t10 = d00 + d10, t11 = d01 + d11;
+    float t20 = d00 - d10, t21 = d01 - d11;
+    float t30 = -d10,      t31 = -d11;
+
+    // e = tmp * A^T (4x4): each row [a, b] -> [a, a+b, a-b, -b]
+    uint stride = T * pc.C;
+    e_out[0u  * stride + gid] = t00;
+    e_out[1u  * stride + gid] = t00 + t01;
+    e_out[2u  * stride + gid] = t00 - t01;
+    e_out[3u  * stride + gid] = -t01;
+
+    e_out[4u  * stride + gid] = t10;
+    e_out[5u  * stride + gid] = t10 + t11;
+    e_out[6u  * stride + gid] = t10 - t11;
+    e_out[7u  * stride + gid] = -t11;
+
+    e_out[8u  * stride + gid] = t20;
+    e_out[9u  * stride + gid] = t20 + t21;
+    e_out[10u * stride + gid] = t20 - t21;
+    e_out[11u * stride + gid] = -t21;
+
+    e_out[12u * stride + gid] = t30;
+    e_out[13u * stride + gid] = t30 + t31;
+    e_out[14u * stride + gid] = t30 - t31;
+    e_out[15u * stride + gid] = -t31;
+}

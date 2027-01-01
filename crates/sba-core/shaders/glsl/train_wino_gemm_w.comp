@@ -1,0 +1,107 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// 16-batch Split-T Winograd FP32 SGEMM for backward dW:
+//   dU_part[s, p, oc, ic] = sum_{t in slice s} E[p, t, oc] * V[p, t, ic]
+// 64x64 LDS tile + 4x4 register blocking, 100% coalesced channel loads, zero divisions.
+// Dispatch: gx = ceil(Cin / 64), gy = ceil(Cout / 64), gz = 16 * split_t.
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer EBuf { float e_in[]; };
+layout(set = 0, binding = 1) readonly buffer VBuf { float v_in[]; };
+layout(set = 0, binding = 2) writeonly buffer DUBuf { float du_out[]; };
+
+layout(push_constant) uniform Push {
+    uint T;
+    uint Cin;
+    uint Cout;
+    uint split_t;
+} pc;
+
+shared float As[64][17];
+shared float Bs[16][65];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint tid = ly * 16u + lx;
+
+    uint gz = gl_WorkGroupID.z;
+    uint splits = max(pc.split_t, 1u);
+    uint p = gz / splits;
+    uint s = gz - p * splits;
+
+    uint col_base = gl_WorkGroupID.x * 64u; // ic
+    uint row_base = gl_WorkGroupID.y * 64u; // oc
+
+    uint chunk = (((pc.T + splits - 1u) / splits) + 15u) & ~15u;
+    uint t_start = s * chunk;
+    uint t_end = min(t_start + chunk, pc.T);
+
+    uint e_base = p * pc.T * pc.Cout;
+    uint v_base = p * pc.T * pc.Cin;
+
+    // Coalesced along channels: 64 consecutive threads read 64 consecutive oc (As) and ic (Bs).
+    uint ch_loc = tid & 63u;
+    uint t_loc0 = tid >> 6u; // 0..3, stride +4 covers 16 t-steps
+    uint a_row = row_base + ch_loc;
+    uint b_col = col_base + ch_loc;
+    bool a_ok = (a_row < pc.Cout);
+    bool b_ok = (b_col < pc.Cin);
+
+    float acc[4][4];
+    for (uint r = 0u; r < 4u; ++r) {
+        for (uint c = 0u; c < 4u; ++c) {
+            acc[r][c] = 0.0;
+        }
+    }
+
+    for (uint t0 = t_start; t0 < t_end; t0 += 16u) {
+        for (uint i = 0u; i < 4u; ++i) {
+            uint tl = t_loc0 + i * 4u;
+            uint ti = t0 + tl;
+            bool ti_ok = (ti < t_end);
+            As[ch_loc][tl] = (ti_ok && a_ok) ? e_in[e_base + ti * pc.Cout + a_row] : 0.0;
+            Bs[tl][ch_loc] = (ti_ok && b_ok) ? v_in[v_base + ti * pc.Cin + b_col] : 0.0;
+        }
+
+        barrier();
+
+        uint r_off = ly * 4u;
+        uint c_off = lx * 4u;
+        for (uint k = 0u; k < 16u; ++k) {
+            float ar[4];
+            float br[4];
+            ar[0] = As[r_off + 0u][k];
+            ar[1] = As[r_off + 1u][k];
+            ar[2] = As[r_off + 2u][k];
+            ar[3] = As[r_off + 3u][k];
+            br[0] = Bs[k][c_off + 0u];
+            br[1] = Bs[k][c_off + 1u];
+            br[2] = Bs[k][c_off + 2u];
+            br[3] = Bs[k][c_off + 3u];
+            for (uint r = 0u; r < 4u; ++r) {
+                acc[r][0] = fma(ar[r], br[0], acc[r][0]);
+                acc[r][1] = fma(ar[r], br[1], acc[r][1]);
+                acc[r][2] = fma(ar[r], br[2], acc[r][2]);
+                acc[r][3] = fma(ar[r], br[3], acc[r][3]);
+            }
+        }
+
+        barrier();
+    }
+
+    uint out_base = (s * 16u + p) * pc.Cout * pc.Cin;
+    for (uint r = 0u; r < 4u; ++r) {
+        uint row = row_base + ly * 4u + r;
+        if (row >= pc.Cout) continue;
+        for (uint c = 0u; c < 4u; ++c) {
+            uint col = col_base + lx * 4u + c;
+            if (col < pc.Cin) {
+                du_out[out_base + row * pc.Cin + col] = acc[r][c];
+            }
+        }
+    }
+}

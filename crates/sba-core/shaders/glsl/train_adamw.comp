@@ -1,0 +1,63 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Global gradient clipping + decoupled AdamW update (matches PyTorch
+// `clip_grad_norm_(..., max_norm)` + `torch.optim.AdamW`).
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 1) readonly buffer GradsBuf { float grads[]; };
+layout(set = 0, binding = 2) buffer MBuf { float m_buf[]; };
+layout(set = 0, binding = 3) buffer VBuf { float v_buf[]; };
+layout(set = 0, binding = 4) readonly buffer PartialBuf { float partial[]; };
+
+layout(push_constant) uniform Push {
+    uint total_params;
+    uint num_groups;
+    float lr;
+    float beta1;
+    float beta2;
+    float eps;
+    float weight_decay;
+    float max_grad_norm;
+    float bias_corr1;
+    float bias_corr2;
+} pc;
+
+shared float s_clip_scale;
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    if (tid == 0u) {
+        float scale = 1.0;
+        if (pc.max_grad_norm > 0.0) {
+            float sum_sq = 0.0;
+            for (uint g = 0u; g < pc.num_groups; ++g) {
+                sum_sq += partial[g];
+            }
+            float norm = sqrt(sum_sq);
+            if (norm > pc.max_grad_norm) {
+                scale = pc.max_grad_norm / (norm + 1e-6);
+            }
+        }
+        s_clip_scale = scale;
+    }
+    barrier();
+
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pc.total_params) return;
+
+    float g = grads[idx] * s_clip_scale;
+    float p = params[idx] * (1.0 - pc.lr * pc.weight_decay);
+    float m = pc.beta1 * m_buf[idx] + (1.0 - pc.beta1) * g;
+    float v = pc.beta2 * v_buf[idx] + (1.0 - pc.beta2) * g * g;
+    float m_hat = m / pc.bias_corr1;
+    float v_hat = v / pc.bias_corr2;
+    p -= pc.lr * m_hat / (sqrt(v_hat) + pc.eps);
+
+    params[idx] = p;
+    m_buf[idx] = m;
+    v_buf[idx] = v;
+}

@@ -107,10 +107,10 @@ Follow Conventional Commits as templated in `.gitmessage` (enable locally with
   ctypes state wrapper (`rustbridge.py`) for `bin/sba_game.dll`/`.so`
 - `src/ui/`: PySide6 desktop app (`qtui.py`, `qt_game.py`, `qt_lab.py`) and
   console output helper (`cli_output.py`)
-- `src/sba-tui/`: Standalone native Rust terminal app (`ratatui` + `crossterm`)
+- `crates/sba-tui/`: Standalone native Rust terminal app (`ratatui` + `crossterm`)
 - `src/session/`: Session state and entry routing (`SBA.py`, wrapped by root
   `sba.py`)
-- `src/sba-game/`, `src/sba-core/`, `src/sba-engine/`: Workspace Cargo crates
+- `crates/sba-game/`, `crates/sba-core/`, `crates/sba-engine/`: Workspace Cargo crates
   sharing root `Cargo.toml`, `Cargo.lock`, and `target/`. `sba-engine` is the
   native engine cdylib (D97): it links the C search kernels and owns the move
   dispatch, tree-reuse cache, Basic heuristic, opening books, the 3×3

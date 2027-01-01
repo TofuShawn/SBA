@@ -62,16 +62,17 @@ jobs:
       - name: Build native engines (sba_engine.dll + sba_game.dll)
         run: python src/tools/build.py
 
-      - name: Build sba_debug (native Vulkan)
+      - name: Build sba_debug & sba_train (native Vulkan)
         shell: bash
         run: |
-          cargo build --release -p sba-core --bin sba_debug
+          cargo build --release -p sba-core --bin sba_debug --bin sba_train
           cp target/release/sba_debug.exe bin/sba_debug.exe
+          cp target/release/sba_train.exe bin/sba_train.exe
 
       - name: Smoke-load the engines
         shell: bash
         run: |
-          # All three artifacts are hard requirements of this package. build.py
+          # All artifacts are hard requirements of this package. build.py
           # treats a missing cargo as "skip with a note", so assert the
           # artifacts here rather than let a silently degraded zip ship.
           test -f bin/sba_engine.dll || {
@@ -80,12 +81,15 @@ jobs:
             echo "sba_game.dll missing — Ultimate cannot run"; exit 1; }
           test -f bin/sba_debug.exe || {
             echo "sba_debug.exe missing — AlphaZero cannot run torch-free"; exit 1; }
+          test -f bin/sba_train.exe || {
+            echo "sba_train.exe missing — native Vulkan trainer missing"; exit 1; }
           test -f bin/sba_tui.exe || {
             echo "sba_tui.exe missing — zero-Python TUI cannot run"; exit 1; }
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.dll'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.dll'); print('game layer ok')"
           ./bin/sba_debug.exe --help > /dev/null
-          echo "sba_debug ok"
+          ./bin/sba_train.exe --help > /dev/null
+          echo "sba_debug & sba_train ok"
 
       - name: Resolve release tag
         id: tag
@@ -127,6 +131,7 @@ jobs:
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
               z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
+              z.write('bin/sba_train.exe', 'bin/sba_train.exe')
               z.write('bin/sba_tui.exe', 'bin/sba_tui.exe')
           print('packed: tracked start.bat + engines')
           PY
@@ -185,6 +190,7 @@ jobs:
               z.write('bin/sba_engine.dll', 'bin/sba_engine.dll')
               z.write('bin/sba_game.dll', 'bin/sba_game.dll')
               z.write('bin/sba_debug.exe', 'bin/sba_debug.exe')
+              z.write('bin/sba_train.exe', 'bin/sba_train.exe')
               z.write('bin/sba_tui.exe', 'bin/sba_tui.exe')
           print('packed: generated start.bat + engines')
           PY
@@ -236,12 +242,8 @@ jobs:
           cp docs/share/pdf/report_en.pdf "dist/SBA-${TAG}-report-en.pdf"
           cp docs/static/Vulkan_Technical_Report.html "dist/SBA-${TAG}-vulkan-report.html"
           cp docs/static/Vulkan_Technical_Report.zh-Hans.html "dist/SBA-${TAG}-vulkan-report-zh-Hans.html"
-          if [ -f docs/latex/main.pdf ]; then
-            cp docs/latex/main.pdf "dist/SBA-${TAG}-paper.pdf"
-          fi
-          if [ -f docs/latex/vulkan.pdf ]; then
-            cp docs/latex/vulkan.pdf "dist/SBA-${TAG}-vulkan-paper.pdf"
-          fi
+          # Academic LaTeX paper PDFs (docs/latex/main.pdf, vulkan.pdf) are
+          # intentionally withheld from release assets until arXiv DOIs are finalized.
 
       - uses: actions/upload-artifact@v7
         with:
@@ -269,10 +271,11 @@ jobs:
       - name: Build native engines (sba_engine.so + sba_game.so)
         run: python src/tools/build.py
 
-      - name: Build sba_debug (native Vulkan)
+      - name: Build sba_debug & sba_train (native Vulkan)
         run: |
-          cargo build --release -p sba-core --bin sba_debug
+          cargo build --release -p sba-core --bin sba_debug --bin sba_train
           cp target/release/sba_debug bin/sba_debug
+          cp target/release/sba_train bin/sba_train
 
       - name: Smoke-load the engines
         run: |
@@ -282,13 +285,16 @@ jobs:
             echo "sba_game.so missing — Ultimate cannot run"; exit 1; }
           test -f bin/sba_debug || {
             echo "sba_debug missing — AlphaZero cannot run torch-free"; exit 1; }
+          test -f bin/sba_train || {
+            echo "sba_train missing — native Vulkan trainer missing"; exit 1; }
           test -f bin/sba_tui || {
             echo "sba_tui missing — zero-Python TUI cannot run"; exit 1; }
-          ldd -r bin/sba_engine.so bin/sba_game.so bin/sba_debug bin/sba_tui
+          ldd -r bin/sba_engine.so bin/sba_game.so bin/sba_debug bin/sba_train bin/sba_tui
           python -c "import ctypes; ctypes.CDLL('bin/sba_engine.so'); print('engine ok')"
           python -c "import ctypes; ctypes.CDLL('bin/sba_game.so'); print('game layer ok')"
           ./bin/sba_debug --help > /dev/null
-          echo "sba_debug ok"
+          ./bin/sba_train --help > /dev/null
+          echo "sba_debug & sba_train ok"
 
       - name: Resolve release tag
         id: tag
@@ -378,6 +384,7 @@ jobs:
               add_exec(tf, 'bin/sba_engine.so', 'bin/sba_engine.so')
               add_exec(tf, 'bin/sba_game.so', 'bin/sba_game.so')
               add_exec(tf, 'bin/sba_debug', 'bin/sba_debug')
+              add_exec(tf, 'bin/sba_train', 'bin/sba_train')
               add_exec(tf, 'bin/sba_tui', 'bin/sba_tui')
           PY
           gzip -9 -n "$TAR"

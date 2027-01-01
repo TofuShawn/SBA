@@ -869,7 +869,7 @@ footer {
     <div class="flow-step">
       <span class="fs-no">01 · BN FOLDING</span>
       <b>靜態 Conv+BN 折疊</b>
-      <span>載入 <span class="kbd">.safetensors</span> 時於 <span class="kbd">weights.rs</span> 將 μ、σ、γ、β 合併進卷積核與偏置，推論期零 BN 核心、零額外顯存頻寬。</span>
+      <span>載入 <span class="kbd">.safetensors</span> 時於 <span class="kbd">weights.rs</span> 將 μ、σ、γ、β 合併進卷積核與偏置，推論期零 BN 核心、零額外顯存頻寬 [8]。</span>
     </div>
     <div class="flow-step">
       <span class="fs-no">02 · PUSH CONSTANTS</span>
@@ -894,7 +894,7 @@ footer {
 
   <p>因為 10 層主幹 3×3 卷積（<span class="kbd">C = 128</span>）佔據 91% 推論時間，整個後端的效能成敗幾乎取決於這 10 層。終極井字棋的空間維度僅 <span class="kbd">9 × 9 = 81</span> 格，使輸出矩陣高度 <span class="kbd">M = N × 81</span> 在不同任務間跨度極大：單盤面先驗評估（<span class="kbd">N = 1</span>）只有 81 列，批次自對弈（<span class="kbd">N = 256</span>）則達 20,736 列。實測亦顯示 FP32 LDS 卷積已觸頂——8×8 暫存器分塊反而變慢，純 FMA 診斷僅 <span class="kbd">0.226 ms</span> 而實際耗時 <span class="kbd">0.380 ms</span>，明顯受限於 LDS 與 FP32 吞吐 [6]。</p>
 
-  <p>為此，<span class="kbd">vulkan.rs</span> 針對 <span class="kbd">C = 128</span> 實作了三路動態分派：小批次靠 <b>Split-K</b> 拉高並行度填滿所有 CU/SM；大批次靠 <b>FP16 Cooperative Matrix（WMMA）</b> 翻倍每 CU 算術吞吐（將單層 conv 從 <span class="kbd">0.380 ms</span> 壓至 <span class="kbd">0.172 ms</span>，實測 ~35.6 TFLOP/s fp16）[3][6]；不具備矩陣擴充或設了 <span class="kbd">SBA_VK_FP32_CONV=1</span> 時則靜默回退至 FP32 分塊核心。</p>
+  <p>為此，<span class="kbd">vulkan.rs</span> 針對 <span class="kbd">C = 128</span> 實作了三路動態分派：小批次靠 <b>Split-K</b> 拉高並行度填滿所有 CU/SM；大批次靠 <b>FP16 Cooperative Matrix（WMMA）</b> 與後續導入的 <b>Winograd <span class="kbd">F(2×2, 3×3)</span> CoopMat</b> [7] 翻倍每 CU 算術吞吐（將單層 conv 從 <span class="kbd">0.380 ms</span> 壓至 <span class="kbd">0.172 ms</span>，實測 ~35.6 TFLOP/s fp16）[3][6]；不具備矩陣擴充或設了 <span class="kbd">SBA_VK_FP32_CONV=1</span> 時則靜默回退至 FP32 分塊核心。</p>
 
   <p class="tbl-cap" id="tbl2">表 2　3×3 卷積三路分派規則與硬體對應（C=128）</p>
   <div class="table-wrap">
@@ -1012,8 +1012,12 @@ footer {
     </table>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 2348–2366 行 — fast_variant_for_path：依 autotune 路徑與 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
-  <pre><code>    <span class="code-kw">fn</span> fast_variant_for_path(&amp;<span class="code-kw">self</span>, path: <span class="code-ty">TowerPath</span>, n: <span class="code-ty">usize</span>) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
+  <div class="codecap"><span><span class="tag">crates/sba-core/src/vulkan/autotune.rs</span> 第 214–236 行 — fast_variant_for_path：依 autotune 路徑與 shared-memory 上限選擇大小分塊，缺失時回退 generic</span><span>Rust / ash</span></div>
+  <pre><code>    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) <span class="code-kw">fn</span> fast_variant_for_path(
+        &amp;<span class="code-kw">self</span>,
+        path: <span class="code-ty">TowerPath</span>,
+        n: <span class="code-ty">usize</span>,
+    ) -&gt; <span class="code-ty">Option</span>&lt;(<span class="code-ty">u32</span>, <span class="code-ty">u32</span>, vk::<span class="code-ty">Pipeline</span>)&gt; {
         <span class="code-kw">let</span> prefer_small = <span class="code-kw">match</span> path {
             <span class="code-ty">TowerPath</span>::<span class="code-ty">FastSmall</span> =&gt; <span class="code-kw">true</span>,
             <span class="code-ty">TowerPath</span>::<span class="code-ty">FastLarge</span> =&gt; <span class="code-kw">false</span>,
@@ -1060,25 +1064,25 @@ footer {
     </div>
   </div>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 551–566 行 — RuntimeState：將 direct_io 拆分為非對稱 direct_in / direct_out</span><span>ReBAR 修正</span></div>
-  <pre><code><span class="code-kw">struct</span> <span class="code-ty">RuntimeState</span> {
-    capacity: <span class="code-ty">usize</span>,
+  <div class="codecap"><span><span class="tag">crates/sba-core/src/vulkan/memory.rs</span> 第 114–129 行 — RuntimeState：將 direct_io 拆分為非對稱 direct_in / direct_out</span><span>ReBAR 修正</span></div>
+  <pre><code><span class="code-kw">pub</span>(<span class="code-kw">super</span>) <span class="code-kw">struct</span> <span class="code-ty">RuntimeState</span> {
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) capacity: <span class="code-ty">usize</span>,
     <span class="code-cm">/// True when `bufs.input` lives in ReBAR / unified</span>
     <span class="code-cm">/// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory (fast CPU sequential</span>
     <span class="code-cm">/// writes, zero input staging copy).</span>
-    direct_in: <span class="code-ty">bool</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) direct_in: <span class="code-ty">bool</span>,
     <span class="code-cm">/// True ONLY when `bufs.out` lives in host-cached unified memory</span>
     <span class="code-cm">/// (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT | HOST_CACHED`). Never set</span>
     <span class="code-cm">/// on discrete GPU write-combined PCIe BAR memory, where CPU reads stall.</span>
-    direct_out: <span class="code-ty">bool</span>,
-    bufs: <span class="code-ty">RuntimeBuffers</span>,
-    staging_in: <span class="code-ty">GpuBuffer</span>,
-    staging_out: <span class="code-ty">GpuBuffer</span>,
-    desc_pool: vk::<span class="code-ty">DescriptorPool</span>,
-    desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) direct_out: <span class="code-ty">bool</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) bufs: <span class="code-ty">RuntimeBuffers</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) staging_in: <span class="code-ty">GpuBuffer</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) staging_out: <span class="code-ty">GpuBuffer</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) desc_pool: vk::<span class="code-ty">DescriptorPool</span>,
+    <span class="code-kw">pub</span>(<span class="code-kw">super</span>) desc_sets: <span class="code-ty">Vec</span>&lt;vk::<span class="code-ty">DescriptorSet</span>&gt;,
 }</code></pre>
 
-  <div class="codecap"><span><span class="tag">src/sba-core/src/vulkan.rs</span> 第 1383–1400、1521–1541 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
+  <div class="codecap"><span><span class="tag">crates/sba-core/src/vulkan/dispatch.rs</span> 第 203–220、341–361 行 — submit_slot_with / collect_slot_raw：依 direct_in / direct_out 分別選擇持久映射緩衝</span><span>雙向路由</span></div>
   <pre><code>        unsafe {
             let rt = if slot == 0 {
                 &amp;self.runtime
@@ -1299,6 +1303,8 @@ footer {
         <tr><td>4</td><td>AMD GPUOpen, <i>Vulkan Memory Types on PC and How to Use Them (ReBAR / HOST_CACHED Readback Guidelines)</i>. <a href="https://gpuopen.com/learn/vulkan-device-memory/" target="_blank" rel="noopener noreferrer">gpuopen.com/learn/vulkan-device-memory</a></td></tr>
         <tr><td>5</td><td>TofuShawn, <i>基於 AlphaZero 求解終極井字棋 — 完整技術與編碼報告 v1.8</i>, <span class="kbd">docs/AlphaZero_UTTT_Technical_Report.html</span>（搜尋演算法、Stage-1/2 訓練配方與消融實驗）。</td></tr>
         <tr><td>6</td><td>SBA Repository, <i>Architecture &amp; Engineering Decision Log (D1–D106)</i>, <span class="kbd">docs/decisions.md</span>（RX 7900 XTX / Colab L4 實測與架構演進紀錄）。</td></tr>
+        <tr><td>7</td><td>A. Lavin &amp; S. Gray, <i>Fast Algorithms for Convolutional Neural Networks</i>, CVPR 2016（基於 Winograd 1980；<span class="kbd">F(2×2, 3×3)</span> 最小濾波卷積）。<a href="https://arxiv.org/abs/1509.09308" target="_blank" rel="noopener noreferrer">arXiv:1509.09308</a></td></tr>
+        <tr><td>8</td><td>S. Ioffe &amp; C. Szegedy, <i>Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift</i>, ICML 2015（推論期靜態 BN 折疊）。<a href="https://arxiv.org/abs/1502.03167" target="_blank" rel="noopener noreferrer">arXiv:1502.03167</a></td></tr>
       </tbody>
     </table>
   </div>

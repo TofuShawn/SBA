@@ -1,0 +1,38 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Deterministic reduction for Split-M train_conv_bwd_w partials into grads_buf.
+// Dispatch: gx = ceil((w_size + Cout) / 256), gy = 1, gz = 1.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer PartialBuf { float partial[]; };
+layout(set = 0, binding = 1) writeonly buffer GradsBuf { float grads[]; };
+
+layout(push_constant) uniform Push {
+    uint w_size;
+    uint Cout;
+    uint dw_off;
+    uint db_off;
+    uint split_m;
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx < pc.w_size) {
+        float acc = 0.0;
+        for (uint s = 0u; s < pc.split_m; ++s) {
+            acc += partial[s * pc.w_size + idx];
+        }
+        grads[pc.dw_off + idx] = acc;
+    } else if (idx < pc.w_size + pc.Cout) {
+        uint oc = idx - pc.w_size;
+        uint b_start = pc.split_m * pc.w_size;
+        float acc = 0.0;
+        for (uint s = 0u; s < pc.split_m; ++s) {
+            acc += partial[b_start + s * pc.Cout + oc];
+        }
+        grads[pc.db_off + oc] = acc;
+    }
+}

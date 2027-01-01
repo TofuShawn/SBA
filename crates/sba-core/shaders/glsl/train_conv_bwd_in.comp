@@ -1,0 +1,141 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// NCHW FP32 Conv2d backward w.r.t. input X using 64x64 LDS tiling + 4x4 register
+// blocking with coalesced spatial loads for dY.
+// Dispatch: gx = ceil(N * 81 / 64), gy = ceil(Cin / 64), gz = 1.
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer DYBuf { float dy[]; };
+layout(set = 0, binding = 1) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 2) buffer DXBuf { float dx[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint Cin;
+    uint Cout;
+    uint K;
+    uint w_off;
+    uint accumulate;
+} pc;
+
+shared float As[64][17];
+shared float Bs[16][65];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint tid = ly * 16u + lx;
+
+    uint row_base = gl_WorkGroupID.x * 64u;
+    uint col_base = gl_WorkGroupID.y * 64u;
+
+    uint M = pc.N * 81u;
+    uint k2 = pc.K * pc.K;
+    uint K_dim = pc.Cout * k2;
+    int pad = int(pc.K >> 1u);
+
+    // Coalesced A-tile load: consecutive 64 threads read 64 consecutive spatial rows (pos).
+    uint a_r = tid & 63u;
+    uint a_k0 = tid >> 6u; // 0..3, stride +4 covers 16 k-cols
+    uint a_row = row_base + a_r;
+    bool a_valid = (a_row < M);
+    uint a_n = a_row / 81u;
+    uint a_pos = a_row - a_n * 81u;
+    int a_iy = int(a_pos / 9u);
+    int a_ix = int(a_pos - uint(a_iy) * 9u);
+
+    uint b_row = tid >> 4u;
+    uint b_c0 = tid & 15u;
+
+    float acc[4][4];
+    for (uint r = 0u; r < 4u; ++r) {
+        for (uint c = 0u; c < 4u; ++c) {
+            acc[r][c] = 0.0;
+        }
+    }
+
+    for (uint k0 = 0u; k0 < K_dim; k0 += 16u) {
+        for (uint t = 0u; t < 4u; ++t) {
+            uint kl = a_k0 + t * 4u;
+            uint ka = k0 + kl;
+            float aval = 0.0;
+            if (a_valid && ka < K_dim) {
+                uint oc = ka / k2;
+                uint rem = ka - oc * k2;
+                int ky = int(rem / pc.K);
+                int kx = int(rem - uint(ky) * pc.K);
+                int oy = a_iy - ky + pad;
+                int ox = a_ix - kx + pad;
+                if (oy >= 0 && oy < 9 && ox >= 0 && ox < 9) {
+                    aval = dy[(a_n * pc.Cout + oc) * 81u + uint(oy * 9 + ox)];
+                }
+            }
+            As[a_r][kl] = aval;
+        }
+
+        uint kb = k0 + b_row;
+        bool kb_ok = (kb < K_dim);
+        uint b_oc = 0u;
+        uint b_rem = 0u;
+        if (kb_ok) {
+            b_oc = kb / k2;
+            b_rem = kb - b_oc * k2;
+        }
+        for (uint t = 0u; t < 4u; ++t) {
+            uint c_local = b_c0 + t * 16u;
+            uint col = col_base + c_local;
+            float bval = 0.0;
+            if (kb_ok && col < pc.Cin) {
+                bval = params[pc.w_off + (b_oc * pc.Cin + col) * k2 + b_rem];
+            }
+            Bs[b_row][c_local] = bval;
+        }
+
+        barrier();
+
+        uint r_off = ly * 4u;
+        uint c_off = lx * 4u;
+        for (uint k = 0u; k < 16u; ++k) {
+            float ar[4];
+            float br[4];
+            ar[0] = As[r_off + 0u][k];
+            ar[1] = As[r_off + 1u][k];
+            ar[2] = As[r_off + 2u][k];
+            ar[3] = As[r_off + 3u][k];
+            br[0] = Bs[k][c_off + 0u];
+            br[1] = Bs[k][c_off + 1u];
+            br[2] = Bs[k][c_off + 2u];
+            br[3] = Bs[k][c_off + 3u];
+            for (uint r = 0u; r < 4u; ++r) {
+                acc[r][0] = fma(ar[r], br[0], acc[r][0]);
+                acc[r][1] = fma(ar[r], br[1], acc[r][1]);
+                acc[r][2] = fma(ar[r], br[2], acc[r][2]);
+                acc[r][3] = fma(ar[r], br[3], acc[r][3]);
+            }
+        }
+
+        barrier();
+    }
+
+    for (uint r = 0u; r < 4u; ++r) {
+        uint row = row_base + ly * 4u + r;
+        if (row >= M) continue;
+        uint n = row / 81u;
+        uint pos = row - n * 81u;
+        uint base_n = n * pc.Cin;
+        for (uint c = 0u; c < 4u; ++c) {
+            uint col = col_base + lx * 4u + c;
+            if (col < pc.Cin) {
+                uint idx = (base_n + col) * 81u + pos;
+                if (pc.accumulate != 0u) {
+                    dx[idx] += acc[r][c];
+                } else {
+                    dx[idx] = acc[r][c];
+                }
+            }
+        }
+    }
+}

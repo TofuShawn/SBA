@@ -4,7 +4,7 @@
 """Shared 3-language i18n loader (en / zh-Hans / zh-Hant).
 
 Reads the JSON catalogs in ``locales/`` (shared with the native Rust TUI
-``src/sba-tui/src/i18n.rs``). Replaces the legacy forced-bilingual
+``crates/sba-engine/src/i18n.rs``). Replaces the legacy forced-bilingual
 ``f"{en} — {zh}"`` join in ``t(en, zh)`` with clean single-language output
 driven by ``[session] language`` in ``config.toml``.
 """

@@ -26,8 +26,8 @@ from az import rustbridge
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = (ROOT / "src" / "engines" / "sba_ultt.h").read_text(encoding="utf-8")
-RUST = (ROOT / "src" / "sba-game" / "src" / "lib.rs").read_text(encoding="utf-8")
-CAPI = (ROOT / "src" / "sba-engine" / "src" / "capi.rs").read_text(encoding="utf-8")
+RUST = (ROOT / "crates" / "sba-game" / "src" / "lib.rs").read_text(encoding="utf-8")
+CAPI = (ROOT / "crates" / "sba-engine" / "src" / "capi.rs").read_text(encoding="utf-8")
 
 C_TYPES = {
     "double": ctypes.c_double,

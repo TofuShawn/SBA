@@ -10,7 +10,7 @@ live set_theme switches keep working (D47).
 
 import contextlib
 
-from PySide6.QtCore import QSettings, QThread, Qt, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -244,11 +244,8 @@ class MenuPage(EndfieldPage):
         card_lay.addWidget(self.az_model_label)
 
         self.reduce_anim = QCheckBox(t("Reduce Motion (no animations)", "減少動態（停用動畫）"))
-        settings = QSettings("SBA", "SBA")
-        self.reduce_anim.setChecked(settings.value("reduce_motion", False, type=bool))
-        self.reduce_anim.toggled.connect(
-            lambda c: QSettings("SBA", "SBA").setValue("reduce_motion", c)
-        )
+        self.reduce_anim.setChecked(not qtui.anim_enabled())
+        self.reduce_anim.toggled.connect(qtui.set_reduce_motion)
         card_lay.addWidget(self.reduce_anim)
 
         card_lay.addSpacing(10)
@@ -308,15 +305,16 @@ class MenuPage(EndfieldPage):
                 max(0, list(opts).index(cur)) if cur in opts else list(opts).index(fallback)
             )
             combo.blockSignals(False)
-        # Show each search-parameter slider only when an active Ultimate engine uses it.
+        # Show each search-parameter slider only when an active engine uses it.
+        # Normal 3x3 MCTS uses the simulation budget; Minimax depth is Ultimate-only.
         active_ais = (
             [self.ai_o.currentData()]
             if mode == "pvc"
             else ([self.ai_x.currentData(), self.ai_o.currentData()] if mode == "cvc" else [])
         )
         _mm = {"Minimax", "Minimax Pro"}
-        _no_budget = {"Random", "Basic", "Minimax", "Minimax Pro"}
-        self.mcts_row.setVisible(is_ult and any(a not in _no_budget for a in active_ais))
+        _no_budget = {"Random", "Basic", "Minimax", "Minimax Pro", "Solver"}
+        self.mcts_row.setVisible(any(a not in _no_budget for a in active_ais))
         self.mm_depth_row.setVisible(is_ult and any(a in _mm for a in active_ais))
         if mode == "pvc":
             label = (
