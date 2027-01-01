@@ -35,10 +35,16 @@ const SPV_GRAD_NORM: &[u8] = include_bytes!("../../shaders/spv/train_grad_norm.s
 const SPV_ADAMW: &[u8] = include_bytes!("../../shaders/spv/train_adamw.spv");
 
 /// Hyperparameters for a single optimizer step.
+///
+/// Defaults match `src/az/alphazero.py::_optimize_step` (KL policy loss,
+/// AdamW `lr=1e-3`, `weight_decay=1e-4`, and `max_grad_norm=0.0` — no
+/// gradient clipping unless explicitly enabled).
 #[derive(Debug, Clone, Copy)]
 pub struct TrainStepConfig {
     pub lr: f32,
     pub weight_decay: f32,
+    /// Global L2 gradient clipping threshold (`<= 0.0` disables clipping,
+    /// matching `alphazero.py::_optimize_step`).
     pub max_grad_norm: f32,
     pub beta1: f32,
     pub beta2: f32,
@@ -52,7 +58,7 @@ impl Default for TrainStepConfig {
         Self {
             lr: 1e-3,
             weight_decay: 1e-4,
-            max_grad_norm: 5.0,
+            max_grad_norm: 0.0,
             beta1: 0.9,
             beta2: 0.999,
             adam_eps: 1e-8,
@@ -1244,8 +1250,8 @@ impl VulkanTrainer {
                 layout.val_conv.w_off,
                 layout.val_conv.b_off,
             ],
-            c as u32,
-            8,
+            (c as u32).div_ceil(16),
+            8u32.div_ceil(16),
         );
         push_op(
             PipeKind::ConvBwdIn,
@@ -1311,8 +1317,8 @@ impl VulkanTrainer {
                 layout.pol_conv.w_off,
                 layout.pol_conv.b_off,
             ],
-            c as u32,
-            8,
+            (c as u32).div_ceil(16),
+            8u32.div_ceil(16),
         );
         push_op(
             PipeKind::ConvBwdIn,
@@ -1361,8 +1367,8 @@ impl VulkanTrainer {
                     bo.conv2.w_off,
                     bo.conv2.b_off,
                 ],
-                (c * 9) as u32,
-                c as u32,
+                ((c * 9) as u32).div_ceil(16),
+                (c as u32).div_ceil(16),
             );
             push_op(
                 PipeKind::ConvBwdIn,
@@ -1407,8 +1413,8 @@ impl VulkanTrainer {
                     bo.conv1.w_off,
                     bo.conv1.b_off,
                 ],
-                (c * 9) as u32,
-                c as u32,
+                ((c * 9) as u32).div_ceil(16),
+                (c as u32).div_ceil(16),
             );
             push_op(
                 PipeKind::ConvBwdIn,
@@ -1454,8 +1460,8 @@ impl VulkanTrainer {
                 layout.conv_in.w_off,
                 layout.conv_in.b_off,
             ],
-            4 * 9,
-            c as u32,
+            (4u32 * 9).div_ceil(16),
+            (c as u32).div_ceil(16),
         );
 
         // ==================== GRAD NORM + ADAMW ====================
@@ -1914,15 +1920,7 @@ mod tests {
             let target_z = read_vec("target_z");
             let n = target_z.len();
             let mut trainer = VulkanTrainer::new(&raw, n).unwrap();
-            let cfg = TrainStepConfig {
-                lr: 1e-3,
-                weight_decay: 1e-4,
-                max_grad_norm: 5.0,
-                beta1: 0.9,
-                beta2: 0.999,
-                adam_eps: 1e-8,
-                policy_kl: true,
-            };
+            let cfg = TrainStepConfig::default();
             let (lp1, lv1) = trainer
                 .train_step(&states, &target_p, &mask_bias, &target_z, cfg)
                 .unwrap();

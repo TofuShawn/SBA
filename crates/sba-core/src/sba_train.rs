@@ -154,8 +154,8 @@ struct Args {
     #[arg(long, default_value_t = 1e-4)]
     weight_decay: f32,
 
-    /// Global L2 gradient norm clipping threshold (matches PyTorch clip_grad_norm_).
-    #[arg(long, default_value_t = 5.0)]
+    /// Global L2 gradient norm clipping threshold (0.0 disables clipping, matching alphazero.py).
+    #[arg(long, default_value_t = 0.0)]
     max_grad_norm: f32,
 
     /// Policy loss formulation: KL divergence (default) or cross-entropy.
