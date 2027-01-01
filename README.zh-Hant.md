@@ -134,6 +134,7 @@ python sba.py --self-test      # 無頭 pytest 測試套件
 ### 演算法論文來源
 
 - [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018 & [ResNet](https://arxiv.org/abs/1512.03385) — He et al., CVPR 2016：殘差雙頭網路（`AZNet`）引導 PUCT MCTS 與自對弈訓練
+- [Batch Normalization](https://arxiv.org/abs/1502.03167) — Ioffe & Szegedy, ICML 2015 & [AdamW](https://arxiv.org/abs/1711.05101) — Loshchilov & Hutter, ICLR 2019：13 層 BatchNorm2d（推論期靜態折疊入卷積權重）與訓練期解耦權重衰減優化器
 - [Parallel MCTS 與 Virtual Loss](https://doi.org/10.1007/978-3-540-87608-3_6) — Chaslot, Winands & van den Herik, CG 2008 & [FPU Reduction](https://arxiv.org/abs/1902.10565) — Wang & Gelly, IEEE CIG 2007 / Wu 2019（KataGo）：波次並行 PUCT 搜尋的虛擬損失與首訪急迫度折減
 - [Winograd 最小濾波卷積](https://arxiv.org/abs/1509.09308) — Lavin & Gray, CVPR 2016（基於 Winograd 1980）：`F(2×2, 3×3)` 快速卷積演算法（減少 2.25× 乘法量），同時用於原生 Vulkan CoopMat 與 CPU SIMD 推論後端
 - [GotoBLAS](https://doi.org/10.1145/1356052.1356053) — Goto & van de Geijn, ACM TOMS 2008 & [BLIS](https://doi.org/10.1145/2764454) — Van Zee & van de Geijn, ACM TOMS 2015：快取分塊 `pack_a`／預打包 `B` panel 與暫存器分塊 `MR×NR` 微核心 GEMM 架構（原生 CPU SIMD 後端）

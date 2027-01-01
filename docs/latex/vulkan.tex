@@ -427,6 +427,7 @@ SBA's native Vulkan compute backend demonstrates that a compact, self-contained 
     D98 & 2026-12-21 & Persistent \code{vk::PipelineCache} keyed by vendor/device/driver and ThinLTO release builds \\
     D99 & 2026-12-21 & Split \code{direct\_io} into asymmetric \code{direct\_in} (ReBAR WC) and \code{direct\_out} (\code{HOST\_CACHED}) \\
     D106 & 2026-12-25 & Pure Vulkan default (\code{default = ["vulkan"]}); Phase~A fusion ($1.63\,\text{ms}$, $22.8\times$) + L4 \code{wave32} \\
+    D111 & 2026-12-27 & Winograd $F(2\times 2, 3\times 3)$ + 16-plane CoopMat~\cite{lavin2016winograd} ($1.12\,\text{ms}$ min on RX 7900 XTX) \\
     \bottomrule
   \end{tabularx}
 \end{table}

@@ -136,6 +136,7 @@ All CLI flags, training options, and `config.toml` keys are documented in [`docs
 The engines reimplement these published methods:
 
 - [AlphaZero](https://www.science.org/doi/10.1126/science.aar6404) — Silver et al., *Science* 2018 & [ResNet](https://arxiv.org/abs/1512.03385) — He et al., CVPR 2016: residual dual-head network (`AZNet`) with neural-guided PUCT MCTS trained by self-play
+- [Batch Normalization](https://arxiv.org/abs/1502.03167) — Ioffe & Szegedy, ICML 2015 & [AdamW](https://arxiv.org/abs/1711.05101) — Loshchilov & Hutter, ICLR 2019: 13 BatchNorm2d layers (statically folded into conv weights at inference) and decoupled weight-decay optimization during training
 - [Parallel MCTS & Virtual Loss](https://doi.org/10.1007/978-3-540-87608-3_6) — Chaslot, Winands & van den Herik, CG 2008 & [FPU Reduction](https://arxiv.org/abs/1902.10565) — Wang & Gelly, IEEE CIG 2007 / Wu 2019 (KataGo): wave-batched PUCT search with virtual loss and first-play urgency reduction
 - [Winograd Minimal Filtering](https://arxiv.org/abs/1509.09308) — Lavin & Gray, CVPR 2016 (building on Winograd 1980): `F(2×2, 3×3)` fast convolution (2.25× fewer multiplications) powering both the native Vulkan CoopMat and CPU SIMD inference backends
 - [GotoBLAS](https://doi.org/10.1145/1356052.1356053) — Goto & van de Geijn, ACM TOMS 2008 & [BLIS](https://doi.org/10.1145/2764454) — Van Zee & van de Geijn, ACM TOMS 2015: cache-blocked `pack_a` / pre-packed `B` panel GEMM with register-blocked `MR×NR` micro-kernels in the native CPU SIMD backend
