@@ -157,6 +157,18 @@ impl VulkanNet {
         if slot > 1 {
             return Err(format!("invalid Vulkan pipeline slot {slot}"));
         }
+        let in_flight = if slot == 0 {
+            self.in_flight_n.is_some()
+        } else {
+            self.pipe_slot
+                .as_ref()
+                .is_some_and(|ps| ps.in_flight_n.is_some())
+        };
+        if in_flight {
+            return Err(format!(
+                "Vulkan pipeline slot {slot} is still in flight; call collect_slot before submitting again"
+            ));
+        }
         if n == 0 {
             if slot == 0 {
                 self.in_flight_n = Some(0);
@@ -476,79 +488,19 @@ impl VulkanNet {
         one_time: bool,
         override_path: Option<TowerPath>,
     ) -> Result<(), String> {
-        let total_m_usize = n
-            .checked_mul(81)
-            .ok_or_else(|| format!("batch size {n} overflows total_m"))?;
-        let total_m = u32::try_from(total_m_usize)
-            .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
-        let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
         let path = override_path.unwrap_or_else(|| self.select_tower_path(n));
         let use_wino_coop = path == TowerPath::WinogradCoop && self.winograd_coop();
         let use_coop_tower =
             (path == TowerPath::CoopMat || use_wino_coop) && self.cooperative_matrix();
-        let total_tiles = n_u32
-            .checked_mul(WINO_TILES_PER_BOARD as u32)
-            .ok_or_else(|| format!("batch size {n} overflows Winograd tile count"))?;
         let split_small =
             path == TowerPath::SplitK && self.pipelines.split.is_some() && n <= SPLIT_MAX_BATCH;
+        let planned =
+            self.plan_slot_ops(runtime, n, path, use_coop_tower, use_wino_coop, split_small)?;
         // Pre-validate every actual compute dispatch dimension against device limits
-        // before resetting/recording the command buffer.
-        for op in &self.plan.ops {
-            match op.kind {
-                OpKind::Pack => {
-                    if !use_coop_tower {
-                        let (gx, gy, gz) = grid_pack(total_m);
-                        self.check_dispatch(gx, gy, gz)?;
-                    }
-                }
-                OpKind::ConvGeneric { cout_pad, .. } => {
-                    if use_coop_tower {
-                        self.check_dispatch(n_u32, 1, 1)?;
-                    } else {
-                        let (gx, gy, gz) = grid_conv_generic(total_m, cout_pad)?;
-                        self.check_dispatch(gx, gy, gz)?;
-                    }
-                }
-                OpKind::ConvFast { .. } if split_small => {
-                    let (gx, gy, gz) = grid_splitk(total_m);
-                    self.check_dispatch(gx, gy, gz)?;
-                    let (rx, ry, rz) = grid_splitk_reduce(total_m)?;
-                    self.check_dispatch(rx, ry, rz)?;
-                }
-                OpKind::ConvFast { .. } => {
-                    if use_wino_coop && op.wino_w16_off != 0 {
-                        let (ix, iy, iz) = grid_wino_io(total_tiles);
-                        self.check_dispatch(ix, iy, iz)?;
-                        let (gx, gy, gz) = grid_wino_gemm(total_tiles);
-                        self.check_dispatch(gx, gy, gz)?;
-                    } else if use_coop_tower && op.w16_off != 0 {
-                        let (gx, gy, gz) = grid_conv_coop(total_m);
-                        self.check_dispatch(gx, gy, gz)?;
-                    } else if let Some((tile_m, tile_n, _)) = self.fast_variant_for_path(path, n) {
-                        let (gx, gy, gz) = grid_conv_fast(total_m, tile_m, tile_n);
-                        self.check_dispatch(gx, gy, gz)?;
-                    } else {
-                        let (gx, gy, gz) = grid_conv_generic(total_m, 128)?;
-                        self.check_dispatch(gx, gy, gz)?;
-                    }
-                }
-                OpKind::Head { .. } => {
-                    if use_coop_tower {
-                        let (gx, gy, gz) = grid_head_dual_f16(total_m);
-                        self.check_dispatch(gx, gy, gz)?;
-                    } else if self.pipelines.head_c128.is_some() {
-                        let (gx, gy, gz) = grid_head_c128(total_m);
-                        self.check_dispatch(gx, gy, gz)?;
-                    } else {
-                        let (gx, gy, gz) = grid_head_generic(total_m)?;
-                        self.check_dispatch(gx, gy, gz)?;
-                    }
-                }
-                OpKind::PolFc => self.check_dispatch(n_u32, 1, 1)?,
-                OpKind::ValFc => self.check_dispatch(n_u32, 1, 1)?,
-            }
+        // from the exact same PlannedOp list used for recording below.
+        for step in &planned {
+            step.validate(self)?;
         }
-        let out_offset = total_m;
         unsafe {
             self.device
                 .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
@@ -566,59 +518,7 @@ impl VulkanNet {
                     },
                 )
                 .map_err(|e| format!("vkBeginCommandBuffer failed: {e:?}"))?;
-            if runtime.direct_in {
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::HOST,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier {
-                        src_access_mask: vk::AccessFlags::HOST_WRITE,
-                        dst_access_mask: vk::AccessFlags::SHADER_READ,
-                        ..Default::default()
-                    }],
-                    &[],
-                    &[],
-                );
-            } else {
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::HOST,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier {
-                        src_access_mask: vk::AccessFlags::HOST_WRITE,
-                        dst_access_mask: vk::AccessFlags::TRANSFER_READ,
-                        ..Default::default()
-                    }],
-                    &[],
-                    &[],
-                );
-                let in_bytes = (n * 324 * 4) as vk::DeviceSize;
-                self.device.cmd_copy_buffer(
-                    cmd,
-                    runtime.staging_in.buffer,
-                    runtime.bufs.input.buffer,
-                    &[vk::BufferCopy {
-                        src_offset: 0,
-                        dst_offset: 0,
-                        size: in_bytes,
-                    }],
-                );
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier {
-                        src_access_mask: vk::AccessFlags::TRANSFER_WRITE,
-                        dst_access_mask: vk::AccessFlags::SHADER_READ,
-                        ..Default::default()
-                    }],
-                    &[],
-                    &[],
-                );
-            }
+            self.record_input_sync(cmd, runtime, n);
 
             if let Some(qp) = active_qp {
                 self.device
@@ -626,441 +526,8 @@ impl VulkanNet {
                 self.device
                     .cmd_write_timestamp(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, qp, 0);
             }
-            let n_ops = self.plan.ops.len();
-            for (idx, op) in self.plan.ops.iter().enumerate() {
-                if use_coop_tower
-                    && (matches!(op.kind, OpKind::Pack)
-                        || (matches!(op.kind, OpKind::Head { .. })
-                            && matches!(op.dst, BufId::ValHead)))
-                {
-                    if let Some(qp) = active_qp {
-                        self.device.cmd_write_timestamp(
-                            cmd,
-                            vk::PipelineStageFlags::COMPUTE_SHADER,
-                            qp,
-                            idx as u32 + 1,
-                        );
-                    }
-                    continue;
-                }
-                if use_wino_coop && op.wino_w16_off != 0 {
-                    if let OpKind::ConvFast { residual, .. } = op.kind {
-                        let p_in = self.pipelines.wino_in_f16.unwrap();
-                        let p_gemm = self.pipelines.wino_gemm_coop.unwrap();
-                        let p_out = if residual {
-                            self.pipelines.wino_out_res.unwrap()
-                        } else {
-                            self.pipelines.wino_out_plain.unwrap()
-                        };
-                        let (gx_io, _, _) = grid_wino_io(total_tiles);
-                        let (gx_gemm, _, _) = grid_wino_gemm(total_tiles);
-                        let mem_barrier = [vk::MemoryBarrier {
-                            src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                            dst_access_mask: vk::AccessFlags::SHADER_READ,
-                            ..Default::default()
-                        }];
-                        // Stage 1: input transform V = B^T d B
-                        let pc_in = [total_tiles, n_u32, 0, 0, 0, 0, 0, 0];
-                        self.device
-                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p_in);
-                        self.device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::COMPUTE,
-                            self.pipelines.layout,
-                            0,
-                            &[runtime.desc_sets[3 * n_ops + 3 + idx]],
-                            &[],
-                        );
-                        self.device.cmd_push_constants(
-                            cmd,
-                            self.pipelines.layout,
-                            vk::ShaderStageFlags::COMPUTE,
-                            0,
-                            push_bytes(&pc_in),
-                        );
-                        self.device.cmd_dispatch(cmd, gx_io, 1, 1);
-                        self.device.cmd_pipeline_barrier(
-                            cmd,
-                            vk::PipelineStageFlags::COMPUTE_SHADER,
-                            vk::PipelineStageFlags::COMPUTE_SHADER,
-                            vk::DependencyFlags::empty(),
-                            &mem_barrier,
-                            &[],
-                            &[],
-                        );
-                        // Stage 2: 16-plane batched CoopMat GEMM M[p] = V[p] @ U[p]
-                        let pc_gemm = [op.wino_w16_off, total_tiles, 0, 0, 0, 0, 0, 0];
-                        self.device
-                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p_gemm);
-                        self.device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::COMPUTE,
-                            self.pipelines.layout,
-                            0,
-                            &[runtime.desc_sets[3 * n_ops + 2]],
-                            &[],
-                        );
-                        self.device.cmd_push_constants(
-                            cmd,
-                            self.pipelines.layout,
-                            vk::ShaderStageFlags::COMPUTE,
-                            0,
-                            push_bytes(&pc_gemm),
-                        );
-                        self.device.cmd_dispatch(cmd, gx_gemm, 2, 16);
-                        self.device.cmd_pipeline_barrier(
-                            cmd,
-                            vk::PipelineStageFlags::COMPUTE_SHADER,
-                            vk::PipelineStageFlags::COMPUTE_SHADER,
-                            vk::DependencyFlags::empty(),
-                            &mem_barrier,
-                            &[],
-                            &[],
-                        );
-                        // Stage 3: output transform Y = A^T M A + bias + residual + ReLU
-                        let pc_out = [total_tiles, op.b_off, 0, 0, 0, 0, 0, 0];
-                        self.device
-                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, p_out);
-                        self.device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::COMPUTE,
-                            self.pipelines.layout,
-                            0,
-                            &[runtime.desc_sets[4 * n_ops + 3 + idx]],
-                            &[],
-                        );
-                        self.device.cmd_push_constants(
-                            cmd,
-                            self.pipelines.layout,
-                            vk::ShaderStageFlags::COMPUTE,
-                            0,
-                            push_bytes(&pc_out),
-                        );
-                        self.device.cmd_dispatch(cmd, gx_io, 1, 1);
-                        if idx + 1 < n_ops {
-                            self.device.cmd_pipeline_barrier(
-                                cmd,
-                                vk::PipelineStageFlags::COMPUTE_SHADER,
-                                vk::PipelineStageFlags::COMPUTE_SHADER,
-                                vk::DependencyFlags::empty(),
-                                &[vk::MemoryBarrier {
-                                    src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                                    dst_access_mask: vk::AccessFlags::SHADER_READ
-                                        | vk::AccessFlags::SHADER_WRITE,
-                                    ..Default::default()
-                                }],
-                                &[],
-                                &[],
-                            );
-                        }
-                        if let Some(qp) = active_qp {
-                            self.device.cmd_write_timestamp(
-                                cmd,
-                                vk::PipelineStageFlags::COMPUTE_SHADER,
-                                qp,
-                                idx as u32 + 1,
-                            );
-                        }
-                        continue;
-                    }
-                }
-                if split_small {
-                    if let OpKind::ConvFast { relu, residual } = op.kind {
-                        let sp = self.pipelines.split.unwrap();
-                        let rp = self.pipelines.reduce.unwrap();
-                        let (gx, gy, _) = grid_splitk(total_m);
-                        let flags = (relu as u32) | ((residual as u32) << 1);
-                        self.device
-                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, sp);
-                        self.device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::COMPUTE,
-                            self.pipelines.layout,
-                            0,
-                            &[runtime.desc_sets[n_ops + idx]],
-                            &[],
-                        );
-                        for tap in 0..SPLIT_TAPS {
-                            let pc = [
-                                op.w_off + tap * SPLIT_TAP_WEIGHT_FLOATS,
-                                tap * SPLIT_TAP_STRIDE_VEC4,
-                                total_m,
-                                0,
-                                tap,
-                                0,
-                                0,
-                                0,
-                            ];
-                            self.device.cmd_push_constants(
-                                cmd,
-                                self.pipelines.layout,
-                                vk::ShaderStageFlags::COMPUTE,
-                                0,
-                                push_bytes(&pc),
-                            );
-                            self.device.cmd_dispatch(cmd, gx, gy, 1);
-                        }
-                        // All 9 tap slices are in before the reduce reads them.
-                        self.device.cmd_pipeline_barrier(
-                            cmd,
-                            vk::PipelineStageFlags::COMPUTE_SHADER,
-                            vk::PipelineStageFlags::COMPUTE_SHADER,
-                            vk::DependencyFlags::empty(),
-                            &[vk::MemoryBarrier {
-                                src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                                dst_access_mask: vk::AccessFlags::SHADER_READ,
-                                ..Default::default()
-                            }],
-                            &[],
-                            &[],
-                        );
-                        let total_vec4 = total_m * 32;
-                        let rpc = [
-                            SPLIT_TAP_STRIDE_VEC4,
-                            op.b_off,
-                            total_vec4,
-                            flags,
-                            SPLIT_TAPS,
-                            0,
-                            0,
-                            0,
-                        ];
-                        self.device
-                            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, rp);
-                        self.device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::COMPUTE,
-                            self.pipelines.layout,
-                            0,
-                            &[runtime.desc_sets[2 * n_ops + idx]],
-                            &[],
-                        );
-                        self.device.cmd_push_constants(
-                            cmd,
-                            self.pipelines.layout,
-                            vk::ShaderStageFlags::COMPUTE,
-                            0,
-                            push_bytes(&rpc),
-                        );
-                        let (rx, ry, rz) = grid_splitk_reduce(total_m)?;
-                        self.device.cmd_dispatch(cmd, rx, ry, rz);
-                        if idx + 1 < n_ops {
-                            self.device.cmd_pipeline_barrier(
-                                cmd,
-                                vk::PipelineStageFlags::COMPUTE_SHADER,
-                                vk::PipelineStageFlags::COMPUTE_SHADER,
-                                vk::DependencyFlags::empty(),
-                                &[vk::MemoryBarrier {
-                                    src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                                    dst_access_mask: vk::AccessFlags::SHADER_READ
-                                        | vk::AccessFlags::SHADER_WRITE,
-                                    ..Default::default()
-                                }],
-                                &[],
-                                &[],
-                            );
-                        }
-                        if let Some(qp) = active_qp {
-                            self.device.cmd_write_timestamp(
-                                cmd,
-                                vk::PipelineStageFlags::COMPUTE_SHADER,
-                                qp,
-                                idx as u32 + 1,
-                            );
-                        }
-                        continue;
-                    }
-                }
-                let (pipeline, desc_set, gx, gy, pc) = match op.kind {
-                    OpKind::Pack => {
-                        let (gx, gy, _) = grid_pack(total_m);
-                        (
-                            self.pipelines.pack,
-                            runtime.desc_sets[idx],
-                            gx,
-                            gy,
-                            [total_m, 0, 0, 0, 0, 0, 0, 0],
-                        )
-                    }
-                    OpKind::ConvGeneric {
-                        cin_pad,
-                        cout_real,
-                        cout_pad,
-                        relu,
-                        residual,
-                    } => {
-                        if use_coop_tower && idx == 1 {
-                            (
-                                self.pipelines.conv_in_f16.unwrap(),
-                                runtime.desc_sets[3 * n_ops],
-                                n_u32,
-                                1,
-                                [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
-                            )
-                        } else {
-                            let (gx, gy, _) = grid_conv_generic(total_m, cout_pad)?;
-                            (
-                                self.pipelines.conv_generic,
-                                runtime.desc_sets[idx],
-                                gx,
-                                gy,
-                                [
-                                    op.w_off,
-                                    op.b_off,
-                                    n as u32,
-                                    cin_pad,
-                                    cout_real,
-                                    cout_pad,
-                                    (relu as u32) | ((residual as u32) << 1),
-                                    0,
-                                ],
-                            )
-                        }
-                    }
-                    OpKind::ConvFast { relu, residual } => {
-                        if use_coop_tower && op.w16_off != 0 {
-                            let cp = if residual {
-                                self.pipelines.conv_coop_res.unwrap()
-                            } else {
-                                self.pipelines.conv_coop_plain.unwrap()
-                            };
-                            let (gx, gy, _) = grid_conv_coop(total_m);
-                            (
-                                cp,
-                                runtime.desc_sets[idx],
-                                gx,
-                                gy,
-                                [op.w16_off, op.b_off, total_m, 0, 0, 0, 0, 0],
-                            )
-                        } else {
-                            let flags = (relu as u32) | ((residual as u32) << 1);
-                            if let Some((tile_m, tile_n, op_pipeline)) =
-                                self.fast_variant_for_path(path, n)
-                            {
-                                let (gx, gy, _) = grid_conv_fast(total_m, tile_m, tile_n);
-                                (
-                                    op_pipeline,
-                                    runtime.desc_sets[idx],
-                                    gx,
-                                    gy,
-                                    [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
-                                )
-                            } else {
-                                let (gx, gy, _) = grid_conv_generic(total_m, 128)?;
-                                (
-                                    self.pipelines.conv_generic,
-                                    runtime.desc_sets[idx],
-                                    gx,
-                                    gy,
-                                    [op.w_off, op.b_off, n as u32, 128, 128, 128, flags, 0],
-                                )
-                            }
-                        }
-                    }
-                    OpKind::Head { cin_pad } => {
-                        if use_coop_tower && matches!(op.dst, BufId::PolHead) {
-                            let val_op = &self.plan.ops[idx + 1];
-                            let (gx, gy, _) = grid_head_dual_f16(total_m);
-                            (
-                                self.pipelines.head_dual_f16.unwrap(),
-                                runtime.desc_sets[3 * n_ops + 1],
-                                gx,
-                                gy,
-                                [
-                                    op.w_off,
-                                    op.b_off,
-                                    n_u32,
-                                    val_op.w_off,
-                                    val_op.b_off,
-                                    0,
-                                    0,
-                                    0,
-                                ],
-                            )
-                        } else if let Some(hp) = self.pipelines.head_c128 {
-                            let (gx, gy, _) = grid_head_c128(total_m);
-                            (
-                                hp,
-                                runtime.desc_sets[idx],
-                                gx,
-                                gy,
-                                [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
-                            )
-                        } else {
-                            let (gx, gy, _) = grid_head_generic(total_m)?;
-                            (
-                                self.pipelines.head,
-                                runtime.desc_sets[idx],
-                                gx,
-                                gy,
-                                [op.w_off, op.b_off, n as u32, cin_pad, 0, 0, 0, 0],
-                            )
-                        }
-                    }
-                    OpKind::PolFc => (
-                        self.pipelines.pol_fc,
-                        runtime.desc_sets[idx],
-                        n_u32,
-                        1,
-                        [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
-                    ),
-                    OpKind::ValFc => (
-                        self.pipelines.val_fc,
-                        runtime.desc_sets[idx],
-                        n_u32,
-                        1,
-                        [op.w_off, op.b_off, n_u32, out_offset, 0, 0, 0, 0],
-                    ),
-                };
-                self.device
-                    .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
-                self.device.cmd_bind_descriptor_sets(
-                    cmd,
-                    vk::PipelineBindPoint::COMPUTE,
-                    self.pipelines.layout,
-                    0,
-                    &[desc_set],
-                    &[],
-                );
-                self.device.cmd_push_constants(
-                    cmd,
-                    self.pipelines.layout,
-                    vk::ShaderStageFlags::COMPUTE,
-                    0,
-                    push_bytes(&pc),
-                );
-                self.device.cmd_dispatch(cmd, gx, gy, 1);
-                // The final op is followed by the compute->transfer/host barrier
-                // below. Independent pairs (PolHead+ValHead on FP32 path,
-                // PolFc+ValFc) read read-only/disjoint buffers and write disjoint
-                // ranges, so they can overlap without a pipeline barrier when not
-                // profiling. When `use_coop_tower` is active, PolHead runs the
-                // fused dual head (ValHead is skipped), so it MUST barrier before
-                // PolFc/ValFc.
-                let needs_barrier = idx + 1 < self.plan.ops.len()
-                    && (self.profile_enabled
-                        || (use_coop_tower && matches!(op.kind, OpKind::Head { .. }))
-                        || !matches!(
-                            (op.kind, self.plan.ops[idx + 1].kind),
-                            (OpKind::Head { .. }, OpKind::Head { .. })
-                                | (OpKind::PolFc, OpKind::ValFc)
-                        ));
-                if needs_barrier {
-                    self.device.cmd_pipeline_barrier(
-                        cmd,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
-                        vk::PipelineStageFlags::COMPUTE_SHADER,
-                        vk::DependencyFlags::empty(),
-                        &[vk::MemoryBarrier {
-                            src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                            dst_access_mask: vk::AccessFlags::SHADER_READ
-                                | vk::AccessFlags::SHADER_WRITE,
-                            ..Default::default()
-                        }],
-                        &[],
-                        &[],
-                    );
-                }
+            for (idx, step) in planned.iter().enumerate() {
+                self.record_planned_op(cmd, step, n, idx, use_coop_tower);
                 if let Some(qp) = active_qp {
                     self.device.cmd_write_timestamp(
                         cmd,
@@ -1070,64 +537,539 @@ impl VulkanNet {
                     );
                 }
             }
-            if runtime.direct_out {
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier {
-                        src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                        dst_access_mask: vk::AccessFlags::HOST_READ,
-                        ..Default::default()
-                    }],
-                    &[],
-                    &[],
-                );
-            } else {
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier {
-                        src_access_mask: vk::AccessFlags::SHADER_WRITE,
-                        dst_access_mask: vk::AccessFlags::TRANSFER_READ,
-                        ..Default::default()
-                    }],
-                    &[],
-                    &[],
-                );
-                self.device.cmd_copy_buffer(
-                    cmd,
-                    runtime.bufs.out.buffer,
-                    runtime.staging_out.buffer,
-                    &[vk::BufferCopy {
-                        src_offset: 0,
-                        dst_offset: 0,
-                        size: (n * 82 * 4) as vk::DeviceSize,
-                    }],
-                );
-                // Make TRANSFER_WRITE visible to HOST_READ after fence wait (Vulkan spec §6.7.2).
-                self.device.cmd_pipeline_barrier(
-                    cmd,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier {
-                        src_access_mask: vk::AccessFlags::TRANSFER_WRITE,
-                        dst_access_mask: vk::AccessFlags::HOST_READ,
-                        ..Default::default()
-                    }],
-                    &[],
-                    &[],
-                );
-            }
+            self.record_output_sync(cmd, runtime, n);
             self.device
                 .end_command_buffer(cmd)
                 .map_err(|e| format!("vkEndCommandBuffer failed: {e:?}"))?;
         }
         Ok(())
+    }
+
+    fn plan_slot_ops(
+        &self,
+        runtime: &RuntimeState,
+        n: usize,
+        path: TowerPath,
+        use_coop_tower: bool,
+        use_wino_coop: bool,
+        split_small: bool,
+    ) -> Result<Vec<PlannedOp>, String> {
+        let total_m_usize = n
+            .checked_mul(81)
+            .ok_or_else(|| format!("batch size {n} overflows total_m"))?;
+        let total_m = u32::try_from(total_m_usize)
+            .map_err(|_| format!("total_m {total_m_usize} overflows u32"))?;
+        let n_u32 = u32::try_from(n).map_err(|_| format!("batch size {n} overflows u32"))?;
+        let total_tiles = n_u32
+            .checked_mul(WINO_TILES_PER_BOARD as u32)
+            .ok_or_else(|| format!("batch size {n} overflows Winograd tile count"))?;
+        let out_offset = total_m;
+        let n_ops = self.plan.ops.len();
+        let mut planned = Vec::with_capacity(n_ops);
+
+        for (idx, op) in self.plan.ops.iter().enumerate() {
+            if use_coop_tower
+                && (matches!(op.kind, OpKind::Pack)
+                    || (matches!(op.kind, OpKind::Head { .. }) && matches!(op.dst, BufId::ValHead)))
+            {
+                planned.push(PlannedOp::Skip);
+                continue;
+            }
+            let step = match op.kind {
+                OpKind::Pack => PlannedOp::Single {
+                    pipeline: self.pipelines.pack,
+                    desc_set: runtime.main_desc(n_ops, idx),
+                    grid: grid_pack(total_m),
+                    pc: [total_m, 0, 0, 0, 0, 0, 0, 0],
+                },
+                OpKind::ConvGeneric {
+                    cin_pad,
+                    cout_real,
+                    cout_pad,
+                    relu,
+                    residual,
+                } => {
+                    if use_coop_tower && idx == 1 {
+                        PlannedOp::Single {
+                            pipeline: self.pipelines.conv_in_f16.unwrap(),
+                            desc_set: runtime.conv_in_f16_desc(n_ops),
+                            grid: (n_u32, 1, 1),
+                            pc: [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
+                        }
+                    } else {
+                        PlannedOp::Single {
+                            pipeline: self.pipelines.conv_generic,
+                            desc_set: runtime.main_desc(n_ops, idx),
+                            grid: grid_conv_generic(total_m, cout_pad)?,
+                            pc: [
+                                op.w_off,
+                                op.b_off,
+                                n_u32,
+                                cin_pad,
+                                cout_real,
+                                cout_pad,
+                                (relu as u32) | ((residual as u32) << 1),
+                                0,
+                            ],
+                        }
+                    }
+                }
+                OpKind::ConvFast { residual, .. } if use_wino_coop && op.wino_w16_off != 0 => {
+                    let p_out = if residual {
+                        self.pipelines.wino_out_res.unwrap()
+                    } else {
+                        self.pipelines.wino_out_plain.unwrap()
+                    };
+                    PlannedOp::Winograd {
+                        p_in: self.pipelines.wino_in_f16.unwrap(),
+                        p_gemm: self.pipelines.wino_gemm_coop.unwrap(),
+                        p_out,
+                        d_in: runtime.wino_in_desc(n_ops, idx),
+                        d_gemm: runtime.wino_gemm_desc(n_ops),
+                        d_out: runtime.wino_out_desc(n_ops, idx),
+                        io_grid: grid_wino_io(total_tiles),
+                        gemm_grid: grid_wino_gemm(total_tiles),
+                        total_tiles,
+                        wino_w16_off: op.wino_w16_off,
+                        b_off: op.b_off,
+                    }
+                }
+                OpKind::ConvFast { relu, residual } if split_small => PlannedOp::SplitK {
+                    split_pipe: self.pipelines.split.unwrap(),
+                    split_desc: runtime.splitk_desc(n_ops, idx),
+                    reduce_pipe: self.pipelines.reduce.unwrap(),
+                    reduce_desc: runtime.reduce_desc(n_ops, idx),
+                    split_grid: grid_splitk(total_m),
+                    reduce_grid: grid_splitk_reduce(total_m)?,
+                    total_m,
+                    w_off: op.w_off,
+                    b_off: op.b_off,
+                    flags: (relu as u32) | ((residual as u32) << 1),
+                },
+                OpKind::ConvFast { relu, residual } => {
+                    if use_coop_tower && op.w16_off != 0 {
+                        let cp = if residual {
+                            self.pipelines.conv_coop_res.unwrap()
+                        } else {
+                            self.pipelines.conv_coop_plain.unwrap()
+                        };
+                        PlannedOp::Single {
+                            pipeline: cp,
+                            desc_set: runtime.main_desc(n_ops, idx),
+                            grid: grid_conv_coop(total_m),
+                            pc: [op.w16_off, op.b_off, total_m, 0, 0, 0, 0, 0],
+                        }
+                    } else {
+                        let flags = (relu as u32) | ((residual as u32) << 1);
+                        if let Some((tile_m, tile_n, op_pipeline)) =
+                            self.fast_variant_for_path(path, n)
+                        {
+                            PlannedOp::Single {
+                                pipeline: op_pipeline,
+                                desc_set: runtime.main_desc(n_ops, idx),
+                                grid: grid_conv_fast(total_m, tile_m, tile_n),
+                                pc: [op.w_off, op.b_off, total_m, flags, 0, 0, 0, 0],
+                            }
+                        } else {
+                            PlannedOp::Single {
+                                pipeline: self.pipelines.conv_generic,
+                                desc_set: runtime.main_desc(n_ops, idx),
+                                grid: grid_conv_generic(total_m, 128)?,
+                                pc: [op.w_off, op.b_off, n_u32, 128, 128, 128, flags, 0],
+                            }
+                        }
+                    }
+                }
+                OpKind::Head { cin_pad } => {
+                    if use_coop_tower && matches!(op.dst, BufId::PolHead) {
+                        let val_op = &self.plan.ops[idx + 1];
+                        PlannedOp::Single {
+                            pipeline: self.pipelines.head_dual_f16.unwrap(),
+                            desc_set: runtime.head_dual_f16_desc(n_ops),
+                            grid: grid_head_dual_f16(total_m),
+                            pc: [
+                                op.w_off,
+                                op.b_off,
+                                n_u32,
+                                val_op.w_off,
+                                val_op.b_off,
+                                0,
+                                0,
+                                0,
+                            ],
+                        }
+                    } else if let Some(hp) = self.pipelines.head_c128 {
+                        PlannedOp::Single {
+                            pipeline: hp,
+                            desc_set: runtime.main_desc(n_ops, idx),
+                            grid: grid_head_c128(total_m),
+                            pc: [op.w_off, op.b_off, n_u32, cin_pad, 0, 0, 0, 0],
+                        }
+                    } else {
+                        PlannedOp::Single {
+                            pipeline: self.pipelines.head,
+                            desc_set: runtime.main_desc(n_ops, idx),
+                            grid: grid_head_generic(total_m)?,
+                            pc: [op.w_off, op.b_off, n_u32, cin_pad, 0, 0, 0, 0],
+                        }
+                    }
+                }
+                OpKind::PolFc => PlannedOp::Single {
+                    pipeline: self.pipelines.pol_fc,
+                    desc_set: runtime.main_desc(n_ops, idx),
+                    grid: (n_u32, 1, 1),
+                    pc: [op.w_off, op.b_off, n_u32, 0, 0, 0, 0, 0],
+                },
+                OpKind::ValFc => PlannedOp::Single {
+                    pipeline: self.pipelines.val_fc,
+                    desc_set: runtime.main_desc(n_ops, idx),
+                    grid: (n_u32, 1, 1),
+                    pc: [op.w_off, op.b_off, n_u32, out_offset, 0, 0, 0, 0],
+                },
+            };
+            planned.push(step);
+        }
+        Ok(planned)
+    }
+
+    unsafe fn record_input_sync(&self, cmd: vk::CommandBuffer, runtime: &RuntimeState, n: usize) {
+        if runtime.direct_in {
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::HOST,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier {
+                    src_access_mask: vk::AccessFlags::HOST_WRITE,
+                    dst_access_mask: vk::AccessFlags::SHADER_READ,
+                    ..Default::default()
+                }],
+                &[],
+                &[],
+            );
+        } else {
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::HOST,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier {
+                    src_access_mask: vk::AccessFlags::HOST_WRITE,
+                    dst_access_mask: vk::AccessFlags::TRANSFER_READ,
+                    ..Default::default()
+                }],
+                &[],
+                &[],
+            );
+            let in_bytes = (n * 324 * 4) as vk::DeviceSize;
+            self.device.cmd_copy_buffer(
+                cmd,
+                runtime.staging_in.buffer,
+                runtime.bufs.input.buffer,
+                &[vk::BufferCopy {
+                    src_offset: 0,
+                    dst_offset: 0,
+                    size: in_bytes,
+                }],
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier {
+                    src_access_mask: vk::AccessFlags::TRANSFER_WRITE,
+                    dst_access_mask: vk::AccessFlags::SHADER_READ,
+                    ..Default::default()
+                }],
+                &[],
+                &[],
+            );
+        }
+    }
+
+    unsafe fn record_output_sync(&self, cmd: vk::CommandBuffer, runtime: &RuntimeState, n: usize) {
+        if runtime.direct_out {
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier {
+                    src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                    dst_access_mask: vk::AccessFlags::HOST_READ,
+                    ..Default::default()
+                }],
+                &[],
+                &[],
+            );
+        } else {
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier {
+                    src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                    dst_access_mask: vk::AccessFlags::TRANSFER_READ,
+                    ..Default::default()
+                }],
+                &[],
+                &[],
+            );
+            let out_bytes = (n * 82 * 4) as vk::DeviceSize;
+            self.device.cmd_copy_buffer(
+                cmd,
+                runtime.bufs.out.buffer,
+                runtime.staging_out.buffer,
+                &[vk::BufferCopy {
+                    src_offset: 0,
+                    dst_offset: 0,
+                    size: out_bytes,
+                }],
+            );
+            self.device.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier {
+                    src_access_mask: vk::AccessFlags::TRANSFER_WRITE,
+                    dst_access_mask: vk::AccessFlags::HOST_READ,
+                    ..Default::default()
+                }],
+                &[],
+                &[],
+            );
+        }
+    }
+
+    unsafe fn record_compute_barrier(&self, cmd: vk::CommandBuffer, dst_access: vk::AccessFlags) {
+        self.device.cmd_pipeline_barrier(
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::DependencyFlags::empty(),
+            &[vk::MemoryBarrier {
+                src_access_mask: vk::AccessFlags::SHADER_WRITE,
+                dst_access_mask: dst_access,
+                ..Default::default()
+            }],
+            &[],
+            &[],
+        );
+    }
+
+    unsafe fn record_planned_op(
+        &self,
+        cmd: vk::CommandBuffer,
+        step: &PlannedOp,
+        n: usize,
+        idx: usize,
+        use_coop_tower: bool,
+    ) {
+        let n_ops = self.plan.ops.len();
+        let rw_barrier = vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE;
+        match *step {
+            PlannedOp::Skip => {}
+            PlannedOp::Winograd {
+                p_in,
+                p_gemm,
+                p_out,
+                d_in,
+                d_gemm,
+                d_out,
+                io_grid,
+                gemm_grid,
+                total_tiles,
+                wino_w16_off,
+                b_off,
+            } => {
+                self.dispatch_compute(
+                    cmd,
+                    p_in,
+                    d_in,
+                    &[total_tiles, n as u32, 0, 0, 0, 0, 0, 0],
+                    io_grid,
+                );
+                self.record_compute_barrier(cmd, vk::AccessFlags::SHADER_READ);
+                self.dispatch_compute(
+                    cmd,
+                    p_gemm,
+                    d_gemm,
+                    &[wino_w16_off, total_tiles, 0, 0, 0, 0, 0, 0],
+                    gemm_grid,
+                );
+                self.record_compute_barrier(cmd, vk::AccessFlags::SHADER_READ);
+                self.dispatch_compute(
+                    cmd,
+                    p_out,
+                    d_out,
+                    &[total_tiles, b_off, 0, 0, 0, 0, 0, 0],
+                    io_grid,
+                );
+                if idx + 1 < n_ops {
+                    self.record_compute_barrier(cmd, rw_barrier);
+                }
+            }
+            PlannedOp::SplitK {
+                split_pipe,
+                split_desc,
+                reduce_pipe,
+                reduce_desc,
+                split_grid,
+                reduce_grid,
+                total_m,
+                w_off,
+                b_off,
+                flags,
+            } => {
+                self.device
+                    .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, split_pipe);
+                self.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    self.pipelines.layout,
+                    0,
+                    &[split_desc],
+                    &[],
+                );
+                for tap in 0..SPLIT_TAPS {
+                    let pc = [
+                        w_off + tap * SPLIT_TAP_WEIGHT_FLOATS,
+                        tap * SPLIT_TAP_STRIDE_VEC4,
+                        total_m,
+                        tap,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ];
+                    self.device.cmd_push_constants(
+                        cmd,
+                        self.pipelines.layout,
+                        vk::ShaderStageFlags::COMPUTE,
+                        0,
+                        push_bytes(&pc),
+                    );
+                    self.device
+                        .cmd_dispatch(cmd, split_grid.0, split_grid.1, split_grid.2);
+                }
+                self.record_compute_barrier(cmd, vk::AccessFlags::SHADER_READ);
+                let total_vec4 = total_m * 32;
+                let rpc = [b_off, total_vec4, SPLIT_TAP_STRIDE_VEC4, flags, 0, 0, 0, 0];
+                self.dispatch_compute(cmd, reduce_pipe, reduce_desc, &rpc, reduce_grid);
+                if idx + 1 < n_ops {
+                    self.record_compute_barrier(cmd, rw_barrier);
+                }
+            }
+            PlannedOp::Single {
+                pipeline,
+                desc_set,
+                grid,
+                pc,
+            } => {
+                self.dispatch_compute(cmd, pipeline, desc_set, &pc, grid);
+                let op = &self.plan.ops[idx];
+                let needs_barrier = idx + 1 < n_ops
+                    && (self.profile_enabled
+                        || (use_coop_tower && matches!(op.kind, OpKind::Head { .. }))
+                        || !matches!(
+                            (op.kind, self.plan.ops[idx + 1].kind),
+                            (OpKind::Head { .. }, OpKind::Head { .. })
+                                | (OpKind::PolFc, OpKind::ValFc)
+                        ));
+                if needs_barrier {
+                    self.record_compute_barrier(cmd, rw_barrier);
+                }
+            }
+        }
+    }
+
+    unsafe fn dispatch_compute(
+        &self,
+        cmd: vk::CommandBuffer,
+        pipeline: vk::Pipeline,
+        desc_set: vk::DescriptorSet,
+        pc: &[u32; 8],
+        grid: (u32, u32, u32),
+    ) {
+        self.device
+            .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline);
+        self.device.cmd_bind_descriptor_sets(
+            cmd,
+            vk::PipelineBindPoint::COMPUTE,
+            self.pipelines.layout,
+            0,
+            &[desc_set],
+            &[],
+        );
+        self.device.cmd_push_constants(
+            cmd,
+            self.pipelines.layout,
+            vk::ShaderStageFlags::COMPUTE,
+            0,
+            push_bytes(pc),
+        );
+        self.device.cmd_dispatch(cmd, grid.0, grid.1, grid.2);
+    }
+}
+
+enum PlannedOp {
+    Skip,
+    Single {
+        pipeline: vk::Pipeline,
+        desc_set: vk::DescriptorSet,
+        grid: (u32, u32, u32),
+        pc: [u32; 8],
+    },
+    SplitK {
+        split_pipe: vk::Pipeline,
+        split_desc: vk::DescriptorSet,
+        reduce_pipe: vk::Pipeline,
+        reduce_desc: vk::DescriptorSet,
+        split_grid: (u32, u32, u32),
+        reduce_grid: (u32, u32, u32),
+        total_m: u32,
+        w_off: u32,
+        b_off: u32,
+        flags: u32,
+    },
+    Winograd {
+        p_in: vk::Pipeline,
+        p_gemm: vk::Pipeline,
+        p_out: vk::Pipeline,
+        d_in: vk::DescriptorSet,
+        d_gemm: vk::DescriptorSet,
+        d_out: vk::DescriptorSet,
+        io_grid: (u32, u32, u32),
+        gemm_grid: (u32, u32, u32),
+        total_tiles: u32,
+        wino_w16_off: u32,
+        b_off: u32,
+    },
+}
+
+impl PlannedOp {
+    fn validate(&self, net: &VulkanNet) -> Result<(), String> {
+        match *self {
+            Self::Skip => Ok(()),
+            Self::Single { grid, .. } => net.check_dispatch(grid.0, grid.1, grid.2),
+            Self::SplitK {
+                split_grid,
+                reduce_grid,
+                ..
+            } => {
+                net.check_dispatch(split_grid.0, split_grid.1, split_grid.2)?;
+                net.check_dispatch(reduce_grid.0, reduce_grid.1, reduce_grid.2)
+            }
+            Self::Winograd {
+                io_grid, gemm_grid, ..
+            } => {
+                net.check_dispatch(io_grid.0, io_grid.1, io_grid.2)?;
+                net.check_dispatch(gemm_grid.0, gemm_grid.1, gemm_grid.2)
+            }
+        }
     }
 }
 

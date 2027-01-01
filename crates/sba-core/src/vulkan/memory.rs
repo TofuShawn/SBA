@@ -63,6 +63,54 @@ impl RuntimeBuffers {
     }
 }
 
+/// Single source of truth for per-runtime descriptor set indices.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DescLayout {
+    n_ops: usize,
+}
+
+impl DescLayout {
+    pub(super) const fn new(n_ops: usize) -> Self {
+        Self { n_ops }
+    }
+
+    pub(super) const fn total_sets(self) -> usize {
+        self.n_ops * 5 + 3
+    }
+
+    pub(super) const fn main(self, idx: usize) -> usize {
+        idx
+    }
+
+    pub(super) const fn splitk(self, idx: usize) -> usize {
+        self.n_ops + idx
+    }
+
+    pub(super) const fn reduce(self, idx: usize) -> usize {
+        2 * self.n_ops + idx
+    }
+
+    pub(super) const fn conv_in_f16(self) -> usize {
+        3 * self.n_ops
+    }
+
+    pub(super) const fn head_dual_f16(self) -> usize {
+        3 * self.n_ops + 1
+    }
+
+    pub(super) const fn wino_gemm(self) -> usize {
+        3 * self.n_ops + 2
+    }
+
+    pub(super) const fn wino_in(self, idx: usize) -> usize {
+        3 * self.n_ops + 3 + idx
+    }
+
+    pub(super) const fn wino_out(self, idx: usize) -> usize {
+        4 * self.n_ops + 3 + idx
+    }
+}
+
 pub(super) struct RuntimeState {
     pub(super) capacity: usize,
     /// True when `bufs.input` lives in ReBAR / unified
@@ -78,6 +126,46 @@ pub(super) struct RuntimeState {
     pub(super) staging_out: GpuBuffer,
     pub(super) desc_pool: vk::DescriptorPool,
     pub(super) desc_sets: Vec<vk::DescriptorSet>,
+}
+
+impl RuntimeState {
+    fn desc_layout(&self, n_ops: usize) -> DescLayout {
+        let layout = DescLayout::new(n_ops);
+        debug_assert_eq!(self.desc_sets.len(), layout.total_sets());
+        layout
+    }
+
+    pub(super) fn main_desc(&self, n_ops: usize, idx: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).main(idx)]
+    }
+
+    pub(super) fn splitk_desc(&self, n_ops: usize, idx: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).splitk(idx)]
+    }
+
+    pub(super) fn reduce_desc(&self, n_ops: usize, idx: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).reduce(idx)]
+    }
+
+    pub(super) fn conv_in_f16_desc(&self, n_ops: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).conv_in_f16()]
+    }
+
+    pub(super) fn head_dual_f16_desc(&self, n_ops: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).head_dual_f16()]
+    }
+
+    pub(super) fn wino_gemm_desc(&self, n_ops: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).wino_gemm()]
+    }
+
+    pub(super) fn wino_in_desc(&self, n_ops: usize, idx: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).wino_in(idx)]
+    }
+
+    pub(super) fn wino_out_desc(&self, n_ops: usize, idx: usize) -> vk::DescriptorSet {
+        self.desc_sets[self.desc_layout(n_ops).wino_out(idx)]
+    }
 }
 
 /// Destroys the instance/device if anything after their creation fails.
@@ -649,17 +737,9 @@ pub(super) unsafe fn fill_runtime(
     let wino_f32_words = winograd_scratch_words(capacity, cpad, pipelines)?;
     rt.bufs.wino_v = mk_dev(wino_f32_words)?;
     rt.bufs.wino_m = mk_dev(wino_f32_words)?;
-    // Descriptor set layout:
-    //   [0..n_ops]            main (src/dst/res)
-    //   [n_ops..2*n_ops]      split-slice (src/partial)
-    //   [2*n_ops..3*n_ops]    reduce (partial/dst/res)
-    //   [3*n_ops]             fused conv_in_f16
-    //   [3*n_ops+1]           fused head_dual_f16
-    //   [3*n_ops+2]           shared wino_gemm_coop (wino_v -> wino_m)
-    //   [3*n_ops+3..4*n_ops+3] wino_in_f16 (op.src -> wino_v)
-    //   [4*n_ops+3..5*n_ops+3] wino_out_f16 (wino_m -> op.dst, res=op.res)
     let n_ops = plan.ops.len();
-    let n_sets = n_ops * 5 + 3;
+    let desc_layout = DescLayout::new(n_ops);
+    let n_sets = desc_layout.total_sets();
     let pool_sizes = [vk::DescriptorPoolSize {
         ty: vk::DescriptorType::STORAGE_BUFFER,
         descriptor_count: n_sets as u32 * 5,
@@ -699,7 +779,7 @@ pub(super) unsafe fn fill_runtime(
     };
     let weights_size = (plan.data.len() * 4).max(16) as vk::DeviceSize;
     for (idx, op) in plan.ops.iter().enumerate() {
-        let set = rt.desc_sets[idx];
+        let set = rt.desc_sets[desc_layout.main(idx)];
         let ids = [op.src, op.dst, op.res];
         for (binding, id) in ids.iter().enumerate() {
             let (b, size) = get_buf(*id);
@@ -709,7 +789,7 @@ pub(super) unsafe fn fill_runtime(
         write_desc(device, set, 4, weights_f16_buf, weights_f16_size);
 
         // Split slice: src = activation in, dst = partial slice, res placeholder.
-        let sset = rt.desc_sets[n_ops + idx];
+        let sset = rt.desc_sets[desc_layout.splitk(idx)];
         let (sb, ssz) = get_buf(op.src);
         write_desc(device, sset, 0, sb.buffer, ssz);
         write_desc(
@@ -724,7 +804,7 @@ pub(super) unsafe fn fill_runtime(
         write_desc(device, sset, 4, weights_f16_buf, weights_f16_size);
 
         // Reduce: src = partial, dst = op.dst, res = op.res, w = bias source.
-        let rset = rt.desc_sets[2 * n_ops + idx];
+        let rset = rt.desc_sets[desc_layout.reduce(idx)];
         write_desc(
             device,
             rset,
@@ -739,8 +819,8 @@ pub(super) unsafe fn fill_runtime(
         write_desc(device, rset, 3, weights_buf, weights_size);
         write_desc(device, rset, 4, weights_f16_buf, weights_f16_size);
     }
-    // Extra set [3*n_ops]: fused conv_in_f16 (input -> act[0]).
-    let in_set = rt.desc_sets[3 * n_ops];
+    // Fused conv_in_f16 (input -> act[0]).
+    let in_set = rt.desc_sets[desc_layout.conv_in_f16()];
     write_desc(device, in_set, 0, rt.bufs.input.buffer, rt.bufs.input.size);
     write_desc(
         device,
@@ -761,7 +841,7 @@ pub(super) unsafe fn fill_runtime(
         .map(|o| o.src)
         .unwrap_or(BufId::Act0);
     let (hsb, hssz) = get_buf(head_src);
-    let hd_set = rt.desc_sets[3 * n_ops + 1];
+    let hd_set = rt.desc_sets[desc_layout.head_dual_f16()];
     write_desc(device, hd_set, 0, hsb.buffer, hssz);
     write_desc(
         device,
@@ -781,7 +861,7 @@ pub(super) unsafe fn fill_runtime(
     write_desc(device, hd_set, 4, weights_f16_buf, weights_f16_size);
 
     // Extra set [3*n_ops + 2]: shared wino_gemm_coop (wino_v -> wino_m, weights_f16).
-    let wg_set = rt.desc_sets[3 * n_ops + 2];
+    let wg_set = rt.desc_sets[desc_layout.wino_gemm()];
     write_desc(
         device,
         wg_set,
@@ -808,7 +888,7 @@ pub(super) unsafe fn fill_runtime(
 
     // Per-op Winograd input/output descriptor sets.
     for (idx, op) in plan.ops.iter().enumerate() {
-        let wi_set = rt.desc_sets[3 * n_ops + 3 + idx];
+        let wi_set = rt.desc_sets[desc_layout.wino_in(idx)];
         let (sb, ssz) = get_buf(op.src);
         write_desc(device, wi_set, 0, sb.buffer, ssz);
         write_desc(
@@ -822,7 +902,7 @@ pub(super) unsafe fn fill_runtime(
         write_desc(device, wi_set, 3, weights_buf, weights_size);
         write_desc(device, wi_set, 4, weights_f16_buf, weights_f16_size);
 
-        let wo_set = rt.desc_sets[4 * n_ops + 3 + idx];
+        let wo_set = rt.desc_sets[desc_layout.wino_out(idx)];
         let (db, dsz) = get_buf(op.dst);
         let (rb, rsz) = get_buf(op.res);
         write_desc(

@@ -52,7 +52,9 @@ impl TowerPath {
     }
 }
 
-pub(super) const AUTOTUNE_BATCHES: [usize; 6] = [1, 8, 12, 16, 32, 64];
+pub(super) const AUTOTUNE_BUCKET_COUNT: usize = 8;
+pub(super) const AUTOTUNE_BATCHES: [usize; AUTOTUNE_BUCKET_COUNT] =
+    [1, 8, 12, 16, 32, 64, 128, 256];
 
 pub(super) fn autotune_bucket(n: usize) -> usize {
     match n {
@@ -61,7 +63,9 @@ pub(super) fn autotune_bucket(n: usize) -> usize {
         9..=12 => 2,
         13..=16 => 3,
         17..=48 => 4,
-        _ => 5,
+        49..=96 => 5,
+        97..=192 => 6,
+        _ => 7,
     }
 }
 
@@ -76,12 +80,12 @@ pub(super) fn autotune_cache_path(
         .collect::<Vec<_>>()
         .join("-");
     pipeline_cache_dir().join(format!(
-        "sba_vk_autotune_v3_{:04x}_{:04x}_{:08x}_{kernels}.txt",
+        "sba_vk_autotune_v4_{:04x}_{:04x}_{:08x}_{kernels}.txt",
         props.vendor_id, props.device_id, props.driver_version
     ))
 }
 
-pub(super) fn default_tower_table(p: &Pipelines) -> [TowerPath; 6] {
+pub(super) fn default_tower_table(p: &Pipelines) -> [TowerPath; AUTOTUNE_BUCKET_COUNT] {
     let has_coop = tower_path_supported(TowerPath::CoopMat, 1, p);
     let has_split = p.split.is_some() && p.reduce.is_some();
     let small_or_large = if p.fast_small.is_some() {
@@ -102,9 +106,20 @@ pub(super) fn default_tower_table(p: &Pipelines) -> [TowerPath; 6] {
             TowerPath::CoopMat,
             TowerPath::CoopMat,
             TowerPath::CoopMat,
+            TowerPath::CoopMat,
+            TowerPath::CoopMat,
         ]
     } else {
-        [s, s, s, s, TowerPath::FastLarge, TowerPath::FastLarge]
+        [
+            s,
+            s,
+            s,
+            s,
+            TowerPath::FastLarge,
+            TowerPath::FastLarge,
+            TowerPath::FastLarge,
+            TowerPath::FastLarge,
+        ]
     }
 }
 
@@ -129,13 +144,16 @@ pub(super) fn tower_path_supported(path: TowerPath, n: usize, p: &Pipelines) -> 
     }
 }
 
-pub(super) fn load_autotune_table(path: &std::path::Path, p: &Pipelines) -> Option<[TowerPath; 6]> {
+pub(super) fn load_autotune_table(
+    path: &std::path::Path,
+    p: &Pipelines,
+) -> Option<[TowerPath; AUTOTUNE_BUCKET_COUNT]> {
     let raw = std::fs::read_to_string(path).ok()?;
     let parts: Vec<&str> = raw.trim().split(',').collect();
-    if parts.len() != 6 {
+    if parts.len() != AUTOTUNE_BUCKET_COUNT {
         return None;
     }
-    let mut out = [TowerPath::FastLarge; 6];
+    let mut out = [TowerPath::FastLarge; AUTOTUNE_BUCKET_COUNT];
     for (i, s) in parts.iter().enumerate() {
         let tp = TowerPath::from_tag(s)?;
         if !tower_path_supported(tp, AUTOTUNE_BATCHES[i], p) {
@@ -146,7 +164,10 @@ pub(super) fn load_autotune_table(path: &std::path::Path, p: &Pipelines) -> Opti
     Some(out)
 }
 
-pub(super) fn save_autotune_table(path: &std::path::Path, table: &[TowerPath; 6]) {
+pub(super) fn save_autotune_table(
+    path: &std::path::Path,
+    table: &[TowerPath; AUTOTUNE_BUCKET_COUNT],
+) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -215,12 +236,19 @@ impl VulkanNet {
     }
 
     pub(super) fn bench_tower_path(&self, n: usize, path: TowerPath) -> Option<u128> {
-        self.record_slot_cmd(&self.runtime, self.cmd_buf, n, None, false, Some(path))
+        let use_gpu_ts = self.query_pool.is_some() && self.timestamp_period > 0.0;
+        let active_qp = use_gpu_ts.then_some(self.query_pool).flatten();
+        self.record_slot_cmd(&self.runtime, self.cmd_buf, n, active_qp, false, Some(path))
             .ok()?;
         let submit = vk::SubmitInfo {
             command_buffer_count: 1,
             p_command_buffers: &self.cmd_buf,
             ..Default::default()
+        };
+        let mut ts_buf = if active_qp.is_some() {
+            vec![0u64; self.query_count as usize]
+        } else {
+            Vec::new()
         };
         let mut best_ns = u128::MAX;
         for run in 0..4 {
@@ -234,9 +262,24 @@ impl VulkanNet {
                     .ok()?;
                 self.device.reset_fences(&[self.fence]).ok()?;
             }
-            let elapsed = t0.elapsed().as_nanos();
-            if run > 0 && elapsed < best_ns {
-                best_ns = elapsed;
+            let host_ns = t0.elapsed().as_nanos();
+            let elapsed_ns = if let Some(qp) = active_qp {
+                let got_ts = unsafe {
+                    self.device
+                        .get_query_pool_results(qp, 0, &mut ts_buf, vk::QueryResultFlags::TYPE_64)
+                        .is_ok()
+                };
+                if got_ts && ts_buf.len() >= 2 {
+                    let delta_ticks = ts_buf[ts_buf.len() - 1].saturating_sub(ts_buf[0]);
+                    ((delta_ticks as f64) * (self.timestamp_period as f64)) as u128
+                } else {
+                    host_ns
+                }
+            } else {
+                host_ns
+            };
+            if run > 0 && elapsed_ns < best_ns {
+                best_ns = elapsed_ns;
             }
         }
         Some(best_ns)

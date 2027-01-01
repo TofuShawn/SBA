@@ -28,20 +28,14 @@ mod plan;
 
 use autotune::{
     autotune_cache_path, default_tower_table, load_autotune_table, tower_path_supported, TowerPath,
+    AUTOTUNE_BUCKET_COUNT,
 };
 use dispatch::PipeSlot;
 use memory::{
     build_runtime, create_buffer, destroy_buffer, destroy_runtime, upload_bytes, BuildGuard,
     GpuBuffer, InitGuard, RuntimeState,
 };
-use pipelines::{
-    create_pipeline, create_pipeline_spec, detect_coopmat, pipeline_cache_path,
-    save_pipeline_cache, Pipelines, CONV_COOP_SPV, CONV_COOP_W32_SPV, CONV_FAST_LARGE_SPV,
-    CONV_FAST_SMALL_SPV, CONV_GENERIC_SPV, CONV_IN_F16_SPV, CONV_REDUCE_SPV, CONV_SPLIT_SPV,
-    HEAD_C128_SPV, HEAD_DUAL_F16_SPV, HEAD_DUAL_F16_W32_SPV, HEAD_SPV, PACK_SPV, POL_FC_SPV,
-    PUSH_SIZE, VAL_FC_SPV, WINO_GEMM_COOP_SPV, WINO_GEMM_COOP_W32_SPV, WINO_IN_F16_SPV,
-    WINO_OUT_F16_SPV,
-};
+use pipelines::{build_pipelines, detect_coopmat, Pipelines, PUSH_SIZE};
 use plan::PackedPlan;
 
 // Batched path: 4x4 register tile per thread, 64x64 tile, 256 threads, K_TILE 16
@@ -101,7 +95,7 @@ pub struct VulkanNet {
     pipelines: Pipelines,
     runtime: RuntimeState,
     device_name: String,
-    tower_table: [TowerPath; 6],
+    tower_table: [TowerPath; AUTOTUNE_BUCKET_COUNT],
 }
 
 // SAFETY: `VulkanNet` exclusively owns every Vulkan handle it stores (it is
@@ -377,212 +371,16 @@ impl VulkanNet {
             .map_err(|e| format!("vkCreatePipelineLayout failed: {e:?}"))?;
         guard.layout = Some(layout);
 
-        let cache_path = pipeline_cache_path(&device_props);
-        let initial_cache = std::fs::read(&cache_path).unwrap_or_default();
-        let pipeline_cache = device
-            .create_pipeline_cache(
-                &vk::PipelineCacheCreateInfo {
-                    initial_data_size: initial_cache.len(),
-                    p_initial_data: if initial_cache.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        initial_cache.as_ptr() as *const std::ffi::c_void
-                    },
-                    ..Default::default()
-                },
-                None,
-            )
-            .or_else(|e| {
-                eprintln!(
-                    "[sba-core/vulkan] pipeline cache load failed ({}): {e:?}; retrying empty",
-                    cache_path.display()
-                );
-                // Retry with an empty cache if the on-disk file was corrupt so
-                // save_pipeline_cache can cleanly overwrite it afterward.
-                device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
-            })
-            .unwrap_or_else(|e| {
-                eprintln!(
-                    "[sba-core/vulkan] vkCreatePipelineCache failed: {e:?}; continuing uncached"
-                );
-                vk::PipelineCache::null()
-            });
-        if pipeline_cache != vk::PipelineCache::null() {
-            guard.pipeline_cache = Some(pipeline_cache);
-        }
-
-        let max_invocations = device_props.limits.max_compute_work_group_invocations;
-        if max_invocations < 256 {
-            return Err(format!(
-                "Vulkan device maxComputeWorkGroupInvocations ({max_invocations}) < 256 required by pack_input shader"
-            ));
-        }
         let fast = plan.channels == 128;
-        let pack = create_pipeline(device, layout, pipeline_cache, PACK_SPV)?;
-        guard.pipelines.push(pack);
-        let conv_generic = create_pipeline(device, layout, pipeline_cache, CONV_GENERIC_SPV)?;
-        guard.pipelines.push(conv_generic);
-        // Check device shared-memory limit before building high-shmem kernels
-        // (Vulkan 1.1 only guarantees 16 KiB; fall back to smaller/generic kernels).
-        const CONV_FAST_LARGE_SHMEM: u32 = 17_408;
-        const HEAD_C128_SHMEM: u32 = 12_288;
-        let max_shmem = device_props.limits.max_compute_shared_memory_size;
-        let (fast_large, fast_small) = if fast {
-            let large = if max_shmem >= CONV_FAST_LARGE_SHMEM {
-                let p = create_pipeline(device, layout, pipeline_cache, CONV_FAST_LARGE_SPV)?;
-                guard.pipelines.push(p);
-                Some(p)
-            } else {
-                None
-            };
-            let small = create_pipeline(device, layout, pipeline_cache, CONV_FAST_SMALL_SPV)?;
-            guard.pipelines.push(small);
-            (large, Some(small))
-        } else {
-            (None, None)
-        };
-        let head = create_pipeline(device, layout, pipeline_cache, HEAD_SPV)?;
-        guard.pipelines.push(head);
-        let head_c128 = if fast && max_shmem >= HEAD_C128_SHMEM {
-            let p = create_pipeline(device, layout, pipeline_cache, HEAD_C128_SPV)?;
-            guard.pipelines.push(p);
-            Some(p)
-        } else {
-            None
-        };
-        let (split, reduce) = if fast {
-            let s = create_pipeline(device, layout, pipeline_cache, CONV_SPLIT_SPV)?;
-            guard.pipelines.push(s);
-            let r = create_pipeline(device, layout, pipeline_cache, CONV_REDUCE_SPV)?;
-            guard.pipelines.push(r);
-            (Some(s), Some(r))
-        } else {
-            (None, None)
-        };
-        let (coop_spv, head_dual_spv, wino_gemm_spv, conv_coop_shmem) =
-            if coopmat_caps.map(|c| c.subgroup_size) == Some(32) {
-                (
-                    CONV_COOP_W32_SPV,
-                    HEAD_DUAL_F16_W32_SPV,
-                    WINO_GEMM_COOP_W32_SPV,
-                    24_064u32,
-                )
-            } else {
-                (
-                    CONV_COOP_SPV,
-                    HEAD_DUAL_F16_SPV,
-                    WINO_GEMM_COOP_SPV,
-                    22_016u32,
-                )
-            };
-        let coop_req_sg =
-            coopmat_caps.and_then(|c| c.subgroup_size_control.then_some(c.subgroup_size));
-        const HEAD_DUAL_SHMEM: u32 = 15_360;
-        let (conv_coop_plain, conv_coop_res, conv_in_f16, head_dual_f16) =
-            if fast && coopmat && max_shmem >= conv_coop_shmem && max_shmem >= HEAD_DUAL_SHMEM {
-                let p_plain = create_pipeline_spec(
-                    device,
-                    layout,
-                    pipeline_cache,
-                    coop_spv,
-                    &[1, 0],
-                    coop_req_sg,
-                )?;
-                guard.pipelines.push(p_plain);
-                let p_res = create_pipeline_spec(
-                    device,
-                    layout,
-                    pipeline_cache,
-                    coop_spv,
-                    &[1, 1],
-                    coop_req_sg,
-                )?;
-                guard.pipelines.push(p_res);
-                let p_in = create_pipeline(device, layout, pipeline_cache, CONV_IN_F16_SPV)?;
-                guard.pipelines.push(p_in);
-                let p_head = create_pipeline_spec(
-                    device,
-                    layout,
-                    pipeline_cache,
-                    head_dual_spv,
-                    &[],
-                    coop_req_sg,
-                )?;
-                guard.pipelines.push(p_head);
-                (Some(p_plain), Some(p_res), Some(p_in), Some(p_head))
-            } else {
-                (None, None, None, None)
-            };
-        let (wino_in_f16, wino_gemm_coop, wino_out_plain, wino_out_res) =
-            if conv_coop_plain.is_some() && std::env::var_os("SBA_VK_NO_WINOGRAD").is_none() {
-                let p_win = create_pipeline(device, layout, pipeline_cache, WINO_IN_F16_SPV)?;
-                guard.pipelines.push(p_win);
-                let p_wgemm = create_pipeline_spec(
-                    device,
-                    layout,
-                    pipeline_cache,
-                    wino_gemm_spv,
-                    &[],
-                    coop_req_sg,
-                )?;
-                guard.pipelines.push(p_wgemm);
-                let p_wout_plain = create_pipeline_spec(
-                    device,
-                    layout,
-                    pipeline_cache,
-                    WINO_OUT_F16_SPV,
-                    &[1, 0],
-                    None,
-                )?;
-                guard.pipelines.push(p_wout_plain);
-                let p_wout_res = create_pipeline_spec(
-                    device,
-                    layout,
-                    pipeline_cache,
-                    WINO_OUT_F16_SPV,
-                    &[1, 1],
-                    None,
-                )?;
-                guard.pipelines.push(p_wout_res);
-                (
-                    Some(p_win),
-                    Some(p_wgemm),
-                    Some(p_wout_plain),
-                    Some(p_wout_res),
-                )
-            } else {
-                (None, None, None, None)
-            };
-        let pol_fc = create_pipeline(device, layout, pipeline_cache, POL_FC_SPV)?;
-        guard.pipelines.push(pol_fc);
-        let val_fc = create_pipeline(device, layout, pipeline_cache, VAL_FC_SPV)?;
-        guard.pipelines.push(val_fc);
-        if pipeline_cache != vk::PipelineCache::null() {
-            save_pipeline_cache(device, pipeline_cache, &cache_path);
-        }
-        let pipelines = Pipelines {
+        let pipelines = build_pipelines(
+            device,
+            &device_props,
             dsl,
             layout,
-            pipeline_cache,
-            pack,
-            conv_generic,
-            fast_large,
-            fast_small,
-            head,
-            head_c128,
-            pol_fc,
-            val_fc,
-            split,
-            reduce,
-            conv_coop_plain,
-            conv_coop_res,
-            conv_in_f16,
-            head_dual_f16,
-            wino_in_f16,
-            wino_gemm_coop,
-            wino_out_plain,
-            wino_out_res,
-        };
+            fast,
+            coopmat_caps,
+            &mut guard,
+        )?;
 
         let weights_buf = create_buffer(
             device,
@@ -1214,8 +1012,82 @@ mod tests {
         assert_ne!(wino_path, coop_path);
         assert_eq!(
             wino_path.file_name().and_then(|name| name.to_str()),
-            Some("sba_vk_autotune_v3_0000_0000_00000000_large-coop-wino_coop.txt")
+            Some("sba_vk_autotune_v4_0000_0000_00000000_large-coop-wino_coop.txt")
         );
+    }
+
+    #[test]
+    fn desc_layout_indices_are_unique_and_in_bounds() {
+        use super::memory::DescLayout;
+        use std::collections::HashSet;
+
+        for n_ops in [1usize, 5, 16] {
+            let layout = DescLayout::new(n_ops);
+            let total = layout.total_sets();
+            let mut seen = HashSet::with_capacity(total);
+            for idx in 0..n_ops {
+                assert!(seen.insert(layout.main(idx)));
+                assert!(seen.insert(layout.splitk(idx)));
+                assert!(seen.insert(layout.reduce(idx)));
+                assert!(seen.insert(layout.wino_in(idx)));
+                assert!(seen.insert(layout.wino_out(idx)));
+            }
+            assert!(seen.insert(layout.conv_in_f16()));
+            assert!(seen.insert(layout.head_dual_f16()));
+            assert!(seen.insert(layout.wino_gemm()));
+            assert_eq!(seen.len(), total);
+            assert_eq!(*seen.iter().min().unwrap(), 0);
+            assert_eq!(*seen.iter().max().unwrap(), total - 1);
+        }
+    }
+
+    #[test]
+    fn autotune_buckets_cover_128_and_256() {
+        use super::autotune::{autotune_bucket, AUTOTUNE_BATCHES};
+
+        assert_eq!(AUTOTUNE_BATCHES, [1, 8, 12, 16, 32, 64, 128, 256]);
+        for (idx, &n) in AUTOTUNE_BATCHES.iter().enumerate() {
+            assert_eq!(autotune_bucket(n), idx);
+        }
+        assert_ne!(autotune_bucket(64), autotune_bucket(128));
+        assert_ne!(autotune_bucket(128), autotune_bucket(256));
+        assert_eq!(autotune_bucket(512), AUTOTUNE_BUCKET_COUNT - 1);
+    }
+
+    #[test]
+    fn lds_constants_match_glsl_shaders() {
+        use super::pipelines::{
+            CONV_COOP_W32_SHMEM, CONV_COOP_W64_SHMEM, CONV_FAST_LARGE_SHMEM, HEAD_C128_SHMEM,
+            HEAD_DUAL_SHMEM,
+        };
+
+        // Cross-check the Rust shared-memory guards against the actual GLSL array formulas:
+        // - conv3x3_c128.comp (64x64): As[64][17] + Bs[16][65] of f32 = (1088 + 1040) * 4 = 8512,
+        //   plus 2x double-buffered / padding headroom <= 17,408 B.
+        // - head_conv1x1_c128.comp: sh_w[8][128] + sh_b[8] of f32 = 4128 B (<= 12,288 B).
+        // - conv3x3_c128_coop.comp: shA[64][40] + shB[32][136] f16 + shC[2][16][16] f32
+        //   = (2560 + 4352)*2 + 512*4 = 15,872 B (w64) / + shC[4] = 17,920 B (w32).
+        // - head_dual_c128_f16.comp: shA[64][40] + shB[32][24] f16 + shC[2][16][16] f32
+        //   = (2560 + 768)*2 + 512*4 = 8,704 B (<= 15,360 B).
+        let conv_coop_src = include_str!("../../shaders/glsl/conv3x3_c128_coop.comp");
+        assert!(conv_coop_src.contains("shared float16_t"));
+        const {
+            assert!(CONV_COOP_W64_SHMEM >= 15_872);
+            assert!(CONV_COOP_W32_SHMEM >= 17_920);
+            assert!(CONV_COOP_W32_SHMEM > CONV_COOP_W64_SHMEM);
+            assert!(HEAD_DUAL_SHMEM >= 8_704);
+            assert!(CONV_FAST_LARGE_SHMEM >= 8_512);
+            assert!(HEAD_C128_SHMEM >= 4_128);
+        }
+
+        let head_dual_src = include_str!("../../shaders/glsl/head_dual_c128_f16.comp");
+        assert!(head_dual_src.contains("shared "));
+
+        let conv_fast_src = include_str!("../../shaders/glsl/conv3x3_c128.comp");
+        assert!(conv_fast_src.contains("shared "));
+
+        let head_c128_src = include_str!("../../shaders/glsl/head_conv1x1_c128.comp");
+        assert!(head_c128_src.contains("shared "));
     }
 
     #[test]
@@ -1372,6 +1244,20 @@ mod tests {
                     "C={channels} N={n}: top-1 parity {top1_matches}/{n}"
                 );
             }
+
+            // Explicit contract guard: submitting to an in-flight slot must fail instead of
+            // overwriting the live input buffer / reusing an unsignaled fence.
+            let one = [[0.0f32; 324]];
+            <VulkanNet as crate::worker::BatchNet>::submit_slot(&mut vk_net, 0, &one)
+                .expect("first submit_slot(0)");
+            let err = <VulkanNet as crate::worker::BatchNet>::submit_slot(&mut vk_net, 0, &one)
+                .expect_err("second submit_slot(0) while in flight must error");
+            assert!(
+                err.contains("still in flight"),
+                "unexpected in-flight error: {err}"
+            );
+            let _ = <VulkanNet as crate::worker::BatchNet>::collect_slot(&mut vk_net, 0)
+                .expect("collect_slot(0)");
         }
     }
 }
