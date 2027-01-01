@@ -1,55 +1,88 @@
 // Copyright (c) 2026 TofuShawn
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Native Vulkan/WGPU AlphaZero trainer (`sba_train`, opt-in `train` feature).
+//! Pure-Rust native Vulkan AlphaZero trainer (`sba_train`, zero burn / PyTorch).
 //!
-//! Trains `sba_core::AzNet` directly on `Autodiff<DefaultBackend>` (Vulkan/DX12
-//! via `burn/wgpu` by default, or CPU via `--no-default-features --features cpu,train`)
-//! from the `.safetensors` game records produced by `sba_selfplay`, and writes
-//! a PyTorch- and `VulkanNet`-compatible `.safetensors` checkpoint.
+//! Supports two modes:
+//! 1. **Offline training** (`--records-dir <DIR>`): trains on existing
+//!    `.safetensors` game records produced by `sba_selfplay`.
+//! 2. **End-to-end self-play + training loop** (`--selfplay-games <N>`): runs
+//!    multi-threaded `VulkanNet` self-play, absorbs positions into a sliding
+//!    FIFO replay buffer, applies D4 8-fold symmetry augmentation + exact legal
+//!    move masking, trains on `VulkanTrainer` (preserving AdamW momentum across
+//!    rounds), atomically saves `.safetensors`, and hot-reloads folded weights
+//!    into the next round's `VulkanNet` in memory.
 //!
-//! Example:
-//!   cargo run --release --features train --bin sba_train -- \
-//!     --records-dir runs/iter01/games \
+//! Examples:
+//!   # End-to-end pure-Rust self-play + Vulkan training:
+//!   sba_train --selfplay-games 1000 --round-games 64 --sims 200 --threads 8 \
+//!     --out models/az_ultimate_next.safetensors
+//!
+//!   # Offline training on existing records:
+//!   sba_train --records-dir runs/iter01/games \
 //!     --weights models/az_ultimate.safetensors \
-//!     --out models/az_ultimate_next.safetensors \
-//!     --epochs 5 --batch-size 256 --lr 1e-3
+//!     --out models/az_ultimate_next.safetensors --epochs 5 --batch-size 256
 
-use burn::backend::Autodiff;
-use burn::grad_clipping::GradientClippingConfig;
-use burn::module::AutodiffModule;
-use burn::optim::{AdamWConfig, GradientsParams, Optimizer};
-use burn::tensor::activation::log_softmax;
-use burn::tensor::{Tensor, TensorData};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
-use sba_core::records::read_record;
-use sba_core::{default_device, infer_arch, shape, AzNet, DefaultBackend};
+use sba_core::records::{read_record, GameRecord};
+use sba_core::vulkan::{TrainStepConfig, VulkanNet, VulkanTrainer};
+use sba_core::weights::{load_unfolded, RawAzNetWeights};
+use sba_core::{search, worker};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
-type TrainBackend = Autodiff<DefaultBackend>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum PolicyLossArg {
+    Kl,
+    Ce,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ValueTargetArg {
+    Terminal,
+    RootMean,
+}
+
+impl From<ValueTargetArg> for search::ValueTarget {
+    fn from(arg: ValueTargetArg) -> Self {
+        match arg {
+            ValueTargetArg::Terminal => search::ValueTarget::Terminal,
+            ValueTargetArg::RootMean => search::ValueTarget::RootMean,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
     name = "sba_train",
-    about = "Native Vulkan/WGPU AlphaZero trainer for SBA (burn-autodiff)"
+    about = "Pure-Rust native Vulkan AlphaZero self-play & training loop (zero burn / PyTorch)"
 )]
 struct Args {
-    /// Directory containing self-play `*.safetensors` game records.
+    /// Offline mode: directory containing self-play `*.safetensors` game records.
     #[arg(long)]
-    records_dir: PathBuf,
+    records_dir: Option<PathBuf>,
 
-    /// Optional starting `.safetensors` weights (fresh init if omitted).
+    /// End-to-end mode: total self-play games to generate and train on.
+    #[arg(long, default_value_t = 0)]
+    selfplay_games: usize,
+
+    /// Optional starting `.safetensors` weights (fresh Kaiming init if omitted).
     #[arg(long)]
     weights: Option<PathBuf>,
 
-    /// Output `.safetensors` checkpoint path (written atomically).
+    /// Output `.safetensors` checkpoint path (written atomically after each round).
     #[arg(long)]
     out: PathBuf,
+
+    /// Optional directory to also save generated self-play game records.
+    #[arg(long)]
+    save_records_dir: Option<PathBuf>,
 
     /// Residual trunk channels (used only when `--weights` is omitted).
     #[arg(long, default_value_t = 128)]
@@ -59,23 +92,77 @@ struct Args {
     #[arg(long, default_value_t = 5)]
     blocks: usize,
 
-    /// Number of passes over the loaded replay positions.
+    // ---- Self-play loop parameters ----
+    /// Self-play games per round before running a GPU training burst & hot-reloading weights.
+    #[arg(long, default_value_t = 64)]
+    round_games: usize,
+
+    /// MCTS simulations per move during self-play.
+    #[arg(long, default_value_t = 200)]
+    sims: u32,
+
+    /// Per-tree leaf-parallel wave size (0 = adaptive from --sims).
+    #[arg(long, default_value_t = 0)]
+    wave_size: usize,
+
+    /// Concurrent self-play game threads sharing the batched VulkanNet worker.
+    #[arg(long, default_value_t = 8)]
+    threads: usize,
+
+    /// Sliding FIFO replay buffer capacity (positions).
+    #[arg(long, default_value_t = 200_000)]
+    replay_cap: usize,
+
+    /// Gradient steps per newly generated self-play game.
+    #[arg(long, default_value_t = 2.0)]
+    steps_per_game: f64,
+
+    /// Exploration temperature cutoff ply (temp=1.0 for ply < temp_moves, then temp_min).
+    #[arg(long, default_value_t = 16)]
+    temp_moves: usize,
+
+    /// Post-cutoff sampling temperature.
+    #[arg(long, default_value_t = 0.05)]
+    temp_min: f32,
+
+    /// PUCT exploration constant.
+    #[arg(long, default_value_t = 1.5)]
+    c_puct: f32,
+
+    /// Root Dirichlet noise mixing weight.
+    #[arg(long, default_value_t = 0.25)]
+    dirichlet_eps: f32,
+
+    /// Value target source for self-play games.
+    #[arg(long, value_enum, default_value_t = ValueTargetArg::Terminal)]
+    value_target: ValueTargetArg,
+
+    // ---- Optimizer & training parameters ----
+    /// Offline mode: number of passes over the loaded replay positions.
     #[arg(long, default_value_t = 5)]
     epochs: usize,
 
-    /// Mini-batch size.
+    /// Mini-batch size (must be >= 2 for BatchNorm).
     #[arg(long, default_value_t = 256)]
     batch_size: usize,
 
     /// Initial AdamW learning rate (linearly annealed down to 0.2 * lr).
     #[arg(long, default_value_t = 1e-3)]
-    lr: f64,
+    lr: f32,
 
-    /// AdamW weight decay.
+    /// AdamW decoupled weight decay.
     #[arg(long, default_value_t = 1e-4)]
     weight_decay: f32,
 
-    /// RNG seed for shuffling and D4 symmetry sampling.
+    /// Global L2 gradient norm clipping threshold (matches PyTorch clip_grad_norm_).
+    #[arg(long, default_value_t = 5.0)]
+    max_grad_norm: f32,
+
+    /// Policy loss formulation: KL divergence (default) or cross-entropy.
+    #[arg(long, value_enum, default_value_t = PolicyLossArg::Kl)]
+    policy_loss: PolicyLossArg,
+
+    /// RNG seed for self-play, shuffling, and D4 symmetry sampling.
     #[arg(long, default_value_t = 42)]
     seed: u64,
 
@@ -123,29 +210,130 @@ fn apply_d4(
             }
         }
     }
-    for idx in 0..81 {
+    for (idx, &val) in pol_in.iter().enumerate().take(81) {
         let m = idx / 9;
         let cell = idx % 9;
         let r = (m / 3) * 3 + (cell / 3);
         let c = (m % 3) * 3 + (cell % 3);
         let (rr, cc) = d4_map(r, c, t);
         let dst_idx = ((rr / 3) * 3 + (cc / 3)) * 9 + ((rr % 3) * 3 + (cc % 3));
-        pol_out[dst_idx] = pol_in[idx];
+        pol_out[dst_idx] = val;
     }
 }
 
-struct Dataset {
-    states: Vec<f32>, // N * 324
-    policy: Vec<f32>, // N * 81
-    z: Vec<f32>,      // N
+/// Derive exact legal-move mask bias (`0.0` legal, `-1e9` illegal) from `[4, 9, 9]` planes.
+fn compute_legal_mask_bias(st: &[f32], row_bias: &mut [f32]) {
+    const WIN_MASKS: [u16; 8] = [0o007, 0o070, 0o700, 0o111, 0o222, 0o444, 0o124, 0o421];
+    let is_macro_won = |bits: u16| WIN_MASKS.iter().any(|&w| (bits & w) == w);
+
+    let mut open_macro = [false; 9];
+    let mut has_active = false;
+    for (m, open) in open_macro.iter_mut().enumerate() {
+        let (mr, mc) = (m / 3, m % 3);
+        let mut xb = 0u16;
+        let mut ob = 0u16;
+        for i in 0..9 {
+            let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
+            if st[sp] > 0.5 {
+                xb |= 1u16 << i;
+            }
+            if st[81 + sp] > 0.5 {
+                ob |= 1u16 << i;
+            }
+            if st[3 * 81 + sp] > 0.5 {
+                has_active = true;
+            }
+        }
+        *open = !(is_macro_won(xb) || is_macro_won(ob));
+    }
+    let mut any_legal = false;
+    for m in 0..9 {
+        let (mr, mc) = (m / 3, m % 3);
+        for i in 0..9 {
+            let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
+            let empty = st[sp] <= 0.5 && st[81 + sp] <= 0.5;
+            let in_active = !has_active || st[3 * 81 + sp] > 0.5;
+            let legal = empty && open_macro[m] && in_active;
+            if legal {
+                any_legal = true;
+                row_bias[m * 9 + i] = 0.0;
+            } else {
+                row_bias[m * 9 + i] = -1.0e9;
+            }
+        }
+    }
+    if !any_legal {
+        row_bias.fill(0.0);
+    }
 }
 
-impl Dataset {
+struct BatchScratch {
+    states: Vec<f32>,
+    pol: Vec<f32>,
+    mask_bias: Vec<f32>,
+    z: Vec<f32>,
+}
+
+impl BatchScratch {
+    fn new(batch_size: usize) -> Self {
+        Self {
+            states: vec![0.0f32; batch_size * 324],
+            pol: vec![0.0f32; batch_size * 81],
+            mask_bias: vec![0.0f32; batch_size * 81],
+            z: vec![0.0f32; batch_size],
+        }
+    }
+}
+
+/// Fixed-capacity sliding FIFO replay buffer storing `(state[324], policy[81], z)`.
+struct ReplayBuffer {
+    cap: usize,
+    len: usize,
+    head: usize,
+    states: Vec<f32>,
+    policy: Vec<f32>,
+    z: Vec<f32>,
+}
+
+impl ReplayBuffer {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            len: 0,
+            head: 0,
+            states: Vec::new(),
+            policy: Vec::new(),
+            z: Vec::new(),
+        }
+    }
+
     fn len(&self) -> usize {
-        self.z.len()
+        self.len
     }
 
-    fn load_dir(dir: &Path) -> Result<Self, String> {
+    fn push_record(&mut self, rec: &GameRecord) {
+        let n = rec.z.len();
+        for i in 0..n {
+            let st = &rec.states[i * 324..(i + 1) * 324];
+            let po = &rec.policy[i * 81..(i + 1) * 81];
+            let zv = rec.z[i];
+            if self.len < self.cap {
+                self.states.extend_from_slice(st);
+                self.policy.extend_from_slice(po);
+                self.z.push(zv);
+                self.len += 1;
+                self.head = self.len % self.cap;
+            } else {
+                let slot = self.head;
+                self.states[slot * 324..(slot + 1) * 324].copy_from_slice(st);
+                self.policy[slot * 81..(slot + 1) * 81].copy_from_slice(po);
+                self.z[slot] = zv;
+                self.head = (self.head + 1) % self.cap;
+            }
+        }
+    }
+
+    fn load_dir(dir: &Path, cap: usize) -> Result<Self, String> {
         let mut files: Vec<PathBuf> = fs::read_dir(dir)
             .map_err(|e| format!("read_dir {}: {e}", dir.display()))?
             .filter_map(|e| e.ok().map(|x| x.path()))
@@ -158,16 +346,36 @@ impl Dataset {
                 dir.display()
             ));
         }
-        let mut states = Vec::new();
-        let mut policy = Vec::new();
-        let mut z = Vec::new();
+        let mut buf = Self::new(cap);
         for f in &files {
             let rec = read_record(f).map_err(|e| format!("{}: {e}", f.display()))?;
-            states.extend_from_slice(&rec.states);
-            policy.extend_from_slice(&rec.policy);
-            z.extend_from_slice(&rec.z);
+            buf.push_record(&rec);
         }
-        Ok(Self { states, policy, z })
+        Ok(buf)
+    }
+
+    fn fill_batch(
+        &self,
+        indices: &[usize],
+        augment: bool,
+        rng: &mut StdRng,
+        out: &mut BatchScratch,
+    ) {
+        for (bi, &idx) in indices.iter().enumerate() {
+            let sym = if augment { rng.gen_range(0..8) } else { 0 };
+            apply_d4(
+                &self.states[idx * 324..(idx + 1) * 324],
+                &self.policy[idx * 81..(idx + 1) * 81],
+                sym,
+                &mut out.states[bi * 324..(bi + 1) * 324],
+                &mut out.pol[bi * 81..(bi + 1) * 81],
+            );
+            compute_legal_mask_bias(
+                &out.states[bi * 324..(bi + 1) * 324],
+                &mut out.mask_bias[bi * 81..(bi + 1) * 81],
+            );
+            out.z[bi] = self.z[idx];
+        }
     }
 }
 
@@ -185,182 +393,187 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn run(args: Args) -> Result<(), String> {
-    let t0 = Instant::now();
-    let ds = Dataset::load_dir(&args.records_dir)?;
-    let n = ds.len();
-    if n == 0 {
-        return Err(String::from("loaded dataset has 0 positions"));
-    }
-
-    let device = default_device();
-    let mut model: AzNet<TrainBackend> = if let Some(wpath) = &args.weights {
+fn load_or_init_weights(args: &Args) -> Result<RawAzNetWeights, String> {
+    if let Some(wpath) = &args.weights {
         let bytes = fs::read(wpath).map_err(|e| format!("read {}: {e}", wpath.display()))?;
-        let (ch, blk) = infer_arch(&bytes)?;
-        let mut m = AzNet::new(&device, ch, blk);
-        m.try_load_safetensors(&bytes, &device)?;
+        let raw = load_unfolded(&bytes)?;
         eprintln!(
-            "[sba_train] loaded weights {} (channels={ch}, blocks={blk})",
-            wpath.display()
+            "[sba_train] loaded weights {} (channels={}, blocks={})",
+            wpath.display(),
+            raw.channels,
+            raw.blocks
         );
-        m
+        Ok(raw)
     } else {
         eprintln!(
-            "[sba_train] fresh AzNet (channels={}, blocks={})",
-            args.channels, args.blocks
+            "[sba_train] fresh AzNet (channels={}, blocks={}, seed={})",
+            args.channels, args.blocks, args.seed
         );
-        AzNet::new(&device, args.channels, args.blocks)
-    };
-
-    let mut optim = AdamWConfig::new()
-        .with_weight_decay(args.weight_decay)
-        .with_grad_clipping(Some(GradientClippingConfig::Norm(1.0)))
-        .init();
-
-    if !args.lr.is_finite() || args.lr <= 0.0 {
-        return Err(format!("invalid learning rate: {}", args.lr));
+        Ok(RawAzNetWeights::new_random(
+            args.channels,
+            args.blocks,
+            args.seed,
+        ))
     }
+}
+
+fn run_selfplay_round(
+    weights: &RawAzNetWeights,
+    n_games: usize,
+    game_offset: usize,
+    args: &Args,
+) -> Result<(Vec<GameRecord>, [usize; 3]), String> {
+    let folded = weights.fold()?;
+    let net = VulkanNet::from_weights(&folded)?;
+    let (handle, _stats) = worker::spawn_net(net);
+
+    let wave_size = if args.wave_size == 0 {
+        search::adaptive_wave_size(args.sims)
+    } else {
+        args.wave_size
+    };
+    let limits = search::SearchLimits {
+        sims: args.sims,
+        c_puct: args.c_puct,
+        dirichlet_eps: args.dirichlet_eps,
+        batch_size: wave_size,
+        fpu_reduction: search::default_fpu_reduction(),
+    };
+    let value_target: search::ValueTarget = args.value_target.into();
+
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<GameRecord>> = Mutex::new(Vec::with_capacity(n_games));
+    let wld = [
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ];
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let n_threads = args.threads.max(1).min(n_games.max(1));
+
+    std::thread::scope(|s| {
+        for _ in 0..n_threads {
+            let mut h = handle.clone();
+            let limits_ref = &limits;
+            let next_ref = &next;
+            let results_ref = &results;
+            let wld_ref = &wld;
+            let err_ref = &first_err;
+            s.spawn(move || loop {
+                if err_ref.lock().unwrap().is_some() {
+                    break;
+                }
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if idx >= n_games {
+                    break;
+                }
+                let abs_idx = game_offset + idx;
+                let mut rng = StdRng::seed_from_u64(
+                    args.seed
+                        .wrapping_add((abs_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+                );
+                let out = search::play_game_with_schedule(
+                    sba_game::SbaGame::fresh(),
+                    &mut h,
+                    limits_ref,
+                    1.0,
+                    args.temp_moves,
+                    args.temp_min,
+                    value_target,
+                    &mut rng,
+                );
+                match out {
+                    Ok(mut outcome) => {
+                        outcome.record.meta.seed = abs_idx as u64;
+                        match outcome.result.as_str() {
+                            "X" => wld_ref[0].fetch_add(1, Ordering::Relaxed),
+                            "O" => wld_ref[1].fetch_add(1, Ordering::Relaxed),
+                            _ => wld_ref[2].fetch_add(1, Ordering::Relaxed),
+                        };
+                        if let Some(dir) = &args.save_records_dir {
+                            if let Err(e) = outcome.record.write(dir, abs_idx) {
+                                *err_ref.lock().unwrap() = Some(format!("write record: {e}"));
+                                break;
+                            }
+                        }
+                        results_ref.lock().unwrap().push(outcome.record);
+                    }
+                    Err(e) => {
+                        *err_ref.lock().unwrap() = Some(e);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    drop(handle);
+
+    if let Some(e) = first_err.into_inner().unwrap() {
+        return Err(e);
+    }
+    let recs = results.into_inner().unwrap();
+    let counts = [
+        wld[0].load(Ordering::Relaxed),
+        wld[1].load(Ordering::Relaxed),
+        wld[2].load(Ordering::Relaxed),
+    ];
+    Ok((recs, counts))
+}
+
+fn run_offline(args: &Args, dir: &Path) -> Result<(), String> {
+    let t0 = Instant::now();
+    let replay = ReplayBuffer::load_dir(dir, usize::MAX)?;
+    let n = replay.len();
     if n < 2 {
         return Err(format!(
             "dataset has only {n} position(s); BatchNorm requires batch_size >= 2"
         ));
     }
+    let raw = load_or_init_weights(args)?;
     let batch_size = args.batch_size.max(2).min(n);
-    let steps_per_epoch = n / batch_size;
-    let total_steps = (args.epochs * steps_per_epoch.max(1)) as f64;
+    let mut trainer = VulkanTrainer::new(&raw, batch_size)?;
+    eprintln!(
+        "[sba_train] VulkanTrainer on {} | offline dataset={n}, epochs={}, batch_size={batch_size}, lr={}, loss={:?}, augment={}",
+        trainer.device_name(),
+        args.epochs,
+        args.lr,
+        args.policy_loss,
+        !args.no_augment
+    );
+
+    let steps_per_epoch = (n / batch_size).max(1);
+    let total_steps = (args.epochs * steps_per_epoch) as f32;
     let mut global_step = 0usize;
     let mut indices: Vec<usize> = (0..n).collect();
     let mut rng = StdRng::seed_from_u64(args.seed);
 
-    let mut b_states = vec![0.0f32; batch_size * 324];
-    let mut b_pol = vec![0.0f32; batch_size * 81];
-    let mut b_mask_bias = vec![0.0f32; batch_size * 81];
-    let mut b_z = vec![0.0f32; batch_size];
-    const WIN_MASKS: [u16; 8] = [0o007, 0o070, 0o700, 0o111, 0o222, 0o444, 0o124, 0o421];
-    let is_macro_won = |bits: u16| WIN_MASKS.iter().any(|&w| (bits & w) == w);
-
-    eprintln!(
-        "[sba_train] dataset={n} positions, epochs={}, batch_size={batch_size}, lr={}, augment={}",
-        args.epochs, args.lr, !args.no_augment
-    );
+    let mut batch = BatchScratch::new(batch_size);
 
     for epoch in 0..args.epochs {
         let ep_t0 = Instant::now();
         indices.shuffle(&mut rng);
-        let mut ep_lp_t = Tensor::<DefaultBackend, 1>::zeros(shape(&[1]), &device);
-        let mut ep_lv_t = Tensor::<DefaultBackend, 1>::zeros(shape(&[1]), &device);
+        let mut ep_lp = 0.0f64;
+        let mut ep_lv = 0.0f64;
         let mut ep_steps = 0usize;
 
         for chunk in indices.chunks_exact(batch_size) {
-            for (bi, &idx) in chunk.iter().enumerate() {
-                let sym = if args.no_augment {
-                    0
-                } else {
-                    rng.gen_range(0..8)
-                };
-                apply_d4(
-                    &ds.states[idx * 324..(idx + 1) * 324],
-                    &ds.policy[idx * 81..(idx + 1) * 81],
-                    sym,
-                    &mut b_states[bi * 324..(bi + 1) * 324],
-                    &mut b_pol[bi * 81..(bi + 1) * 81],
-                );
-                // Derive exact legal-move mask from [4, 9, 9] planes (parity with alphazero.py)
-                let st = &b_states[bi * 324..(bi + 1) * 324];
-                let mut open_macro = [false; 9];
-                let mut has_active = false;
-                for m in 0..9 {
-                    let (mr, mc) = (m / 3, m % 3);
-                    let mut xb = 0u16;
-                    let mut ob = 0u16;
-                    for i in 0..9 {
-                        let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
-                        if st[sp] > 0.5 {
-                            xb |= 1u16 << i;
-                        }
-                        if st[81 + sp] > 0.5 {
-                            ob |= 1u16 << i;
-                        }
-                        if st[3 * 81 + sp] > 0.5 {
-                            has_active = true;
-                        }
-                    }
-                    open_macro[m] = !(is_macro_won(xb) || is_macro_won(ob));
-                }
-                let row_bias = &mut b_mask_bias[bi * 81..(bi + 1) * 81];
-                let mut any_legal = false;
-                for m in 0..9 {
-                    let (mr, mc) = (m / 3, m % 3);
-                    for i in 0..9 {
-                        let sp = (mr * 3 + i / 3) * 9 + (mc * 3 + i % 3);
-                        let empty = st[sp] <= 0.5 && st[81 + sp] <= 0.5;
-                        let in_active = !has_active || st[3 * 81 + sp] > 0.5;
-                        let legal = empty && open_macro[m] && in_active;
-                        if legal {
-                            any_legal = true;
-                            row_bias[m * 9 + i] = 0.0;
-                        } else {
-                            row_bias[m * 9 + i] = -1.0e9;
-                        }
-                    }
-                }
-                if !any_legal {
-                    row_bias.fill(0.0);
-                }
-                b_z[bi] = ds.z[idx];
-            }
-
-            let x = Tensor::<TrainBackend, 4>::from_data(
-                TensorData::new(b_states.clone(), shape(&[batch_size, 4, 9, 9])),
-                &device,
-            );
-            let target_p = Tensor::<TrainBackend, 2>::from_data(
-                TensorData::new(b_pol.clone(), shape(&[batch_size, 81])),
-                &device,
-            );
-            let mask_bias = Tensor::<TrainBackend, 2>::from_data(
-                TensorData::new(b_mask_bias.clone(), shape(&[batch_size, 81])),
-                &device,
-            );
-            let target_z = Tensor::<TrainBackend, 1>::from_data(
-                TensorData::new(b_z.clone(), shape(&[batch_size])),
-                &device,
-            );
-
-            let (pred_p, pred_v) = model.forward(x);
-            let logp = log_softmax(pred_p + mask_bias, 1);
-            let safe_logp = logp.mask_fill(target_p.clone().lower_equal_elem(0.0), 0.0);
-            let loss_p = (target_p * safe_logp).sum_dim(1).mean().neg();
-            let diff = pred_v.squeeze::<1>(1) - target_z;
-            let loss_v = diff.clone().mul(diff).mean();
-            let loss = loss_p.clone() + loss_v.clone();
-
-            // Accumulate detached inner tensors on-device to avoid per-step GPU->CPU syncs.
-            ep_lp_t = ep_lp_t + loss_p.inner();
-            ep_lv_t = ep_lv_t + loss_v.inner();
-
-            let grads = loss.backward();
-            let grads = GradientsParams::from_grads(grads, &model);
-            let step_lr = args.lr * (1.0 - (global_step as f64) / total_steps).max(0.2);
-            model = optim.step(step_lr, model, grads);
-
+            replay.fill_batch(chunk, !args.no_augment, &mut rng, &mut batch);
+            let step_lr = args.lr * (1.0 - (global_step as f32) / total_steps).max(0.2);
+            let cfg = TrainStepConfig {
+                lr: step_lr,
+                weight_decay: args.weight_decay,
+                max_grad_norm: args.max_grad_norm,
+                policy_kl: args.policy_loss == PolicyLossArg::Kl,
+                ..TrainStepConfig::default()
+            };
+            let (lp, lv) =
+                trainer.train_step(&batch.states, &batch.pol, &batch.mask_bias, &batch.z, cfg)?;
+            ep_lp += lp as f64;
+            ep_lv += lv as f64;
             global_step += 1;
             ep_steps += 1;
         }
-
         let denom = ep_steps.max(1) as f64;
-        let ep_lp = ep_lp_t
-            .into_data()
-            .to_vec::<f32>()
-            .ok()
-            .and_then(|v| v.first().copied())
-            .unwrap_or(0.0) as f64;
-        let ep_lv = ep_lv_t
-            .into_data()
-            .to_vec::<f32>()
-            .ok()
-            .and_then(|v| v.first().copied())
-            .unwrap_or(0.0) as f64;
         eprintln!(
             "[sba_train] epoch {}/{}: loss={:.4} (p={:.4}, v={:.4}) in {:.2}s",
             epoch + 1,
@@ -372,8 +585,8 @@ fn run(args: Args) -> Result<(), String> {
         );
     }
 
-    let eval_model = model.valid();
-    let blob = eval_model.try_save_safetensors()?;
+    let updated = trainer.download_weights()?;
+    let blob = updated.save_safetensors()?;
     write_atomic(&args.out, &blob)?;
     eprintln!(
         "[sba_train] saved {} ({} bytes) in {:.2}s",
@@ -382,6 +595,152 @@ fn run(args: Args) -> Result<(), String> {
         t0.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+fn run_end_to_end(args: &Args) -> Result<(), String> {
+    let t0 = Instant::now();
+    if let Some(dir) = &args.save_records_dir {
+        fs::create_dir_all(dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
+    }
+    let mut raw = load_or_init_weights(args)?;
+    let mut replay = if let Some(dir) = &args.records_dir {
+        let r = ReplayBuffer::load_dir(dir, args.replay_cap)?;
+        eprintln!(
+            "[sba_train] seeded replay buffer with {} positions from {}",
+            r.len(),
+            dir.display()
+        );
+        r
+    } else {
+        ReplayBuffer::new(args.replay_cap)
+    };
+
+    let batch_size = args.batch_size.max(2);
+    let mut trainer = VulkanTrainer::new(&raw, batch_size)?;
+    eprintln!(
+        "[sba_train] end-to-end Vulkan loop on {} | total_games={}, round_games={}, sims={}, threads={}, batch_size={}, replay_cap={}",
+        trainer.device_name(),
+        args.selfplay_games,
+        args.round_games,
+        args.sims,
+        args.threads,
+        batch_size,
+        args.replay_cap
+    );
+
+    let est_total_steps = ((args.selfplay_games as f64) * args.steps_per_game)
+        .round()
+        .max(1.0) as f32;
+    let mut rng = StdRng::seed_from_u64(args.seed ^ 0x5A5A_A5A5);
+    let mut sample_idx = vec![0usize; batch_size];
+    let mut batch = BatchScratch::new(batch_size);
+
+    let mut games_done = 0usize;
+    let mut round = 0usize;
+    let mut global_step = 0usize;
+
+    while games_done < args.selfplay_games {
+        round += 1;
+        let this_round = args
+            .round_games
+            .max(1)
+            .min(args.selfplay_games - games_done);
+
+        // 1. Self-play burst using in-memory folded weights.
+        let sp_t0 = Instant::now();
+        let (records, wld) = run_selfplay_round(&raw, this_round, games_done, args)?;
+        let sp_secs = sp_t0.elapsed().as_secs_f64();
+        let mut new_pos = 0usize;
+        for rec in &records {
+            new_pos += rec.z.len();
+            replay.push_record(rec);
+        }
+        games_done += this_round;
+
+        // 2. Vulkan GPU training burst (preserving AdamW momentum across rounds).
+        let tr_t0 = Instant::now();
+        let n_steps = ((this_round as f64) * args.steps_per_game).round().max(1.0) as usize;
+        let mut sum_lp = 0.0f64;
+        let mut sum_lv = 0.0f64;
+        let mut ran_steps = 0usize;
+        let mut last_lr = args.lr;
+
+        if replay.len() >= batch_size {
+            for _ in 0..n_steps {
+                for slot in &mut sample_idx {
+                    *slot = rng.gen_range(0..replay.len());
+                }
+                replay.fill_batch(&sample_idx, !args.no_augment, &mut rng, &mut batch);
+                let step_lr = args.lr * (1.0 - (global_step as f32) / est_total_steps).max(0.2);
+                last_lr = step_lr;
+                let cfg = TrainStepConfig {
+                    lr: step_lr,
+                    weight_decay: args.weight_decay,
+                    max_grad_norm: args.max_grad_norm,
+                    policy_kl: args.policy_loss == PolicyLossArg::Kl,
+                    ..TrainStepConfig::default()
+                };
+                let (lp, lv) = trainer.train_step(
+                    &batch.states,
+                    &batch.pol,
+                    &batch.mask_bias,
+                    &batch.z,
+                    cfg,
+                )?;
+                sum_lp += lp as f64;
+                sum_lv += lv as f64;
+                global_step += 1;
+                ran_steps += 1;
+            }
+            // 3. Download updated weights & atomically save checkpoint.
+            raw = trainer.download_weights()?;
+            let blob = raw.save_safetensors()?;
+            write_atomic(&args.out, &blob)?;
+        }
+        let tr_secs = tr_t0.elapsed().as_secs_f64();
+        let denom = ran_steps.max(1) as f64;
+        eprintln!(
+            "[sba_train] round {round:03} | games {games_done}/{} (X:{} O:{} D:{}, +{new_pos} pos, replay={}) | sp={sp_secs:.2}s ({:.0} pos/s) | train {ran_steps} steps in {tr_secs:.2}s | loss={:.4} (p={:.4}, v={:.4}) lr={last_lr:.2e}",
+            args.selfplay_games,
+            wld[0],
+            wld[1],
+            wld[2],
+            replay.len(),
+            (new_pos as f64) / sp_secs.max(1e-6),
+            (sum_lp + sum_lv) / denom,
+            sum_lp / denom,
+            sum_lv / denom,
+        );
+    }
+
+    // Ensure final checkpoint exists even if total replay never reached batch_size.
+    if !args.out.exists() {
+        let blob = raw.save_safetensors()?;
+        write_atomic(&args.out, &blob)?;
+    }
+    eprintln!(
+        "[sba_train] finished {} games, {} optimizer steps -> {} in {:.2}s",
+        games_done,
+        global_step,
+        args.out.display(),
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn run(args: Args) -> Result<(), String> {
+    if !args.lr.is_finite() || args.lr <= 0.0 {
+        return Err(format!("invalid learning rate: {}", args.lr));
+    }
+    if args.selfplay_games > 0 {
+        run_end_to_end(&args)
+    } else if let Some(dir) = &args.records_dir {
+        run_offline(&args, dir)
+    } else {
+        Err(String::from(
+            "specify either --selfplay-games <N> (end-to-end) or --records-dir <DIR> (offline)",
+        ))
+    }
 }
 
 fn main() {

@@ -1,0 +1,75 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// AlphaZero masked policy (KL or CE) + value MSE (through tanh) loss & backward.
+// One thread per sample n in [0, N).
+// Writes per-sample losses to loss_out[n] (policy) and loss_out[N + n] (value).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer LogitsBuf { float logits[]; };
+layout(set = 0, binding = 1) readonly buffer TargetPBuf { float target_p[]; };
+layout(set = 0, binding = 2) readonly buffer MaskBiasBuf { float mask_bias[]; };
+layout(set = 0, binding = 3) readonly buffer ValOutBuf { float val_out[]; };
+layout(set = 0, binding = 4) readonly buffer TargetZBuf { float target_z[]; };
+layout(set = 0, binding = 5) writeonly buffer DLogitsBuf { float d_logits[]; };
+layout(set = 0, binding = 6) writeonly buffer DValPreBuf { float d_val_pre[]; };
+layout(set = 0, binding = 7) writeonly buffer LossOutBuf { float loss_out[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint policy_kl;
+} pc;
+
+void main() {
+    uint n = gl_GlobalInvocationID.x;
+    if (n >= pc.N) return;
+
+    uint base = n * 81u;
+    float inv_n = 1.0 / float(pc.N);
+
+    // 1. Numerically stable masked log-softmax over 81 moves.
+    float max_v = -3.402823466e38;
+    for (uint a = 0u; a < 81u; ++a) {
+        float v = logits[base + a] + mask_bias[base + a];
+        if (v > max_v) max_v = v;
+    }
+    float sum_exp = 0.0;
+    for (uint a = 0u; a < 81u; ++a) {
+        float v = logits[base + a] + mask_bias[base + a];
+        sum_exp += exp(v - max_v);
+    }
+    float lse = max_v + log(sum_exp);
+
+    float target_sum = 0.0;
+    float loss_p = 0.0;
+    for (uint a = 0u; a < 81u; ++a) {
+        float t = target_p[base + a];
+        target_sum += t;
+        float log_p = (logits[base + a] + mask_bias[base + a]) - lse;
+        if (pc.policy_kl != 0u) {
+            if (t > 1e-12) {
+                loss_p += t * (log(t) - log_p);
+            }
+        } else {
+            loss_p -= t * log_p;
+        }
+    }
+
+    for (uint a = 0u; a < 81u; ++a) {
+        float log_p = (logits[base + a] + mask_bias[base + a]) - lse;
+        float p = exp(log_p);
+        float t = target_p[base + a];
+        d_logits[base + a] = (p * target_sum - t) * inv_n;
+    }
+
+    // 2. Value MSE through tanh: L_v = (1/N) * sum (v - z)^2
+    float v = val_out[n];
+    float diff = v - target_z[n];
+    float loss_v = diff * diff;
+    d_val_pre[n] = (2.0 * inv_n) * diff * (1.0 - v * v);
+
+    loss_out[n] = loss_p;
+    loss_out[pc.N + n] = loss_v;
+}

@@ -25,6 +25,9 @@ mod dispatch;
 mod memory;
 mod pipelines;
 mod plan;
+mod train;
+
+pub use train::{TrainStepConfig, VulkanTrainer};
 
 use autotune::{
     autotune_cache_path, default_tower_table, load_autotune_table, tower_path_supported, TowerPath,

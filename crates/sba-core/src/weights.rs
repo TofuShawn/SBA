@@ -20,6 +20,9 @@
 //! `[out, in]` for linear) so the same folded struct feeds both the CPU
 //! reference and the native Vulkan packer.
 
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use safetensors::tensor::TensorView;
 use safetensors::{Dtype, SafeTensors};
 
 /// `nn.BatchNorm2d` default epsilon (burn `BatchNormConfig` default too).
@@ -35,6 +38,26 @@ pub struct ConvWeights {
     pub bias: Vec<f32>,
 }
 
+/// Unfolded `BatchNorm2d` parameters and running statistics.
+#[derive(Debug, Clone)]
+pub struct BnWeights {
+    pub gamma: Vec<f32>,
+    pub beta: Vec<f32>,
+    pub running_mean: Vec<f32>,
+    pub running_var: Vec<f32>,
+}
+
+impl BnWeights {
+    pub fn identity(channels: usize) -> Self {
+        Self {
+            gamma: vec![1.0; channels],
+            beta: vec![0.0; channels],
+            running_mean: vec![0.0; channels],
+            running_var: vec![1.0; channels],
+        }
+    }
+}
+
 /// Folded linear weights in PyTorch layout: `[out][in]` (NOT burn's transposed `[in][out]`).
 #[derive(Debug, Clone)]
 pub struct LinearWeights {
@@ -48,6 +71,32 @@ pub struct LinearWeights {
 pub struct ResBlockWeights {
     pub conv1: ConvWeights,
     pub conv2: ConvWeights,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawResBlockWeights {
+    pub conv1: ConvWeights,
+    pub bn1: BnWeights,
+    pub conv2: ConvWeights,
+    pub bn2: BnWeights,
+}
+
+/// Unfolded AZNet weights (PyTorch state_dict layout) for native training and
+/// in-memory BatchNorm folding into [`AzNetWeights`].
+#[derive(Debug, Clone)]
+pub struct RawAzNetWeights {
+    pub channels: usize,
+    pub blocks: usize,
+    pub conv_in: ConvWeights,
+    pub bn_in: BnWeights,
+    pub res_blocks: Vec<RawResBlockWeights>,
+    pub pol_conv: ConvWeights,
+    pub pol_bn: BnWeights,
+    pub pol_fc: LinearWeights,
+    pub val_conv: ConvWeights,
+    pub val_bn: BnWeights,
+    pub val_fc1: LinearWeights,
+    pub val_fc2: LinearWeights,
 }
 
 /// Fully folded AZNet for arbitrary `(channels, blocks)`.
@@ -121,19 +170,22 @@ fn load_conv(st: &SafeTensors<'_>, prefix: &str) -> Result<ConvWeights, String> 
     })
 }
 
-type BnParams = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
-
-fn bn_scale(st: &SafeTensors<'_>, prefix: &str, channels: usize) -> Result<BnParams, String> {
+fn load_bn(st: &SafeTensors<'_>, prefix: &str, channels: usize) -> Result<BnWeights, String> {
     let (gamma, gshape) = tensor_f32(st, &format!("{prefix}.weight"))?;
     let (beta, bshape) = tensor_f32(st, &format!("{prefix}.bias"))?;
-    let (mean, mshape) = tensor_f32(st, &format!("{prefix}.running_mean"))?;
-    let (var, vshape) = tensor_f32(st, &format!("{prefix}.running_var"))?;
+    let (running_mean, mshape) = tensor_f32(st, &format!("{prefix}.running_mean"))?;
+    let (running_var, vshape) = tensor_f32(st, &format!("{prefix}.running_var"))?;
     let want = [channels];
     expect_shape(&format!("{prefix}.weight"), &gshape, &want)?;
     expect_shape(&format!("{prefix}.bias"), &bshape, &want)?;
     expect_shape(&format!("{prefix}.running_mean"), &mshape, &want)?;
     expect_shape(&format!("{prefix}.running_var"), &vshape, &want)?;
-    Ok((gamma, beta, mean, var))
+    Ok(BnWeights {
+        gamma,
+        beta,
+        running_mean,
+        running_var,
+    })
 }
 
 /// Fold a BatchNorm2d (eval mode) into the preceding conv weights/bias.
@@ -205,16 +257,6 @@ pub fn fold_conv_bn(
     })
 }
 
-fn fold_layer(
-    st: &SafeTensors<'_>,
-    conv_prefix: &str,
-    bn_prefix: &str,
-) -> Result<ConvWeights, String> {
-    let conv = load_conv(st, conv_prefix)?;
-    let (gamma, beta, mean, var) = bn_scale(st, bn_prefix, conv.out_channels)?;
-    fold_conv_bn(&conv, &gamma, &beta, &mean, &var)
-}
-
 fn load_linear(st: &SafeTensors<'_>, prefix: &str) -> Result<LinearWeights, String> {
     let (weight, shape) = tensor_f32(st, &format!("{prefix}.weight"))?;
     if shape.len() != 2 {
@@ -236,10 +278,10 @@ fn load_linear(st: &SafeTensors<'_>, prefix: &str) -> Result<LinearWeights, Stri
     })
 }
 
-/// Load the safetensors blob and statically fold every BatchNorm2d.
-pub fn load_folded(bytes: &[u8]) -> Result<AzNetWeights, String> {
+/// Load the unfolded PyTorch-layout `AzNet` weights from a safetensors blob.
+pub fn load_unfolded(bytes: &[u8]) -> Result<RawAzNetWeights, String> {
     let st = SafeTensors::deserialize(bytes).map_err(|e| format!("safetensors parse: {e}"))?;
-    let conv_in = fold_layer(&st, "conv_in", "bn_in")?;
+    let conv_in = load_conv(&st, "conv_in")?;
     let channels = conv_in.out_channels;
     if conv_in.in_channels != 4 || conv_in.kernel != 3 || conv_in.bias.len() != channels {
         return Err(format!(
@@ -247,6 +289,7 @@ pub fn load_folded(bytes: &[u8]) -> Result<AzNetWeights, String> {
             conv_in.in_channels, conv_in.kernel
         ));
     }
+    let bn_in = load_bn(&st, "bn_in", channels)?;
     let blocks = st
         .names()
         .iter()
@@ -260,8 +303,10 @@ pub fn load_folded(bytes: &[u8]) -> Result<AzNetWeights, String> {
     let mut res_blocks = Vec::with_capacity(blocks);
     for i in 0..blocks {
         let p = format!("blocks.{i}");
-        let conv1 = fold_layer(&st, &format!("{p}.conv1"), &format!("{p}.bn1"))?;
-        let conv2 = fold_layer(&st, &format!("{p}.conv2"), &format!("{p}.bn2"))?;
+        let conv1 = load_conv(&st, &format!("{p}.conv1"))?;
+        let bn1 = load_bn(&st, &format!("{p}.bn1"), conv1.out_channels)?;
+        let conv2 = load_conv(&st, &format!("{p}.conv2"))?;
+        let bn2 = load_bn(&st, &format!("{p}.bn2"), conv2.out_channels)?;
         for (name, c) in [("conv1", &conv1), ("conv2", &conv2)] {
             if c.in_channels != channels || c.out_channels != channels || c.kernel != 3 {
                 return Err(format!(
@@ -270,10 +315,17 @@ pub fn load_folded(bytes: &[u8]) -> Result<AzNetWeights, String> {
                 ));
             }
         }
-        res_blocks.push(ResBlockWeights { conv1, conv2 });
+        res_blocks.push(RawResBlockWeights {
+            conv1,
+            bn1,
+            conv2,
+            bn2,
+        });
     }
-    let pol_conv = fold_layer(&st, "pol_conv", "pol_bn")?;
-    let val_conv = fold_layer(&st, "val_conv", "val_bn")?;
+    let pol_conv = load_conv(&st, "pol_conv")?;
+    let pol_bn = load_bn(&st, "pol_bn", pol_conv.out_channels)?;
+    let val_conv = load_conv(&st, "val_conv")?;
+    let val_bn = load_bn(&st, "val_bn", val_conv.out_channels)?;
     for (name, c) in [("pol_conv", &pol_conv), ("val_conv", &val_conv)] {
         if c.in_channels != channels || c.out_channels != 8 || c.kernel != 1 {
             return Err(format!(
@@ -303,17 +355,283 @@ pub fn load_folded(bytes: &[u8]) -> Result<AzNetWeights, String> {
             val_fc2.in_features, val_fc2.out_features
         ));
     }
-    Ok(AzNetWeights {
+    Ok(RawAzNetWeights {
         channels,
         blocks,
         conv_in,
+        bn_in,
         res_blocks,
         pol_conv,
+        pol_bn,
         pol_fc,
         val_conv,
+        val_bn,
         val_fc1,
         val_fc2,
     })
+}
+
+/// Load the safetensors blob and statically fold every BatchNorm2d.
+pub fn load_folded(bytes: &[u8]) -> Result<AzNetWeights, String> {
+    load_unfolded(bytes)?.fold()
+}
+
+fn init_conv(cin: usize, cout: usize, kernel: usize, rng: &mut StdRng) -> ConvWeights {
+    let fan_in = (cin * kernel * kernel) as f32;
+    let bound = 1.0 / fan_in.sqrt();
+    let weight = (0..cout * cin * kernel * kernel)
+        .map(|_| rng.gen_range(-bound..bound))
+        .collect();
+    let bias = (0..cout).map(|_| rng.gen_range(-bound..bound)).collect();
+    ConvWeights {
+        out_channels: cout,
+        in_channels: cin,
+        kernel,
+        weight,
+        bias,
+    }
+}
+
+fn init_linear(in_features: usize, out_features: usize, rng: &mut StdRng) -> LinearWeights {
+    let bound = 1.0 / (in_features as f32).sqrt();
+    let weight = (0..out_features * in_features)
+        .map(|_| rng.gen_range(-bound..bound))
+        .collect();
+    let bias = (0..out_features)
+        .map(|_| rng.gen_range(-bound..bound))
+        .collect();
+    LinearWeights {
+        out_features,
+        in_features,
+        weight,
+        bias,
+    }
+}
+
+fn f32_slice_to_le_bytes(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+impl RawAzNetWeights {
+    /// Create a freshly initialized `AZNet(9, channels, blocks)` with PyTorch's
+    /// default Kaiming-uniform `Conv2d`/`Linear` bounds and identity `BatchNorm2d`.
+    pub fn new_random(channels: usize, blocks: usize, seed: u64) -> Self {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let conv_in = init_conv(4, channels, 3, &mut rng);
+        let bn_in = BnWeights::identity(channels);
+        let mut res_blocks = Vec::with_capacity(blocks);
+        for _ in 0..blocks {
+            res_blocks.push(RawResBlockWeights {
+                conv1: init_conv(channels, channels, 3, &mut rng),
+                bn1: BnWeights::identity(channels),
+                conv2: init_conv(channels, channels, 3, &mut rng),
+                bn2: BnWeights::identity(channels),
+            });
+        }
+        let pol_conv = init_conv(channels, 8, 1, &mut rng);
+        let pol_bn = BnWeights::identity(8);
+        let pol_fc = init_linear(8 * 81, 81, &mut rng);
+        let val_conv = init_conv(channels, 8, 1, &mut rng);
+        let val_bn = BnWeights::identity(8);
+        let val_fc1 = init_linear(8 * 81, 64, &mut rng);
+        let val_fc2 = init_linear(64, 1, &mut rng);
+        Self {
+            channels,
+            blocks,
+            conv_in,
+            bn_in,
+            res_blocks,
+            pol_conv,
+            pol_bn,
+            pol_fc,
+            val_conv,
+            val_bn,
+            val_fc1,
+            val_fc2,
+        }
+    }
+
+    /// Fold all BatchNorm2d layers in memory so `VulkanNet::from_weights` can
+    /// hot-reload without touching disk.
+    pub fn fold(&self) -> Result<AzNetWeights, String> {
+        let conv_in = fold_conv_bn(
+            &self.conv_in,
+            &self.bn_in.gamma,
+            &self.bn_in.beta,
+            &self.bn_in.running_mean,
+            &self.bn_in.running_var,
+        )?;
+        let mut res_blocks = Vec::with_capacity(self.res_blocks.len());
+        for b in &self.res_blocks {
+            res_blocks.push(ResBlockWeights {
+                conv1: fold_conv_bn(
+                    &b.conv1,
+                    &b.bn1.gamma,
+                    &b.bn1.beta,
+                    &b.bn1.running_mean,
+                    &b.bn1.running_var,
+                )?,
+                conv2: fold_conv_bn(
+                    &b.conv2,
+                    &b.bn2.gamma,
+                    &b.bn2.beta,
+                    &b.bn2.running_mean,
+                    &b.bn2.running_var,
+                )?,
+            });
+        }
+        let pol_conv = fold_conv_bn(
+            &self.pol_conv,
+            &self.pol_bn.gamma,
+            &self.pol_bn.beta,
+            &self.pol_bn.running_mean,
+            &self.pol_bn.running_var,
+        )?;
+        let val_conv = fold_conv_bn(
+            &self.val_conv,
+            &self.val_bn.gamma,
+            &self.val_bn.beta,
+            &self.val_bn.running_mean,
+            &self.val_bn.running_var,
+        )?;
+        Ok(AzNetWeights {
+            channels: self.channels,
+            blocks: self.blocks,
+            conv_in,
+            res_blocks,
+            pol_conv,
+            pol_fc: self.pol_fc.clone(),
+            val_conv,
+            val_fc1: self.val_fc1.clone(),
+            val_fc2: self.val_fc2.clone(),
+        })
+    }
+
+    /// Serialize to a PyTorch-`state_dict`-compatible `.safetensors` blob.
+    pub fn save_safetensors(&self) -> Result<Vec<u8>, String> {
+        let mut entries: Vec<(String, Dtype, Vec<usize>, Vec<u8>)> = Vec::new();
+        let push_f32 = |entries: &mut Vec<(String, Dtype, Vec<usize>, Vec<u8>)>,
+                        name: String,
+                        shape: Vec<usize>,
+                        data: &[f32]| {
+            entries.push((name, Dtype::F32, shape, f32_slice_to_le_bytes(data)));
+        };
+        let push_conv_bn = |entries: &mut Vec<(String, Dtype, Vec<usize>, Vec<u8>)>,
+                            cp: &str,
+                            bp: &str,
+                            conv: &ConvWeights,
+                            bn: &BnWeights| {
+            push_f32(
+                entries,
+                format!("{cp}.weight"),
+                vec![
+                    conv.out_channels,
+                    conv.in_channels,
+                    conv.kernel,
+                    conv.kernel,
+                ],
+                &conv.weight,
+            );
+            push_f32(
+                entries,
+                format!("{cp}.bias"),
+                vec![conv.out_channels],
+                &conv.bias,
+            );
+            push_f32(
+                entries,
+                format!("{bp}.weight"),
+                vec![conv.out_channels],
+                &bn.gamma,
+            );
+            push_f32(
+                entries,
+                format!("{bp}.bias"),
+                vec![conv.out_channels],
+                &bn.beta,
+            );
+            push_f32(
+                entries,
+                format!("{bp}.running_mean"),
+                vec![conv.out_channels],
+                &bn.running_mean,
+            );
+            push_f32(
+                entries,
+                format!("{bp}.running_var"),
+                vec![conv.out_channels],
+                &bn.running_var,
+            );
+            entries.push((
+                format!("{bp}.num_batches_tracked"),
+                Dtype::I64,
+                vec![],
+                0i64.to_le_bytes().to_vec(),
+            ));
+        };
+        push_conv_bn(&mut entries, "conv_in", "bn_in", &self.conv_in, &self.bn_in);
+        for (i, b) in self.res_blocks.iter().enumerate() {
+            push_conv_bn(
+                &mut entries,
+                &format!("blocks.{i}.conv1"),
+                &format!("blocks.{i}.bn1"),
+                &b.conv1,
+                &b.bn1,
+            );
+            push_conv_bn(
+                &mut entries,
+                &format!("blocks.{i}.conv2"),
+                &format!("blocks.{i}.bn2"),
+                &b.conv2,
+                &b.bn2,
+            );
+        }
+        push_conv_bn(
+            &mut entries,
+            "pol_conv",
+            "pol_bn",
+            &self.pol_conv,
+            &self.pol_bn,
+        );
+        push_conv_bn(
+            &mut entries,
+            "val_conv",
+            "val_bn",
+            &self.val_conv,
+            &self.val_bn,
+        );
+        for (name, lin) in [
+            ("pol_fc", &self.pol_fc),
+            ("val_fc1", &self.val_fc1),
+            ("val_fc2", &self.val_fc2),
+        ] {
+            push_f32(
+                &mut entries,
+                format!("{name}.weight"),
+                vec![lin.out_features, lin.in_features],
+                &lin.weight,
+            );
+            push_f32(
+                &mut entries,
+                format!("{name}.bias"),
+                vec![lin.out_features],
+                &lin.bias,
+            );
+        }
+        let views: Vec<(String, TensorView<'_>)> = entries
+            .iter()
+            .map(|(name, dtype, shape, bytes)| {
+                let tv = TensorView::new(*dtype, shape.clone(), bytes)
+                    .map_err(|e| format!("tensor view {name}: {e}"))?;
+                Ok((name.clone(), tv))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        safetensors::serialize(views, None).map_err(|e| format!("safetensors serialize: {e}"))
+    }
 }
 
 impl AzNetWeights {
@@ -773,5 +1091,33 @@ mod tests {
     #[test]
     fn rejects_bad_shape_blob() {
         assert!(load_folded(b"not safetensors").is_err());
+    }
+
+    #[test]
+    fn raw_weights_roundtrip_and_fold_match() {
+        let raw = RawAzNetWeights::new_random(16, 2, 0x5ba);
+        let blob = raw.save_safetensors().unwrap();
+        let reloaded = load_unfolded(&blob).unwrap();
+        assert_eq!(reloaded.channels, 16);
+        assert_eq!(reloaded.blocks, 2);
+        assert_eq!(reloaded.conv_in.weight, raw.conv_in.weight);
+        assert_eq!(reloaded.bn_in.running_var, raw.bn_in.running_var);
+        assert_eq!(
+            reloaded.res_blocks[1].conv2.weight,
+            raw.res_blocks[1].conv2.weight
+        );
+        assert_eq!(reloaded.pol_fc.weight, raw.pol_fc.weight);
+        assert_eq!(reloaded.val_fc2.bias, raw.val_fc2.bias);
+
+        let folded_mem = raw.fold().unwrap();
+        let folded_disk = load_folded(&blob).unwrap();
+        assert_eq!(folded_mem.conv_in.weight, folded_disk.conv_in.weight);
+        assert_eq!(folded_mem.conv_in.bias, folded_disk.conv_in.bias);
+        assert_eq!(
+            folded_mem.res_blocks[0].conv1.weight,
+            folded_disk.res_blocks[0].conv1.weight
+        );
+        assert_eq!(folded_mem.pol_conv.bias, folded_disk.pol_conv.bias);
+        assert_eq!(folded_mem.val_conv.weight, folded_disk.val_conv.weight);
     }
 }

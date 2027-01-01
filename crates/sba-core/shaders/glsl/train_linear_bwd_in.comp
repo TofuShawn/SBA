@@ -1,0 +1,42 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// FP32 Linear backward w.r.t. input: dX[n, i] = sum_o dY[n, o] * W[o, i].
+// If prev_relu != 0, zeroes dX[n, i] where y_prev[n, i] <= 0.0.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer DYBuf { float dy[]; };
+layout(set = 0, binding = 1) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 2) readonly buffer YPrevBuf { float y_prev[]; };
+layout(set = 0, binding = 3) writeonly buffer DXBuf { float dx[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint In;
+    uint Out;
+    uint prev_relu;
+    uint w_off;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint total = pc.N * pc.In;
+    if (gid >= total) return;
+
+    uint n = gid / pc.In;
+    uint i = gid - n * pc.In;
+
+    if (pc.prev_relu != 0u && y_prev[gid] <= 0.0) {
+        dx[gid] = 0.0;
+        return;
+    }
+
+    uint dy_base = n * pc.Out;
+    float acc = 0.0;
+    for (uint o = 0u; o < pc.Out; ++o) {
+        acc = fma(dy[dy_base + o], params[pc.w_off + o * pc.In + i], acc);
+    }
+    dx[gid] = acc;
+}

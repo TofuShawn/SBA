@@ -1,0 +1,43 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// FP32 Linear forward: Y[n, o] = act(sum_i X[n, i] * W[o, i] + B[o]).
+// act: 0 = identity, 1 = ReLU, 2 = tanh.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer XBuf { float x[]; };
+layout(set = 0, binding = 1) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 2) writeonly buffer YBuf { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint In;
+    uint Out;
+    uint act;
+    uint w_off;
+    uint b_off;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint total = pc.N * pc.Out;
+    if (gid >= total) return;
+
+    uint n = gid / pc.Out;
+    uint o = gid - n * pc.Out;
+
+    uint x_base = n * pc.In;
+    uint w_base = pc.w_off + o * pc.In;
+    float acc = params[pc.b_off + o];
+    for (uint i = 0u; i < pc.In; ++i) {
+        acc = fma(x[x_base + i], params[w_base + i], acc);
+    }
+    if (pc.act == 1u) {
+        acc = max(acc, 0.0);
+    } else if (pc.act == 2u) {
+        acc = tanh(acc);
+    }
+    y[gid] = acc;
+}

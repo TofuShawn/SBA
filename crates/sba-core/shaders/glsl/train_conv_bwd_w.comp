@@ -1,0 +1,85 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// NCHW FP32 Conv2d backward w.r.t. weight W and bias B.
+// One workgroup (256 threads) per weight scalar (oc, ic, ky, kx) reduces over N*81.
+// The (ic=0, ky=0, kx=0) workgroup for each oc also reduces dB[oc].
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer XBuf { float x[]; };
+layout(set = 0, binding = 1) readonly buffer DYBuf { float dy[]; };
+layout(set = 0, binding = 2) buffer GradsBuf { float grads[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint Cin;
+    uint Cout;
+    uint K;
+    uint dw_off;
+    uint db_off;
+} pc;
+
+shared float s_w[256];
+shared float s_b[256];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint oc = gl_WorkGroupID.y;
+    uint rem1 = gl_WorkGroupID.x;
+
+    uint k2 = pc.K * pc.K;
+    uint stride_oc = pc.Cin * k2;
+    uint w_idx = oc * stride_oc + rem1;
+    uint ic = rem1 / k2;
+    uint rem2 = rem1 - ic * k2;
+    int ky = int(rem2 / pc.K);
+    int kx = int(rem2 - uint(ky) * pc.K);
+    int pad = int(pc.K >> 1u);
+
+    uint M = pc.N * 81u;
+    bool do_bias = (rem1 == 0u);
+
+    float acc_w = 0.0;
+    float acc_b = 0.0;
+    for (uint m = tid; m < M; m += 256u) {
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        int oy = int(pos / 9u);
+        int ox = int(pos - uint(oy) * 9u);
+        float g = dy[(n * pc.Cout + oc) * 81u + pos];
+        if (do_bias) {
+            acc_b += g;
+        }
+        int iy = oy + ky - pad;
+        int ix = ox + kx - pad;
+        if (iy >= 0 && iy < 9 && ix >= 0 && ix < 9) {
+            float xv = x[(n * pc.Cin + ic) * 81u + uint(iy * 9 + ix)];
+            acc_w = fma(g, xv, acc_w);
+        }
+    }
+
+    s_w[tid] = acc_w;
+    if (do_bias) {
+        s_b[tid] = acc_b;
+    }
+    barrier();
+
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            s_w[tid] += s_w[tid + s];
+            if (do_bias) {
+                s_b[tid] += s_b[tid + s];
+            }
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        grads[pc.dw_off + w_idx] = s_w[0];
+        if (do_bias) {
+            grads[pc.db_off + oc] = s_b[0];
+        }
+    }
+}

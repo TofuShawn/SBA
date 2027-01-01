@@ -1,0 +1,94 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// NCHW FP32 BatchNorm2d backward (+ optional ReLU mask).
+// If write_masked_dy != 0, overwrites dY in-place with the ReLU-masked gradient
+// so residual skip connections can read the post-ReLU gradient directly.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) buffer DYBuf { float dy[]; };
+layout(set = 0, binding = 1) readonly buffer YFwdBuf { float y_fwd[]; };
+layout(set = 0, binding = 2) readonly buffer XPreBuf { float x_pre[]; };
+layout(set = 0, binding = 3) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 4) readonly buffer SaveStatsBuf { float save_stats[]; };
+layout(set = 0, binding = 5) writeonly buffer DXBuf { float dx[]; };
+layout(set = 0, binding = 6) buffer GradsBuf { float grads[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint C;
+    uint has_relu;
+    uint write_masked_dy;
+    uint gamma_off;
+    uint beta_off;
+    uint stats_off;
+} pc;
+
+shared float s_dbeta[256];
+shared float s_dgamma[256];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint c = gl_WorkGroupID.x;
+    uint M = pc.N * 81u;
+
+    float mean = save_stats[pc.stats_off + c];
+    float inv_std = save_stats[pc.stats_off + pc.C + c];
+    float gamma = params[pc.gamma_off + c];
+
+    // Pass 1: reduce dBeta and dGamma (and optionally write masked dY)
+    float sum_dy = 0.0;
+    float sum_dy_xhat = 0.0;
+    for (uint m = tid; m < M; m += 256u) {
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        uint idx = (n * pc.C + c) * 81u + pos;
+        float g = dy[idx];
+        if (pc.has_relu != 0u && y_fwd[idx] <= 0.0) {
+            g = 0.0;
+        }
+        if (pc.write_masked_dy != 0u) {
+            dy[idx] = g;
+        }
+        float xhat = (x_pre[idx] - mean) * inv_std;
+        sum_dy += g;
+        sum_dy_xhat = fma(g, xhat, sum_dy_xhat);
+    }
+
+    s_dbeta[tid] = sum_dy;
+    s_dgamma[tid] = sum_dy_xhat;
+    barrier();
+
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            s_dbeta[tid] += s_dbeta[tid + s];
+            s_dgamma[tid] += s_dgamma[tid + s];
+        }
+        barrier();
+    }
+    barrier();
+
+    float dbeta = s_dbeta[0];
+    float dgamma = s_dgamma[0];
+    if (tid == 0u) {
+        grads[pc.gamma_off + c] = dgamma;
+        grads[pc.beta_off + c] = dbeta;
+    }
+
+    // Pass 2: compute dX
+    float fm = float(M);
+    float coeff = (gamma * inv_std) / fm;
+    for (uint m = tid; m < M; m += 256u) {
+        uint n = m / 81u;
+        uint pos = m - n * 81u;
+        uint idx = (n * pc.C + c) * 81u + pos;
+        float g = dy[idx];
+        if (pc.write_masked_dy == 0u && pc.has_relu != 0u && y_fwd[idx] <= 0.0) {
+            g = 0.0;
+        }
+        float xhat = (x_pre[idx] - mean) * inv_std;
+        dx[idx] = coeff * (fm * g - dbeta - xhat * dgamma);
+    }
+}

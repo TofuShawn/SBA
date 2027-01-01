@@ -30,7 +30,7 @@ path = "src/sba_debug.rs"
 [[bin]]
 name = "sba_train"
 path = "src/sba_train.rs"
-required-features = ["train"]
+required-features = ["vulkan"]
 
 [features]
 default = ["vulkan"]

@@ -1,0 +1,79 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// NCHW FP32 Conv2d forward (3x3 pad=1 or 1x1 pad=0) using 16x16 LDS tiling.
+// Input X: [N, Cin, 81], Weight W: [Cout, Cin, K*K] at params[w_off..],
+// Bias B: [Cout] at params[b_off..], Output Y: [N, Cout, 81].
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer XBuf { float x[]; };
+layout(set = 0, binding = 1) readonly buffer ParamsBuf { float params[]; };
+layout(set = 0, binding = 2) writeonly buffer YBuf { float y[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint Cin;
+    uint Cout;
+    uint K;
+    uint w_off;
+    uint b_off;
+} pc;
+
+shared float As[16][16];
+shared float Bs[16][16];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint row = gl_WorkGroupID.x * 16u + ly; // in [0, N * 81)
+    uint col = gl_WorkGroupID.y * 16u + lx; // in [0, Cout)
+
+    uint M = pc.N * 81u;
+    uint k2 = pc.K * pc.K;
+    uint K_dim = pc.Cin * k2;
+    int pad = int(pc.K >> 1u);
+
+    uint n = row / 81u;
+    uint pos = row - n * 81u;
+    int oy = int(pos / 9u);
+    int ox = int(pos - uint(oy) * 9u);
+
+    float acc = 0.0;
+    for (uint k0 = 0u; k0 < K_dim; k0 += 16u) {
+        uint ka = k0 + lx;
+        float aval = 0.0;
+        if (row < M && ka < K_dim) {
+            uint ic = ka / k2;
+            uint rem = ka - ic * k2;
+            int ky = int(rem / pc.K);
+            int kx = int(rem - uint(ky) * pc.K);
+            int iy = oy + ky - pad;
+            int ix = ox + kx - pad;
+            if (iy >= 0 && iy < 9 && ix >= 0 && ix < 9) {
+                aval = x[(n * pc.Cin + ic) * 81u + uint(iy * 9 + ix)];
+            }
+        }
+        As[ly][lx] = aval;
+
+        uint kb = k0 + ly;
+        float bval = 0.0;
+        if (col < pc.Cout && kb < K_dim) {
+            bval = params[pc.w_off + col * K_dim + kb];
+        }
+        Bs[ly][lx] = bval;
+
+        barrier();
+
+        for (uint i = 0u; i < 16u; ++i) {
+            acc = fma(As[ly][i], Bs[i][lx], acc);
+        }
+
+        barrier();
+    }
+
+    if (row < M && col < pc.Cout) {
+        y[(n * pc.Cout + col) * 81u + pos] = acc + params[pc.b_off + col];
+    }
+}

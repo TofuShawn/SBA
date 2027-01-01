@@ -1,0 +1,43 @@
+#version 450
+// Copyright (c) 2026 TofuShawn
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// FP32 Linear backward w.r.t. weight W and bias B.
+// dW[o, i] = sum_n dY[n, o] * X[n, i], dB[o] = sum_n dY[n, o] (when i == 0).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer XBuf { float x[]; };
+layout(set = 0, binding = 1) readonly buffer DYBuf { float dy[]; };
+layout(set = 0, binding = 2) buffer GradsBuf { float grads[]; };
+
+layout(push_constant) uniform Push {
+    uint N;
+    uint In;
+    uint Out;
+    uint dw_off;
+    uint db_off;
+} pc;
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint total = pc.Out * pc.In;
+    if (gid >= total) return;
+
+    uint o = gid / pc.In;
+    uint i = gid - o * pc.In;
+
+    float acc_w = 0.0;
+    float acc_b = 0.0;
+    for (uint n = 0u; n < pc.N; ++n) {
+        float g = dy[n * pc.Out + o];
+        acc_w = fma(g, x[n * pc.In + i], acc_w);
+        if (i == 0u) {
+            acc_b += g;
+        }
+    }
+    grads[pc.dw_off + gid] = acc_w;
+    if (i == 0u) {
+        grads[pc.db_off + o] = acc_b;
+    }
+}
