@@ -2,7 +2,7 @@
 # Windows cmd scripts are the exception — cmd.exe misparses LF-only files.
 * text=auto eol=lf
 *.bat eol=crlf
-*.comp linguist-language=GLSL
+*.comp linguist-language=GLSL linguist-detectable=true
 *.png binary
 *.ico binary
 *.ttf binary
