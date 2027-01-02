@@ -15,13 +15,16 @@ LICENSE.models (Apache License 2.0).
       (GPL-3.0-or-later). Full text: LICENSE.
 
   Authored works — the technical reports
-  (docs/AlphaZero_UTTT_Technical_Report.html, docs/Vulkan_Technical_Report.html,
-  and their released HTML/PDF renditions, stylesheets included), the tutorials
-  (docs/tutorial-zh.md, docs/tutorial-zh-Hant.md), and the UI
-  background artwork (static/backgrounds/*.svg).
+  (docs/AlphaZero_UTTT_Technical_Report.html,
+  docs/AlphaZero_UTTT_Technical_Report.en.html,
+  docs/Vulkan_Technical_Report.html, and their released HTML/PDF renditions,
+  stylesheets included), the LaTeX papers and figures (docs/latex/), the
+  tutorials (docs/tutorial-zh.md, docs/tutorial-zh-Hant.md), the documentation
+  screenshots (docs/images/*.png), and the UI artwork (static/backgrounds/*.svg,
+  static/icons/).
       Creative Commons Attribution 4.0 International
       (CC BY 4.0). Full text: LICENSE.docs.
-      Attribution: TofuShawn, "SBA — Basically Awful",
+      Attribution: CHUNHIN FU (TofuShawn), "SBA — Basically Awful",
       https://github.com/TofuShawn/SBA
 
   Engineering records — docs/decisions.md, docs/development.md,
